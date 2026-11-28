@@ -5,6 +5,7 @@ import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.Session
 import dev.remote.terminal.data.QuotaWindow
 import dev.remote.terminal.data.antigravityExecutable
+import dev.remote.terminal.data.claudeExecutable
 import dev.remote.terminal.data.codexExecutable
 import java.io.ByteArrayOutputStream
 import java.time.OffsetDateTime
@@ -13,6 +14,7 @@ import org.json.JSONObject
 internal object AgentQuotaReader {
     fun read(session: Session, command: String, directory: String?): List<QuotaWindow>? {
         codexExecutable(command)?.let { return readCodexQuota(session, it, directory) }
+        claudeExecutable(command)?.let { return readClaudeQuota(session, it, directory) }
         antigravityExecutable(command)?.let { return readAntigravityQuota(session, it, directory) }
         return null
     }
@@ -111,6 +113,70 @@ internal object AgentQuotaReader {
         } finally {
             channel.disconnect()
         }
+    }
+
+    private fun readClaudeQuota(session: Session, executable: String, directory: String?): List<QuotaWindow>? {
+        val channel = session.openChannel("exec") as ChannelExec
+        try {
+            val invocation = if (executable.matches(Regex("[A-Za-z0-9_]+"))) executable else shellQuote(executable)
+            channel.setCommand(remoteCommand(directory, "$invocation -p \"/usage\" --output-format json"))
+            channel.setErrStream(ByteArrayOutputStream())
+            val input = channel.inputStream
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            channel.connect(10_000)
+            val deadline = SystemClock.elapsedRealtime() + 30_000
+            while (session.isConnected && SystemClock.elapsedRealtime() < deadline) {
+                val available = input.available()
+                if (available == 0) {
+                    if (channel.isClosed) {
+                        if (channel.exitStatus != 0) return null
+                        return parseClaudeQuota(output.toString(Charsets.UTF_8.name()))
+                    }
+                    Thread.sleep(50)
+                    continue
+                }
+                val count = input.read(buffer, 0, minOf(available, buffer.size))
+                if (count < 0 || output.size() + count > 1_000_000) return null
+                output.write(buffer, 0, count)
+            }
+            return null
+        } finally {
+            channel.disconnect()
+        }
+    }
+
+    private fun parseClaudeQuota(output: String): List<QuotaWindow>? {
+        val jsonStart = output.indexOf('{')
+        if (jsonStart < 0) return null
+        val root = runCatching { JSONObject(output.substring(jsonStart)) }.getOrNull() ?: return null
+        if (root.optBoolean("is_error", false)) return null
+        val usageText = root.optString("result").replace(Regex("\\u001B\\[[;\\d]*m"), "")
+        if (usageText.isBlank()) return null
+
+        val windows = sortedMapOf<Int, QuotaWindow>()
+        var activeWindow: Int? = null
+        for (line in usageText.lines()) {
+            val normalized = line.lowercase()
+            when {
+                "week" in normalized -> activeWindow = 10080
+                "session" in normalized || "5-hour" in normalized || "5 hour" in normalized -> activeWindow = 300
+            }
+            val percentMatch = Regex("(\\d{1,3}(?:\\.\\d+)?)\\s*%").find(line) ?: continue
+            val value = percentMatch.groupValues[1].toDoubleOrNull() ?: continue
+            val remaining = when {
+                "used" in normalized -> 100 - value
+                "remaining" in normalized || "left" in normalized -> value
+                else -> continue
+            }.toInt().coerceIn(0, 100)
+            val minutes = activeWindow ?: when {
+                "week" in normalized -> 10080
+                "session" in normalized || "5-hour" in normalized || "5 hour" in normalized -> 300
+                else -> continue
+            }
+            windows[minutes] = QuotaWindow(minutes, remaining)
+        }
+        return windows.values.toList().takeIf { it.isNotEmpty() }
     }
 
     private fun parseAntigravityQuota(output: String): List<QuotaWindow>? {

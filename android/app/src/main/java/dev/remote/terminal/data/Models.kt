@@ -193,6 +193,12 @@ fun codexExecutable(command: String): String? {
     return executable.takeIf { it.substringAfterLast('/') in setOf("codex", "codex2", "codx") }
 }
 
+/** Returns the configured Claude Code CLI executable. */
+fun claudeExecutable(command: String): String? {
+    val executable = agentExecutable(command) ?: return null
+    return executable.takeIf { it.substringAfterLast('/') in setOf("claude", "claude-code") }
+}
+
 /** Returns the configured Antigravity CLI executable, including compatible agy2 builds. */
 fun antigravityExecutable(command: String): String? {
     val executable = agentExecutable(command) ?: return null
@@ -204,7 +210,8 @@ private val AgentExecutablePattern = Regex("""^\s*(?:"[^"]+"|'[^']+'|[^\s"']+)(?
 private fun agentExecutable(command: String): String? =
     AgentExecutablePattern.find(command)?.value?.trimStart()?.removeSurrounding("\"")?.removeSurrounding("'")
 
-fun quotaExecutable(command: String): String? = codexExecutable(command) ?: antigravityExecutable(command)
+fun quotaExecutable(command: String): String? =
+    codexExecutable(command) ?: claudeExecutable(command) ?: antigravityExecutable(command)
 
 data class QuotaWindow(val minutes: Int, val remainingPercent: Int, val resetsAt: Long? = null)
 

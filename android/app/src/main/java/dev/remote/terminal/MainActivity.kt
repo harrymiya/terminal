@@ -4162,7 +4162,7 @@ private fun HomeScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
-                                            if (codexExecutable(session.task.agent.command) != null || antigravityExecutable(session.task.agent.command) != null) {
+                                            if (quotaExecutable(session.task.agent.command) != null) {
                                                 Spacer(Modifier.width(4.dp))
                                                 HourlyQuotaLabel(session.quota)
                                             }
@@ -5057,7 +5057,7 @@ private fun SessionTab(
     ) {
         Row(Modifier.padding(start = 10.dp, end = 5.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(7.dp).alpha(if (session.isStreaming) pulse else 1f).background(color, CircleShape))
-            val supportsQuota = codexExecutable(session.task.agent.command) != null || antigravityExecutable(session.task.agent.command) != null
+            val supportsQuota = quotaExecutable(session.task.agent.command) != null
             if (remainingSeconds > 0) {
                 Text(remainingSeconds.toString(), color = color, fontWeight = FontWeight.Bold, fontSize = 11.sp)
             }
