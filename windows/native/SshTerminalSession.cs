@@ -386,7 +386,7 @@ RDT_PY
             sleep 3
           done
         }
-        """;
+""";
 
     private static string BuildRemoteCommand(string id, string directory, string agent, bool restoreOnly, string readyMarker)
     {
