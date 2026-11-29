@@ -683,6 +683,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
         var jarvisEnabled by remember { mutableStateOf(store.loadJarvisEnabled()) }
         val jarvisState by dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.state.collectAsState()
         var pendingContactCallName by remember { mutableStateOf("") }
+        var contactToConfirm by remember { mutableStateOf<dev.remote.terminal.jarvis.call.ContactPhone?>(null) }
         val contactCallPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
             androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
         ) { _ ->
@@ -722,8 +723,12 @@ private fun RemoteTerminalApp(store: LocalStore) {
             dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallPermissionRequester = { name ->
                 requestContactCall.value(name)
             }
+            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallConfirmationHandler = { contact ->
+                contactToConfirm = contact
+            }
             onDispose {
                 dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallPermissionRequester = null
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallConfirmationHandler = null
             }
         }
 
@@ -4122,6 +4127,35 @@ private fun RemoteTerminalApp(store: LocalStore) {
             }
             dev.remote.terminal.jarvis.ui.JarvisVoiceprintOverlay(modifier = Modifier.align(Alignment.BottomCenter))
             SnackbarHost(snackbars, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 8.dp))
+        }
+
+        contactToConfirm?.let { contact ->
+            AlertDialog(
+                onDismissRequest = {
+                    contactToConfirm = null
+                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.cancelContactCall()
+                },
+                containerColor = Panel,
+                title = { Text("确认呼叫联系人？", color = White, fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(contact.displayName, color = White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text(contact.number, color = Muted, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        contactToConfirm = null
+                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.confirmContactCall(contact)
+                    }) { Text("确认呼叫", color = Mint) }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        contactToConfirm = null
+                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.cancelContactCall()
+                    }) { Text("取消", color = Muted) }
+                },
+            )
         }
 
         sharedSessions?.let { items ->

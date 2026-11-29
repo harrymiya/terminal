@@ -22,6 +22,7 @@ import dev.remote.terminal.jarvis.model.RemoteCliModel
 import dev.remote.terminal.jarvis.model.ApiChatModel
 import dev.remote.terminal.jarvis.agent.RemoteDevAgent
 import dev.remote.terminal.jarvis.call.ContactPhoneLookup
+import dev.remote.terminal.jarvis.call.ContactPhone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +53,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
     private var perceptor: VoicePerceptor? = null
     @Volatile private var microphonePausedForMeeting = false
     @Volatile var contactCallPermissionRequester: ((String) -> Unit)? = null
+    @Volatile var contactCallConfirmationHandler: ((ContactPhone) -> Unit)? = null
     private var conversationIdleJob: kotlinx.coroutines.Job? = null
     private var chatJob: kotlinx.coroutines.Job? = null
 
@@ -306,21 +308,39 @@ object JarvisCoordinator : VoicePerceptorCallback {
             }
             val person = people.first()
             val phone = contacts.first { it.contactId == person.contactId }
-            speakWithState("好的，现在呼叫${person.displayName}。") {
-                suspendForPhoneCall()
-                runCatching {
-                    val intent = android.content.Intent(
-                        android.content.Intent.ACTION_CALL,
-                        android.net.Uri.fromParts("tel", phone.number, null),
-                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                }.onFailure {
-                    Log.e(TAG, "Could not place contact call", it)
-                    resumeAfterPhoneCall()
-                    speakWithState("电话没有拨出去，请检查系统拨号权限或设备通话功能。")
-                }
+            val confirm = contactCallConfirmationHandler
+            if (confirm == null) {
+                speakWithState("请在应用前台确认后，我再拨打${person.displayName}。")
+                return@launch
+            }
+            speakWithState("找到${person.displayName}，请确认是否拨打。") { confirm(phone) }
+        }
+    }
+
+    fun confirmContactCall(contact: ContactPhone) {
+        val context = appContext ?: return
+        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CALL_PHONE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            speakWithState("还没有拨号权限，已取消呼叫。")
+            return
+        }
+        speakWithState("好的，现在呼叫${contact.displayName}。") {
+            suspendForPhoneCall()
+            runCatching {
+                val intent = android.content.Intent(
+                    android.content.Intent.ACTION_CALL,
+                    android.net.Uri.fromParts("tel", contact.number, null),
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }.onFailure {
+                Log.e(TAG, "Could not place contact call", it)
+                resumeAfterPhoneCall()
+                speakWithState("电话没有拨出去，请检查系统拨号权限或设备通话功能。")
             }
         }
+    }
+
+    fun cancelContactCall() {
+        speakWithState("好的，已取消呼叫。")
     }
 
     private fun suspendForPhoneCall() {
