@@ -7092,6 +7092,11 @@ private fun SettingsScreen(
                                 SettingsLink(SettingsSection.VOICE,
                                     if (localJarvisEnabled) "已启用 · ${jarvisWakeWord.ifBlank { "贾维斯" }}" else "语音未启用",
                                     Icons.Default.Mic) { selectedSection = SettingsSection.VOICE.name }
+                                SettingsLink(
+                                    SettingsSection.MEETINGS,
+                                    "${dev.remote.terminal.jarvis.meeting.MeetingStore(context).loadRecords().size} 场 · 实时转写与要点纪要",
+                                    Icons.Default.History,
+                                ) { selectedSection = SettingsSection.MEETINGS.name }
                             }
                             SettingsGroup("微信") {
                                 SettingsLink(
@@ -7641,6 +7646,7 @@ private fun SettingsScreen(
                         }
                         SettingsSection.WECHAT_CONTACTS -> WechatFriendOpenIdSettings(store)
                         SettingsSection.DOWNLOADS -> DownloadHistorySettings(store)
+                        SettingsSection.MEETINGS -> MeetingRecordsSettings(context)
                     }
                 }
             }
@@ -7650,7 +7656,7 @@ private fun SettingsScreen(
 
 private enum class SettingsSection(val title: String) {
     MODEL("模型接入"), VOICE("语音与播报"), SYNC("账号与同步"), SSH("SSH 密钥"),
-    TERMINAL("终端与额度"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容")
+    TERMINAL("终端与额度"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录")
 }
 
 @Composable
@@ -7721,6 +7727,264 @@ private fun DownloadHistorySettings(store: LocalStore) {
     }
 
     previewing?.let { file -> RemoteFilePreviewDialog(file, onDismiss = { file.file.delete(); previewing = null }) }
+}
+
+@Composable
+private fun MeetingRecordsSettings(context: Context) {
+    val meetingStore = remember(context) { dev.remote.terminal.jarvis.meeting.MeetingStore(context) }
+    val runtime by dev.remote.terminal.jarvis.meeting.MeetingRecordingRuntime.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var records by remember(meetingStore) { mutableStateOf(meetingStore.loadRecords()) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var clock by remember { mutableStateOf(System.currentTimeMillis()) }
+    var exportId by remember { mutableStateOf<String?>(null) }
+
+    val microphonePermission = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context)
+        else Toast.makeText(context, "需要麦克风权限才能记录会议。", Toast.LENGTH_LONG).show()
+    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown"),
+    ) { uri ->
+        val record = exportId?.let(meetingStore::loadRecord)
+        if (uri != null && record != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri, "w")?.bufferedWriter(Charsets.UTF_8)?.use {
+                    it.write(meetingStore.exportMarkdown(record))
+                } ?: error("无法写入所选位置。")
+            }.onSuccess { Toast.makeText(context, "会议纪要已导出。", Toast.LENGTH_SHORT).show() }
+                .onFailure { Toast.makeText(context, "导出失败：${it.message ?: "请重试"}", Toast.LENGTH_LONG).show() }
+        }
+        exportId = null
+    }
+
+    LaunchedEffect(Unit) {
+        val active = meetingStore.loadActiveMeeting()?.takeIf { it.status == "recording" }
+        if (active != null && !runtime.isRecording) {
+            dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context, active.id)
+        }
+    }
+    LaunchedEffect(runtime.isRecording, runtime.isSummarizing) {
+        while (runtime.isRecording) {
+            records = meetingStore.loadRecords()
+            clock = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1000L)
+        }
+        records = meetingStore.loadRecords()
+    }
+
+    val selectedRecord = selectedId?.let(meetingStore::loadRecord)
+    if (selectedRecord != null) {
+        MeetingRecordDetail(
+            record = selectedRecord,
+            store = meetingStore,
+            onBack = { selectedId = null; records = meetingStore.loadRecords() },
+            onExport = { record -> exportId = record.id; exportLauncher.launch("${record.title}.md") },
+        )
+        return
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            color = Panel,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, if (runtime.isRecording) Mint.copy(alpha = .6f) else Edge),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("会议开始时点按记录。转写实时显示并分段保存；结束后自动整理议题、结论和待办。", color = Muted, fontSize = 12.sp)
+                if (runtime.isRecording) {
+                    val record = runtime.record
+                    Text("正在记录 · ${record?.title.orEmpty()}", color = Mint, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    record?.let {
+                        Text("开始 ${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(it.startedAt)} · 已记录 ${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration((clock - it.startedAt).coerceAtLeast(0L))}", color = Muted, fontSize = 11.sp)
+                    }
+                    Text(runtime.message, color = Muted, fontSize = 11.sp, maxLines = 2)
+                    runtime.record?.transcript?.takeLast(260)?.takeIf { it.isNotBlank() }?.let {
+                        Text("“$it”", color = White, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    Button(
+                        onClick = { dev.remote.terminal.jarvis.meeting.MeetingRecordingService.stop(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Coral),
+                    ) { Text("结束会议并生成要点") }
+                } else if (runtime.isSummarizing) {
+                    Text("正在整理会议要点…", color = Mint, fontWeight = FontWeight.SemiBold)
+                } else {
+                    Button(
+                        onClick = {
+                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context)
+                            } else microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null)
+                        Spacer(Modifier.width(7.dp))
+                        Text("开始记录会议")
+                    }
+                    Text("会议记录会保存到本机；不会保存原始录音。", color = Muted, fontSize = 10.sp)
+                }
+            }
+        }
+
+        Text("历史会议 · ${records.size} 场", color = White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        if (records.isEmpty()) {
+            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                Text("暂无会议记录。开始一场会议后，转写和纪要会保存在这里。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 12.sp)
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(records, key = { it.id }) { record ->
+                    Surface(
+                        onClick = { selectedId = record.id },
+                        color = Panel,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, if (record.status == "recording") Mint.copy(alpha = .55f) else Edge),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(record.title, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                if (record.status == "recording") Text("记录中", color = Mint, fontSize = 10.sp)
+                                else if (record.status == "summarizing") Text("整理中", color = Blue, fontSize = 10.sp)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                MeetingTimeField("开始", dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(record.startedAt), Modifier.weight(1.25f))
+                                MeetingTimeField("结束", if (record.endedAt > 0) dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(record.endedAt) else "进行中", Modifier.weight(1.25f))
+                                val duration = if (record.status == "recording") (clock - record.startedAt).coerceAtLeast(0L) else record.durationMillis
+                                MeetingTimeField("时长", dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration(duration), Modifier.weight(.8f))
+                            }
+                            Text(record.summary?.topics?.firstOrNull() ?: record.transcript.take(90).ifBlank { "正在等待转写内容…" }, color = Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetingTimeField(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = Muted, fontSize = 9.sp)
+        Text(value, color = White, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun MeetingRecordDetail(
+    record: dev.remote.terminal.jarvis.meeting.MeetingRecord,
+    store: dev.remote.terminal.jarvis.meeting.MeetingStore,
+    onBack: () -> Unit,
+    onExport: (dev.remote.terminal.jarvis.meeting.MeetingRecord) -> Unit,
+) {
+    val context = LocalContext.current
+    var editingTitle by remember(record.id) { mutableStateOf(false) }
+    var titleDraft by remember(record.id, record.title) { mutableStateOf(record.title) }
+    var deleting by remember(record.id) { mutableStateOf(false) }
+    val latest = remember(record.id, record.title, record.transcript, record.summary) { record }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = Mint); Spacer(Modifier.width(3.dp)); Text("会议列表", color = Mint) }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { editingTitle = true }) { Icon(Icons.Default.Edit, contentDescription = null, tint = Mint); Text("重命名", color = Mint) }
+            IconButton(onClick = { deleting = true }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除会议", tint = Coral) }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            Text(latest.title, color = White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Surface(color = Panel, shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, Edge)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("开始：${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(latest.startedAt)}", color = Muted, fontSize = 11.sp)
+                    Text("结束：${if (latest.endedAt > 0) dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(latest.endedAt) else "进行中"}", color = Muted, fontSize = 11.sp)
+                    Text("时长：${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration(latest.durationMillis)}", color = Muted, fontSize = 11.sp)
+                }
+            }
+            latest.summary?.let { summary ->
+                MeetingSummarySection("议题", summary.topics)
+                MeetingSummarySection("结论", summary.conclusions)
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("待办事项与责任人", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    if (summary.todos.isEmpty()) Text("没有明确的待办事项。", color = Muted, fontSize = 12.sp)
+                    summary.todos.forEachIndexed { index, todo ->
+                        Surface(color = Panel, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Edge)) {
+                            Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${index + 1}.", color = Mint, fontSize = 12.sp)
+                                Column {
+                                    Text(todo.task, color = White, fontSize = 12.sp)
+                                    Text("负责人：${todo.owner.ifBlank { "待明确" }}", color = Muted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            } ?: Text(if (latest.status == "summarizing") "会议要点正在生成…" else "会议结束后会自动生成要点纪要。", color = Muted, fontSize = 12.sp)
+            Text("完整转写", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Surface(color = Panel, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Edge)) {
+                Text(latest.transcript.ifBlank { "暂无转写内容。" }, Modifier.fillMaxWidth().padding(12.dp), color = Muted, fontSize = 12.sp)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { onExport(latest) }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Download, contentDescription = null); Spacer(Modifier.width(5.dp)); Text("导出")
+            }
+            Button(onClick = {
+                runCatching {
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/markdown"
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, latest.title)
+                        putExtra(android.content.Intent.EXTRA_TEXT, store.exportMarkdown(latest))
+                    }
+                    context.startActivity(android.content.Intent.createChooser(send, "转发会议纪要"))
+                }.onFailure { Toast.makeText(context, "无法打开分享面板。", Toast.LENGTH_LONG).show() }
+            }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Share, contentDescription = null); Spacer(Modifier.width(5.dp)); Text("转发")
+            }
+        }
+    }
+
+    if (editingTitle) {
+        AlertDialog(
+            onDismissRequest = { editingTitle = false },
+            containerColor = Panel,
+            title = { Text("修改会议标题", color = White) },
+            text = { OutlinedTextField(titleDraft, { titleDraft = it.take(60) }, label = { Text("标题") }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    runCatching { store.rename(latest.id, titleDraft) }
+                        .onFailure { Toast.makeText(context, it.message ?: "修改失败。", Toast.LENGTH_SHORT).show() }
+                    editingTitle = false
+                    onBack()
+                }) { Text("保存", color = Mint) }
+            },
+            dismissButton = { TextButton(onClick = { editingTitle = false }) { Text("取消", color = Muted) } },
+        )
+    }
+    if (deleting) {
+        ConfirmDeleteDialog(
+            title = "删除会议记录",
+            detail = "删除“${latest.title}”及其转写和要点纪要？此操作不可撤销。",
+            onConfirm = { store.delete(latest.id); deleting = false; onBack() },
+            onDismiss = { deleting = false },
+        )
+    }
+}
+
+@Composable
+private fun MeetingSummarySection(title: String, lines: List<String>) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        if (lines.isEmpty()) Text("暂无明确内容。", color = Muted, fontSize = 12.sp)
+        lines.forEach { line ->
+            Surface(color = Panel, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Edge)) {
+                Text(line, Modifier.fillMaxWidth().padding(10.dp), color = Muted, fontSize = 12.sp)
+            }
+        }
+    }
 }
 
 @Composable

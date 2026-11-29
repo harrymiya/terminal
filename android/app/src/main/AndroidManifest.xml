@@ -48,6 +48,10 @@
             android:name=".ssh.TerminalKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone" />
+        <service
+            android:name=".jarvis.meeting.MeetingRecordingService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

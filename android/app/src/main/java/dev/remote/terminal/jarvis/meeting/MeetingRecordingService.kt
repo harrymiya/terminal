@@ -1,0 +1,402 @@
+package dev.remote.terminal.jarvis.meeting
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import dev.remote.terminal.MainActivity
+import dev.remote.terminal.R
+import dev.remote.terminal.jarvis.coordinator.JarvisCoordinator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.util.Locale
+
+data class MeetingRecordingUiState(
+    val record: MeetingRecord? = null,
+    val isRecording: Boolean = false,
+    val isSummarizing: Boolean = false,
+    val message: String = "",
+)
+
+object MeetingRecordingRuntime {
+    private val mutableState = MutableStateFlow(MeetingRecordingUiState())
+    val state: StateFlow<MeetingRecordingUiState> = mutableState.asStateFlow()
+    internal fun update(value: MeetingRecordingUiState) { mutableState.value = value }
+}
+
+class MeetingRecordingService : Service() {
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val mainScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private val ioScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    private val writeMutex = Mutex()
+    private lateinit var store: MeetingStore
+    private var recognizer: SpeechRecognizer? = null
+    private var activeId: String? = null
+    private var partialText = ""
+    private var lastFinalText = ""
+    private var listening = false
+    private var stopping = false
+    private var finalizing = false
+    private var jarvisMicPaused = false
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var partialSave: Runnable? = null
+    private var restartTask: Runnable? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        store = MeetingStore(applicationContext)
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                finishRecording()
+                return START_NOT_STICKY
+            }
+            ACTION_START, null -> {
+                startForegroundCompat()
+                val id = intent?.getStringExtra(EXTRA_MEETING_ID)
+                beginRecording(id)
+                return START_STICKY
+            }
+            else -> return START_NOT_STICKY
+        }
+    }
+
+    private fun beginRecording(meetingId: String?) {
+        if (activeId != null && listening) return
+        if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            MeetingRecordingRuntime.update(MeetingRecordingUiState(message = "请先允许麦克风权限，再开始会议记录。"))
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            MeetingRecordingRuntime.update(MeetingRecordingUiState(message = "这台设备暂时没有可用的语音识别服务。"))
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        val record = meetingId?.let(store::loadRecord)
+            ?.takeIf { it.status == "recording" }
+            ?: store.loadActiveMeeting()?.takeIf { it.status == "recording" }
+            ?: store.createMeeting()
+        activeId = record.id
+        partialText = ""
+        lastFinalText = record.transcript.lineSequence().lastOrNull().orEmpty()
+        stopping = false
+        finalizing = false
+        jarvisMicPaused = JarvisCoordinator.pauseMicrophoneForMeeting()
+        acquireWakeLock()
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(record, isRecording = true, message = "正在实时转写，转写内容会分段保存在本机。"))
+        startRecognition()
+    }
+
+    private fun startRecognition() {
+        if (stopping || activeId == null) return
+        runCatching { recognizer?.destroy() }
+        val speechRecognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(this) }.getOrElse {
+            MeetingRecordingRuntime.update(MeetingRecordingUiState(store.loadRecord(activeId.orEmpty()), isRecording = true, message = "语音识别暂时中断，正在重试。"))
+            scheduleRestart(1800L)
+            return
+        }
+        recognizer = speechRecognizer
+        speechRecognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: android.os.Bundle?) {
+                listening = true
+                publishCurrent("正在记录会议内容。")
+            }
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() { listening = false }
+            override fun onError(error: Int) {
+                listening = false
+                if (stopping) return
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    MeetingRecordingRuntime.update(MeetingRecordingUiState(store.loadRecord(activeId.orEmpty()), isRecording = true, message = "麦克风权限已关闭，会议记录暂停。"))
+                } else {
+                    scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1300L else 550L)
+                }
+            }
+            override fun onResults(results: android.os.Bundle?) {
+                listening = false
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                acceptFinal(text.ifBlank { partialText })
+            }
+            override fun onPartialResults(partialResults: android.os.Bundle?) {
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                if (text.isBlank()) return
+                partialText = text
+                publishCurrent("正在听写：$text")
+                schedulePartialSave(text)
+            }
+            override fun onEvent(eventType: Int, params: android.os.Bundle?) = Unit
+        })
+        val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching { speechRecognizer.startListening(request) }
+            .onFailure { scheduleRestart(1000L) }
+    }
+
+    private fun acceptFinal(value: String) {
+        val clean = value.replace(Regex("\\s+"), " ").trim()
+        val id = activeId ?: return
+        mainHandler.removeCallbacks(partialSave ?: Runnable {})
+        partialSave = null
+        if (clean.isNotBlank() && clean != lastFinalText) {
+            lastFinalText = clean
+            partialText = ""
+            ioScope.launch {
+                writeMutex.withLock { store.appendFinalSegment(id, clean) }
+                withContext(Dispatchers.Main) { publishCurrent("已保存一段转写，继续记录中。") }
+            }
+        } else {
+            partialText = ""
+            ioScope.launch { writeMutex.withLock { store.savePartialSegment(id, "") } }
+        }
+        scheduleRestart(280L)
+    }
+
+    private fun schedulePartialSave(text: String) {
+        partialSave?.let(mainHandler::removeCallbacks)
+        val job = Runnable {
+            val id = activeId ?: return@Runnable
+            ioScope.launch {
+                writeMutex.withLock { store.savePartialSegment(id, text) }
+                withContext(Dispatchers.Main) { publishCurrent("正在实时转写。") }
+            }
+        }
+        partialSave = job
+        mainHandler.postDelayed(job, PARTIAL_SAVE_INTERVAL_MS)
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        restartTask?.let(mainHandler::removeCallbacks)
+        val task = Runnable { startRecognition() }
+        restartTask = task
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    private fun publishCurrent(message: String) {
+        val id = activeId ?: return
+        val base = store.loadRecord(id)
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(base, isRecording = !stopping, message = message))
+    }
+
+    private fun finishRecording() {
+        if (finalizing || activeId == null) return
+        finalizing = true
+        stopping = true
+        listening = false
+        restartTask?.let(mainHandler::removeCallbacks)
+        partialSave?.let(mainHandler::removeCallbacks)
+        val id = activeId ?: return
+        runCatching { recognizer?.stopListening() }
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(store.loadRecord(id), isSummarizing = true, message = "会议已结束，正在整理要点。"))
+        mainScope.launch {
+            val record = withContext(Dispatchers.IO) {
+                writeMutex.withLock {
+                    if (partialText.isNotBlank()) store.appendFinalSegment(id, partialText)
+                    store.savePartialSegment(id, "")
+                    store.markSummarizing(id)
+                    store.loadRecord(id)
+                }
+            }
+            if (record == null) {
+                completeService("会议记录暂时无法读取。")
+                return@launch
+            }
+            val generated = JarvisCoordinator.summarizeMeetingTranscript(record.title, record.transcript).getOrNull()
+            val parsed = MeetingSummaryParser.parse(generated, record.transcript)
+            val saved = withContext(Dispatchers.IO) {
+                store.finishMeeting(id, parsed.summary, parsed.title)
+            }
+            MeetingRecordingRuntime.update(MeetingRecordingUiState(saved, message = "会议纪要已整理完成。"))
+            completeService("会议纪要已保存。")
+        }
+    }
+
+    private fun completeService(message: String) {
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(store.loadRecords().firstOrNull { it.id == activeId }, message = message))
+        if (jarvisMicPaused) JarvisCoordinator.resumeMicrophoneAfterMeeting()
+        jarvisMicPaused = false
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun startForegroundCompat() {
+        createNotificationChannel()
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "会议记录", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "会议进行时持续转写并保存纪要"
+                setShowBadge(false)
+            },
+        )
+    }
+
+    private fun buildNotification(): Notification {
+        val openApp = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, MeetingRecordingService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_terminal_notification)
+            .setContentTitle("会议正在记录")
+            .setContentText("转写内容已分段保存在本机")
+            .setContentIntent(openApp)
+            .addAction(0, "结束会议", stop)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:meeting-transcription")
+            .apply { setReferenceCounted(false); acquire() }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock -> if (lock.isHeld) lock.release() }
+        wakeLock = null
+    }
+
+    override fun onDestroy() {
+        stopping = true
+        restartTask?.let(mainHandler::removeCallbacks)
+        partialSave?.let(mainHandler::removeCallbacks)
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        releaseWakeLock()
+        if (!finalizing && jarvisMicPaused) JarvisCoordinator.resumeMicrophoneAfterMeeting()
+        mainScope.cancel()
+        ioScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL_ID = "meeting_recording"
+        private const val NOTIFICATION_ID = 4023
+        private const val ACTION_START = "dev.remote.terminal.action.START_MEETING_RECORDING"
+        private const val ACTION_STOP = "dev.remote.terminal.action.STOP_MEETING_RECORDING"
+        private const val EXTRA_MEETING_ID = "meeting_id"
+        private const val PARTIAL_SAVE_INTERVAL_MS = 700L
+
+        fun start(context: Context, meetingId: String? = null) {
+            val intent = Intent(context, MeetingRecordingService::class.java).setAction(ACTION_START)
+            if (meetingId != null) intent.putExtra(EXTRA_MEETING_ID, meetingId)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            runCatching { context.startService(Intent(context, MeetingRecordingService::class.java).setAction(ACTION_STOP)) }
+        }
+    }
+}
+
+private data class ParsedMeetingSummary(val title: String, val summary: MeetingSummary)
+
+private object MeetingSummaryParser {
+    fun parse(raw: String?, transcript: String): ParsedMeetingSummary {
+        val jsonText = raw.orEmpty().let { value ->
+            val start = value.indexOf('{')
+            val end = value.lastIndexOf('}')
+            if (start >= 0 && end > start) value.substring(start, end + 1) else ""
+        }
+        val json = runCatching { JSONObject(jsonText) }.getOrNull()
+        if (json != null) {
+            val summary = MeetingSummary(
+                topics = json.optJSONArray("topics").strings().take(8),
+                conclusions = json.optJSONArray("conclusions").strings().take(8),
+                todos = json.optJSONArray("todos").objects().mapNotNull { item ->
+                    item.optString("task").trim().takeIf { it.isNotBlank() }
+                        ?.let { MeetingTodo(it, item.optString("owner").trim()) }
+                }.take(8),
+            )
+            if (summary.topics.isNotEmpty() || summary.conclusions.isNotEmpty() || summary.todos.isNotEmpty()) {
+                val title = json.optString("title").trim().takeIf { it.isNotBlank() } ?: makeTitle(transcript)
+                return ParsedMeetingSummary(title.take(40), summary)
+            }
+        }
+        return fallback(transcript)
+    }
+
+    private fun fallback(transcript: String): ParsedMeetingSummary {
+        val sentences = transcript.split(Regex("[。！？!?；;\\n]")).map { it.trim() }.filter { it.length >= 5 }
+        val topics = sentences.take(3).ifEmpty { listOf("会议讨论") }
+        val conclusions = sentences.filter { it.contains(Regex("决定|确认|结论|采用|改为|同意|定为")) }.take(6)
+        val todoRegex = Regex("(?:由|负责人[:：]?)([^，。；;]+?)(?:负责|跟进|完成|处理)([^，。；;]+)")
+        val todos = sentences.mapNotNull { line ->
+            todoRegex.find(line)?.let { match -> MeetingTodo("${match.groupValues[1]}${match.groupValues[2]}".trim(), match.groupValues[1].trim()) }
+        }.take(8)
+        return ParsedMeetingSummary(makeTitle(transcript), MeetingSummary(topics, conclusions, todos))
+    }
+
+    private fun makeTitle(transcript: String): String {
+        val first = transcript.split(Regex("[。！？!?；;\\n]")).firstOrNull { it.trim().length >= 4 }?.trim().orEmpty()
+        return first.take(22).ifBlank { "会议纪要" }
+    }
+
+    private fun org.json.JSONArray?.strings(): List<String> = this?.let { array ->
+        (0 until array.length()).map { array.optString(it).trim() }.filter { it.isNotBlank() }
+    }.orEmpty()
+
+    private fun org.json.JSONArray?.objects(): List<JSONObject> = this?.let { array ->
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+    }.orEmpty()
+}

@@ -49,6 +49,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
     private var intentRouter: JarvisIntentRouter? = null
     private var memoryManager: JarvisMemoryManager? = null
     private var perceptor: VoicePerceptor? = null
+    @Volatile private var microphonePausedForMeeting = false
     private var conversationIdleJob: kotlinx.coroutines.Job? = null
     private var chatJob: kotlinx.coroutines.Job? = null
 
@@ -202,6 +203,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
 
     fun stop() {
         config.enabled = false
+        microphonePausedForMeeting = false
         runCatching { dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.stopWatching() }
         endConversationSession(resetToDisabled = true, forceCancelWork = true)
         _diagnosticStatus.value = "已关闭"
@@ -219,6 +221,41 @@ object JarvisCoordinator : VoicePerceptorCallback {
             runCatching { dev.remote.terminal.ssh.TerminalKeepAliveService.stop(ctx) }
         }
         Log.i(TAG, "Jarvis master coordinator stopped (audio channel released)")
+    }
+
+    /** Pause only Jarvis microphone capture while a meeting recorder owns the mic. Watchers stay active. */
+    fun pauseMicrophoneForMeeting(): Boolean {
+        if (!config.enabled || perceptor == null) return false
+        microphonePausedForMeeting = true
+        perceptor?.stop()
+        perceptor?.release()
+        perceptor = null
+        scoManager?.stopChannel()
+        scoManager?.abandonAudioFocus()
+        _diagnosticStatus.value = "会议记录中，Jarvis 暂停语音监听"
+        _subtitle.value = "会议记录中，后台盯工继续运行。"
+        updateState(JarvisState.STANDBY)
+        return true
+    }
+
+    fun resumeMicrophoneAfterMeeting() {
+        if (!microphonePausedForMeeting) return
+        microphonePausedForMeeting = false
+        if (config.enabled) start()
+    }
+
+    suspend fun summarizeMeetingTranscript(title: String, transcript: String): Result<String> {
+        if (transcript.isBlank()) return Result.failure(IllegalArgumentException("会议没有可整理的转写内容。"))
+        val prompt = """
+            请把下面的会议转写整理成简洁、口语化、没有技术术语堆砌的中文会议纪要。
+            只输出 JSON 对象，字段必须是：
+            {"title":"不超过24字的概括标题","topics":["议题"],"conclusions":["结论"],"todos":[{"task":"待办事项","owner":"明确提到的负责人；未提及则空字符串"}]}
+            不要臆造决定、负责人或截止时间；没有内容的数组返回空数组。每类最多 8 条。
+            会议标题：$title
+            转写内容：
+            ${transcript.takeLast(24_000)}
+        """.trimIndent()
+        return runModel { complete -> complete(prompt) }
     }
 
     fun toggleEnabled(enable: Boolean) {
