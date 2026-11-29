@@ -43,8 +43,8 @@ class JarvisIntentRouter(
         private val StartMeetingRecordingRegex = Regex("(?:(?:开始|开启|启动|启用|记录)(?:一下)?(?:会议记录|会议转写|会议纪要|会议)(?:记录|转写|纪要)?)|(?:(?:会议记录|会议转写|会议纪要)\\s*(?:开始|开启|启动|启用))")
         private val StopMeetingRecordingRegex = Regex("(?:结束|停止|关闭|暂停)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
         private val CallContactRegex = listOf(
-            Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:呼叫|拨打|联系)\s*(?:(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?|联系人(?:里的|中的|里|中|里面)?)?\s*(.+?)\s*[。！!]*$"""),
-            Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:打电话给|打给|给)\s*(.+?)\s*(?:打电话|打个电话|拨电话)[。！!]*$"""),
+            Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:拨打电话给|拨电话给|打电话给|打给|给)\s*(.+?)\s*(?:拨打电话|打电话|打个电话|拨电话)?[。！!]*$"""),
+            Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:呼叫|拨打|拨通|联系)\s*(?:(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?|联系人(?:里的|中的|里|中|里面)?)?\s*(?:一下)?\s*(.+?)\s*[。！!]*$"""),
         )
 
         private val SwitchWorkspaceRegex = Regex(
@@ -353,7 +353,8 @@ class JarvisIntentRouter(
         }
         val contactName = CallContactRegex.firstNotNullOfOrNull { pattern ->
             pattern.matchEntire(cleanText)?.groupValues?.get(1)?.trim()
-                ?.removePrefix("的")?.removePrefix("通讯录里的")?.removePrefix("通讯录中")
+                ?.replaceFirst(Regex("^(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?"), "")
+                ?.removePrefix("联系人里的")?.removePrefix("联系人中")?.removePrefix("的")
                 ?.trim(' ', '，', ',', '。', '！', '!', '？', '?', '“', '”', '"')
                 ?.takeIf { it.isNotBlank() && it.length <= 40 }
         }
