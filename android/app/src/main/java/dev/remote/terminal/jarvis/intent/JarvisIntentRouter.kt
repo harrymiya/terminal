@@ -44,8 +44,14 @@ class JarvisIntentRouter(
         private val StopMeetingRecordingRegex = Regex("(?:结束|停止|关闭|暂停)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
         private val CallContactRegex = listOf(
             Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:拨打电话给|拨电话给|打电话给|打给|给)\s*(.+?)\s*(?:拨打电话|打电话|打个电话|拨电话)?[。！!]*$"""),
+            Regex("""^\s*(?:(?:我想|我要|我想要|现在)?\s*)?(?:请|帮我|麻烦)?\s*(?:给|替|帮我给)\s*(.+?)\s*(?:打|拨)(?:个)?电话(?:给他|给她|给对方)?[吧啊呢吗？?。！!]*$"""),
+            Regex("""^\s*(?:(?:我想|我要|我想要|现在)?\s*)?(?:请|帮我|麻烦)?\s*(?:打|拨)(?:个)?电话\s*(?:给|联系|拨给)\s*(.+?)[吧啊呢吗？?。！!]*$"""),
+            Regex("""^\s*(?:我想|我要|请|帮我|麻烦)?\s*(?:呼叫|拨打|拨通|联系)\s*(?:(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?|联系人(?:里的|中的|里|中|里面)?)?\s*(?:一下)?\s*(.+?)\s*(?:打(?:个)?电话|拨(?:个)?电话)?[吧啊呢吗？?。！!]*$"""),
             Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:呼叫|拨打|拨通|联系)\s*(?:(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?|联系人(?:里的|中的|里|中|里面)?)?\s*(?:一下)?\s*(.+?)\s*[。！!]*$"""),
         )
+        private val CallRequestRegex = Regex("""(?:打(?:个)?电话|拨(?:个)?电话|打给|拨给|呼叫|拨打|拨通)(?:给谁|谁|电话)?""")
+        private val CallNameNoiseRegex = Regex("""^(?:电话|个电话|一下|一下电话|通讯录|联系人|谁|谁啊|可以吗|行吗|吗)$""")
+        private val CallPolitePrefixRegex = Regex("""^(?:(?:请问|你能不能|你可不可以|你可以|能不能|可不可以|能否|能|会不会|我想要|我想|我要|我需要|帮我|麻烦|请|现在)\s*)+""")
 
         private val SwitchWorkspaceRegex = Regex(
             """(?i)^\s*(?:请|帮我|麻烦)?\s*(?:切换到|切到|换到|打开|进入|进一下|看下|看看)\s*(?:工作区\s*)?([a-zA-Z0-9_\u4e00-\u9fa5\-\.\s]+?)(?:\s*工作区)?(?:\s*一下|\s*吧)?\s*[。！!]*$"""
@@ -351,15 +357,21 @@ class JarvisIntentRouter(
         if (StopMeetingRecordingRegex.containsMatchIn(cleanText)) {
             return@withContext JarvisAction.ExecuteTool("stop_meeting_recording")
         }
+        val callText = cleanText.replaceFirst(CallPolitePrefixRegex, "").trim()
         val contactName = CallContactRegex.firstNotNullOfOrNull { pattern ->
-            pattern.matchEntire(cleanText)?.groupValues?.get(1)?.trim()
+            pattern.matchEntire(callText)?.groupValues?.get(1)?.trim()
                 ?.replaceFirst(Regex("^(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?"), "")
                 ?.removePrefix("联系人里的")?.removePrefix("联系人中")?.removePrefix("的")
+                ?.replace(Regex("^(?:一下|个)?(?:电话)?给"), "")
+                ?.replace(Regex("(?:请|好吗|可以吗|行吗)$"), "")
                 ?.trim(' ', '，', ',', '。', '！', '!', '？', '?', '“', '”', '"')
-                ?.takeIf { it.isNotBlank() && it.length <= 40 }
+                ?.takeIf { it.isNotBlank() && it.length <= 40 && !CallNameNoiseRegex.matches(it) }
         }
         if (contactName != null) {
             return@withContext JarvisAction.ExecuteTool("call_contact", JSONObject().put("contact_name", contactName))
+        }
+        if (CallRequestRegex.containsMatchIn(callText)) {
+            return@withContext JarvisAction.DirectReply("我可以帮您呼叫通讯录里的联系人。请直接告诉我对方姓名，比如：给张三打电话。")
         }
 
         JarvisScreen.fromCommand(cleanText)?.let { screen ->
