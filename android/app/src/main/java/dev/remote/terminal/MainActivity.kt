@@ -112,6 +112,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Wifi
@@ -203,6 +204,7 @@ import dev.remote.terminal.data.SyncClient
 import dev.remote.terminal.data.LocalStore
 import dev.remote.terminal.data.OperationLogEntry
 import dev.remote.terminal.data.ProjectDirectory
+import dev.remote.terminal.data.WechatFriendOpenIdMapping
 import dev.remote.terminal.data.QuotaWindow
 import dev.remote.terminal.data.quotaExecutable
 import dev.remote.terminal.data.TerminalTask
@@ -7063,6 +7065,13 @@ private fun SettingsScreen(
                                     if (localJarvisEnabled) "已启用 · ${jarvisWakeWord.ifBlank { "贾维斯" }}" else "语音未启用",
                                     Icons.Default.Mic) { selectedSection = SettingsSection.VOICE.name }
                             }
+                            SettingsGroup("微信") {
+                                SettingsLink(
+                                    SettingsSection.WECHAT_CONTACTS,
+                                    "本机加密保存 · ${store.loadWechatFriendOpenIdMappings().size} 位好友",
+                                    Icons.Default.Share,
+                                ) { selectedSection = SettingsSection.WECHAT_CONTACTS.name }
+                            }
                             SettingsGroup("远程开发") {
                                 SettingsLink(SettingsSection.SYNC,
                                     when {
@@ -7597,6 +7606,7 @@ private fun SettingsScreen(
                                 }
                             }
                         }
+                        SettingsSection.WECHAT_CONTACTS -> WechatFriendOpenIdSettings(store)
                     }
                 }
             }
@@ -7606,7 +7616,139 @@ private fun SettingsScreen(
 
 private enum class SettingsSection(val title: String) {
     MODEL("模型接入"), VOICE("语音与播报"), SYNC("账号与同步"), SSH("SSH 密钥"),
-    TERMINAL("终端与额度"), LAYOUT("界面布局"), BACKGROUND("后台运行")
+    TERMINAL("终端与额度"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID")
+}
+
+@Composable
+private fun WechatFriendOpenIdSettings(store: LocalStore) {
+    var mappings by remember(store) { mutableStateOf(store.loadWechatFriendOpenIdMappings()) }
+    var editing by remember { mutableStateOf<WechatFriendOpenIdMapping?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<WechatFriendOpenIdMapping?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "维护好友昵称与微信 OpenID 的本机映射，供后续定向发送功能查询。数据加密保存在此设备；本页不发送微信消息或文件。",
+            color = Muted,
+            fontSize = 13.sp,
+        )
+        Button(onClick = { adding = true; error = null }) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("添加好友映射")
+        }
+        error?.let { Text(it, color = Coral, fontSize = 12.sp) }
+        if (mappings.isEmpty()) {
+            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                Text("还没有保存好友映射。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(mappings, key = { it.id }) { mapping ->
+                    Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 14.dp, top = 11.dp, bottom = 11.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(mapping.nickname, color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(mapping.openId, color = Muted, fontSize = 12.sp, style = TextStyle(fontFamily = FontFamily.Monospace))
+                            }
+                            IconButton(onClick = { editing = mapping; error = null }) {
+                                Icon(Icons.Default.Edit, contentDescription = "编辑 ${mapping.nickname}", tint = Mint)
+                            }
+                            IconButton(onClick = { deleting = mapping }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除 ${mapping.nickname}", tint = Coral)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (adding || editing != null) {
+        val initial = editing
+        WechatFriendOpenIdEditorDialog(
+            initial = initial,
+            onDismiss = { adding = false; editing = null },
+            onSave = { nickname, openId ->
+                val candidate = (initial ?: WechatFriendOpenIdMapping(UUID.randomUUID().toString(), nickname, openId))
+                    .copy(nickname = nickname, openId = openId)
+                val updated = if (initial == null) mappings + candidate else mappings.map { if (it.id == initial.id) candidate else it }
+                runCatching { store.saveWechatFriendOpenIdMappings(updated) }
+                    .fold(
+                        onSuccess = {
+                            mappings = updated
+                            error = null
+                            adding = false
+                            editing = null
+                            null
+                        },
+                        onFailure = { it.message ?: "保存失败，请重试。" },
+                    )
+            },
+        )
+    }
+
+    deleting?.let { target ->
+        ConfirmDeleteDialog(
+            title = "删除好友映射",
+            detail = "确定删除“${target.nickname}”对应的 OpenID 吗？",
+            onConfirm = {
+                val updated = mappings.filterNot { it.id == target.id }
+                runCatching { store.saveWechatFriendOpenIdMappings(updated) }
+                    .onSuccess { mappings = updated; error = null }
+                    .onFailure { error = it.message ?: "删除失败，请重试。" }
+                deleting = null
+            },
+            onDismiss = { deleting = null },
+        )
+    }
+}
+
+@Composable
+private fun WechatFriendOpenIdEditorDialog(
+    initial: WechatFriendOpenIdMapping?,
+    onDismiss: () -> Unit,
+    onSave: (nickname: String, openId: String) -> String?,
+) {
+    var nickname by remember(initial?.id) { mutableStateOf(initial?.nickname.orEmpty()) }
+    var openId by remember(initial?.id) { mutableStateOf(initial?.openId.orEmpty()) }
+    var error by remember(initial?.id) { mutableStateOf<String?>(null) }
+    val cleanedNickname = nickname.trim()
+    val cleanedOpenId = openId.trim()
+    EditorDialogFrame(
+        title = if (initial == null) "添加好友映射" else "编辑好友映射",
+        onDismiss = onDismiss,
+        canSave = cleanedNickname.isNotBlank() && cleanedOpenId.isNotBlank(),
+        onConfirm = { error = onSave(cleanedNickname, cleanedOpenId) },
+    ) {
+        OutlinedTextField(
+            value = nickname,
+            onValueChange = { nickname = it.take(80) },
+            label = { Text("好友昵称") },
+            placeholder = { Text("用于本机查找的备注名") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = openId,
+            onValueChange = { openId = it.take(256) },
+            label = { Text("微信 OpenID") },
+            placeholder = { Text("输入已获得的 OpenID") },
+            singleLine = true,
+            textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        error?.let { Text(it, color = Coral, fontSize = 12.sp) }
+        Text("昵称和 OpenID 都必须唯一。OpenID 需由合法授权或联系人数据来源获得。", color = Muted, fontSize = 11.sp)
+    }
 }
 
 @Composable

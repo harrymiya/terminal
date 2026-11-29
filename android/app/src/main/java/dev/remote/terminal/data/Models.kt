@@ -22,6 +22,12 @@ data class ProjectDirectory(
     val icon: String = "📁",
 )
 
+data class WechatFriendOpenIdMapping(
+    val id: String,
+    val nickname: String,
+    val openId: String,
+)
+
 data class OperationLogEntry(
     val id: String,
     val createdAt: Long,
@@ -233,6 +239,48 @@ class LocalStore(context: Context) {
     private val vault = PasswordVault()
 
     fun sshPublicKey(): String? = preferences.getString("ssh_public_key", null)
+
+    fun loadWechatFriendOpenIdMappings(): List<WechatFriendOpenIdMapping> = runCatching {
+        val stored = preferences.getString("wechat_friend_openid_mappings", null).orEmpty()
+        if (stored.isBlank()) return emptyList()
+        val serialized = when {
+            stored.startsWith("enc:v1:") -> vault.decrypt(stored.removePrefix("enc:v1:"))
+            stored.startsWith("[") -> stored // Read a pre-encryption local value if one exists.
+            else -> ""
+        }
+        if (serialized.isBlank()) return emptyList()
+        val items = JSONArray(serialized)
+        (0 until items.length()).mapNotNull { index ->
+            val item = items.optJSONObject(index) ?: return@mapNotNull null
+            val nickname = item.optString("nickname").trim()
+            val openId = item.optString("open_id").trim()
+            if (nickname.isBlank() || openId.isBlank()) return@mapNotNull null
+            WechatFriendOpenIdMapping(
+                id = item.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                nickname = nickname,
+                openId = openId,
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun saveWechatFriendOpenIdMappings(mappings: List<WechatFriendOpenIdMapping>) {
+        val normalized = mappings.map { it.copy(nickname = it.nickname.trim(), openId = it.openId.trim()) }
+        require(normalized.all { it.nickname.isNotBlank() && it.openId.isNotBlank() }) { "昵称和 OpenID 均不能为空。" }
+        require(normalized.map { it.nickname.lowercase(java.util.Locale.ROOT) }.distinct().size == normalized.size) { "昵称不能重复。" }
+        require(normalized.map { it.openId }.distinct().size == normalized.size) { "OpenID 不能重复。" }
+        val serialized = JSONArray().apply {
+            normalized.forEach { mapping ->
+                put(JSONObject()
+                    .put("id", mapping.id)
+                    .put("nickname", mapping.nickname)
+                    .put("open_id", mapping.openId))
+            }
+        }.toString()
+        val saved = preferences.edit()
+            .putString("wechat_friend_openid_mappings", "enc:v1:${vault.encrypt(serialized)}")
+            .commit()
+        check(saved) { "无法保存微信好友 OpenID 映射。" }
+    }
 
     fun loadDirtyWorkspaces(): Set<String> = preferences.getStringSet("dirty_workspaces", emptySet())?.toSet().orEmpty()
 
