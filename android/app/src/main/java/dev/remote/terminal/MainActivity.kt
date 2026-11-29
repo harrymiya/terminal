@@ -94,6 +94,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -164,6 +165,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -187,6 +189,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.viewinterop.AndroidView
@@ -213,6 +216,7 @@ import dev.remote.terminal.ssh.SshTerminalController
 import dev.remote.terminal.ssh.HostKeyApprovalRequiredException
 import dev.remote.terminal.ssh.RemoteDirectoryBrowser
 import dev.remote.terminal.ssh.RemoteDirectoryEntry
+import dev.remote.terminal.ssh.RemoteFileEntry
 import dev.remote.terminal.ssh.TerminalCell
 import dev.remote.terminal.ssh.TerminalBuffer
 import dev.remote.terminal.ssh.TerminalConnectionRegistry
@@ -258,6 +262,8 @@ private data class AgentQuotaTarget(
     val command: String,
     val session: TerminalSessionState? = null,
 )
+
+private data class DownloadPreviewFile(val file: java.io.File, val mimeType: String, val displayName: String)
 
 private fun List<QuotaWindow>?.hourlyQuota(): QuotaWindow? =
     this?.filter { it.minutes < 1440 }?.minByOrNull { it.minutes }
@@ -645,6 +651,8 @@ private fun RemoteTerminalApp(store: LocalStore) {
         var autoSyncEnabled by remember { mutableStateOf(store.loadAutoSyncEnabled()) }
         var syncIntervalSeconds by remember { mutableIntStateOf(store.loadSyncIntervalSeconds()) }
         var editingHost by remember { mutableStateOf<HostProfile?>(null) }
+        var downloadingHost by remember { mutableStateOf<HostProfile?>(null) }
+        var previewingFile by remember { mutableStateOf<DownloadPreviewFile?>(null) }
         var addingHost by remember { mutableStateOf(false) }
         var editingDirectory by remember { mutableStateOf<Pair<String, ProjectDirectory?>?>(null) }
         var editingAgent by remember { mutableStateOf<AgentPreset?>(null) }
@@ -3488,6 +3496,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         syncErrors = sessionSyncErrors.values.toList(),
                         syncLoading = syncLoading,
                         onManage = { route = AppRoute.MANAGE }, onAddHost = { addingHost = true },
+                        onDownloadHost = { downloadingHost = it },
                         onAddDirectory = { selectedHost?.let { editingDirectory = it.id to null } },
                         onReorderDirectories = { host, ordered ->
                             saveHosts(hosts.map { if (it.id == host.id) it.copy(directories = ordered) else it })
@@ -3766,6 +3775,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         autoSyncEnabled = autoSyncEnabled,
                         quotaFor = { host, agent -> quotaKey(host, agent.command)?.let(quotas::get) },
                         onAddHost = { addingHost = true },
+                        onDownloadHost = { downloadingHost = it },
                         onEditHost = { editingHost = it },
                         onDeleteHost = { deletingHost = it },
                         onMoveHost = { from, offset ->
@@ -3834,6 +3844,17 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 addingHost = false; editingHost = null
             },
         )
+        downloadingHost?.let { host ->
+            RemoteFileDownloadDialog(
+                host = host,
+                store = store,
+                onDismiss = { downloadingHost = null },
+                onPreview = { file -> downloadingHost = null; previewingFile = file },
+            )
+        }
+        previewingFile?.let { file ->
+            RemoteFilePreviewDialog(file = file, onDismiss = { file.file.delete(); previewingFile = null })
+        }
         editingDirectory?.let { (hostId, initial) ->
             val owner = hosts.firstOrNull { it.id == hostId }
             if (owner != null) DirectoryEditorDialog(owner, store, initial, onDismiss = { editingDirectory = null }) { dir ->
@@ -3984,7 +4005,8 @@ private fun HomeScreen(
     remoteInstances: List<Pair<HostProfile, org.json.JSONObject>>,
     onOpenRemoteInstance: (HostProfile, org.json.JSONObject) -> Unit,
     syncErrors: List<String>,
-    onManage: () -> Unit, onAddHost: () -> Unit, onAddDirectory: () -> Unit, onOpenAgents: () -> Unit, onOpenLogs: () -> Unit, onOpenSettings: () -> Unit,
+    onManage: () -> Unit, onAddHost: () -> Unit, onDownloadHost: (HostProfile) -> Unit,
+    onAddDirectory: () -> Unit, onOpenAgents: () -> Unit, onOpenLogs: () -> Unit, onOpenSettings: () -> Unit,
     jarvisEnabled: Boolean,
     jarvisState: dev.remote.terminal.jarvis.api.JarvisState,
     onToggleJarvis: () -> Unit,
@@ -4330,6 +4352,9 @@ private fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
+                                        IconButton(onClick = { onDownloadHost(host) }, modifier = Modifier.size(27.dp)) {
+                                            Icon(Icons.Default.Download, contentDescription = "下载 ${host.name} 的文件", tint = Mint, modifier = Modifier.size(17.dp))
+                                        }
                                         Spacer(Modifier.width(5.dp))
                                         Box(
                                             Modifier.size(7.dp).clip(CircleShape)
@@ -5857,6 +5882,7 @@ private fun PadSidebar(
     autoSyncEnabled: Boolean,
     quotaFor: (HostProfile, AgentPreset) -> List<QuotaWindow>?,
     onAddHost: () -> Unit,
+    onDownloadHost: (HostProfile) -> Unit,
     onEditHost: (HostProfile) -> Unit,
     onDeleteHost: (HostProfile) -> Unit,
     onMoveHost: (Int, Int) -> Unit,
@@ -5959,6 +5985,9 @@ private fun PadSidebar(
                                     )
                                 }
                                 Text("${host.address}:${host.port}", color = Muted, fontSize = 10.sp, maxLines = 1)
+                            }
+                            IconButton(onClick = { onDownloadHost(host) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Download, contentDescription = "下载 ${host.name} 的文件", tint = Mint, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -6580,6 +6609,7 @@ private fun PadWorkspace(
     autoSyncEnabled: Boolean,
     quotaFor: (HostProfile, AgentPreset) -> List<QuotaWindow>?,
     onAddHost: () -> Unit,
+    onDownloadHost: (HostProfile) -> Unit,
     onEditHost: (HostProfile) -> Unit,
     onDeleteHost: (HostProfile) -> Unit,
     onMoveHost: (Int, Int) -> Unit,
@@ -6631,6 +6661,7 @@ private fun PadWorkspace(
                     autoSyncEnabled = autoSyncEnabled,
                     quotaFor = quotaFor,
                     onAddHost = onAddHost,
+                    onDownloadHost = onDownloadHost,
                     onEditHost = onEditHost,
                     onDeleteHost = onDeleteHost,
                     onMoveHost = onMoveHost,
@@ -7599,6 +7630,447 @@ private fun RemoteDirectoryPickerDialog(
                 }) { Text("取消", color = Muted) }
             },
         )
+    }
+}
+
+@Composable
+private fun RemoteFileDownloadDialog(
+    host: HostProfile,
+    store: LocalStore,
+    onDismiss: () -> Unit,
+    onPreview: (DownloadPreviewFile) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var currentPath by remember(host.id) { mutableStateOf("~") }
+    var entries by remember(host.id) { mutableStateOf<List<RemoteFileEntry>>(emptyList()) }
+    var loading by remember(host.id) { mutableStateOf(false) }
+    var downloading by remember(host.id) { mutableStateOf(false) }
+    var downloadedBytes by remember(host.id) { mutableStateOf(0L) }
+    var selectedFile by remember(host.id) { mutableStateOf<RemoteFileEntry?>(null) }
+    var query by remember(host.id) { mutableStateOf("") }
+    var errorMessage by remember(host.id) { mutableStateOf<String?>(null) }
+    var resultMessage by remember(host.id) { mutableStateOf<String?>(null) }
+    var pendingApproval by remember(host.id) { mutableStateOf<HostKeyApprovalRequiredException?>(null) }
+    var retryAfterTrust by remember(host.id) { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingSave by remember(host.id) { mutableStateOf<RemoteFileEntry?>(null) }
+    val filteredEntries = remember(entries, query) {
+        if (query.isBlank()) entries else entries.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    }
+
+    fun loadDirectory(path: String) {
+        if (downloading) return
+        currentPath = path
+        entries = emptyList()
+        selectedFile = null
+        query = ""
+        scope.launch {
+            loading = true
+            errorMessage = null
+            resultMessage = null
+            try {
+                val listing = withContext(Dispatchers.IO) {
+                    RemoteDirectoryBrowser.listEntries(host, store, path)
+                }
+                currentPath = listing.path
+                entries = listing.entries
+            } catch (approval: HostKeyApprovalRequiredException) {
+                pendingApproval = approval
+                retryAfterTrust = { loadDirectory(path) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                errorMessage = error.message?.takeIf { it.isNotBlank() } ?: "读取目录失败"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun beginTransfer(
+        file: RemoteFileEntry,
+        openDestination: () -> java.io.OutputStream,
+        complete: (Long) -> Unit,
+        failed: (Exception) -> Unit,
+    ) {
+        downloading = true
+        downloadedBytes = 0L
+        errorMessage = null
+        resultMessage = null
+        scope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    openDestination().use { output ->
+                        RemoteDirectoryBrowser.downloadFile(host, store, file.path, output) { transferred, _ ->
+                            scope.launch(Dispatchers.Main.immediate) { downloadedBytes = transferred }
+                        }
+                    }
+                }
+                downloading = false
+                complete(count)
+            } catch (approval: HostKeyApprovalRequiredException) {
+                downloading = false
+                pendingApproval = approval
+                retryAfterTrust = {
+                    beginTransfer(file, openDestination, complete, failed)
+                }
+            } catch (cancelled: CancellationException) {
+                downloading = false
+                throw cancelled
+            } catch (error: Exception) {
+                downloading = false
+                failed(error)
+            }
+        }
+    }
+
+    fun startPreview(file: RemoteFileEntry, mimeType: String) {
+        val previewDir = java.io.File(context.cacheDir, "remote-file-previews")
+        if (!previewDir.exists()) previewDir.mkdirs()
+        val extension = file.name.substringAfterLast('.', "").filter { it.isLetterOrDigit() }.take(12)
+        val target = java.io.File.createTempFile("preview-", if (extension.isBlank()) ".bin" else ".$extension", previewDir)
+        beginTransfer(file, { target.outputStream() }, { count ->
+            resultMessage = "下载完成，正在打开预览…（${formatFileSize(count)}）"
+            onPreview(DownloadPreviewFile(target, mimeType, file.name))
+            onDismiss()
+        }, { error ->
+            target.delete()
+            errorMessage = "下载失败：${error.message ?: "连接异常"}"
+        })
+    }
+
+    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val file = pendingSave
+        if (uri == null) {
+            resultMessage = "已取消保存位置选择。"
+        } else if (file != null) {
+            beginTransfer(file, {
+                context.contentResolver.openOutputStream(uri, "w") ?: error("无法写入所选位置。")
+            }, { count ->
+                    resultMessage = "已保存 ${file.name}（${formatFileSize(count)}）"
+                }, { error ->
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    errorMessage = "下载失败：${error.message ?: "连接异常"}"
+                })
+        }
+        pendingSave = null
+    }
+
+    LaunchedEffect(host.id) { loadDirectory("~") }
+
+    AlertDialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        containerColor = Panel,
+        title = { Text("下载文件 · ${host.name}", color = White, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(currentPath.ifBlank { "正在读取路径…" }, color = Mint, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 2)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { loadDirectory(remoteParentPath(currentPath)) }, enabled = !loading && !downloading && currentPath != "/") {
+                        Text("上一级", color = if (loading || downloading || currentPath == "/") Muted else Mint)
+                    }
+                    TextButton(onClick = { loadDirectory("/") }, enabled = !loading && !downloading && currentPath != "/") {
+                        Text("根目录", color = if (loading || downloading || currentPath == "/") Muted else Mint)
+                    }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("搜索文件和文件夹", fontSize = 11.sp, maxLines = 1) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 12.sp),
+                        shape = RoundedCornerShape(10.dp),
+                        enabled = !downloading,
+                    )
+                }
+                if (loading || downloading) {
+                    val currentFileSize = selectedFile?.size ?: 0L
+                    val fraction = if (downloading && currentFileSize > 0) downloadedBytes.toFloat() / currentFileSize else 0f
+                    if (downloading && currentFileSize > 0) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Mint,
+                            trackColor = Edge,
+                        )
+                    } else {
+                        androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Mint, trackColor = Edge)
+                    }
+                    Text(
+                        if (downloading) "正在下载 ${selectedFile?.name.orEmpty()} · ${formatFileSize(downloadedBytes)}${if (currentFileSize > 0) " / ${formatFileSize(currentFileSize)}" else ""}"
+                        else "正在读取远端目录…",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                    )
+                }
+                errorMessage?.let { Text(it, color = Coral, fontSize = 11.sp) }
+                resultMessage?.let { Text(it, color = Mint, fontSize = 11.sp) }
+                if (!loading && errorMessage == null && entries.isEmpty()) {
+                    Text("此目录下没有文件或子目录。", color = Muted, fontSize = 11.sp)
+                }
+                if (!loading && errorMessage == null && entries.isNotEmpty() && filteredEntries.isEmpty()) {
+                    Text("当前路径下没有匹配的文件。", color = Muted, fontSize = 11.sp)
+                }
+                LazyColumn(Modifier.heightIn(max = 330.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    items(filteredEntries, key = { it.path }) { entry ->
+                        val selected = selectedFile?.path == entry.path
+                        Surface(
+                            onClick = {
+                                if (entry.isDirectory) loadDirectory(entry.path) else selectedFile = entry
+                            },
+                            enabled = !loading && !downloading,
+                            color = if (selected) Color(0xFF20342F) else PanelRaised,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (selected) Mint.copy(alpha = .7f) else Edge),
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (entry.isDirectory) Icons.Default.FolderOpen else Icons.Default.Description,
+                                    contentDescription = null,
+                                    tint = if (entry.isDirectory) Mint else if (selected) Mint else Blue,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(entry.name, color = White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                if (!entry.isDirectory) Text(formatFileSize(entry.size), color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val chosen = selectedFile
+            val previewMime = chosen?.let { previewMimeType(it.name, it.size) }
+            TextButton(
+                onClick = {
+                    if (chosen != null && previewMime != null) startPreview(chosen, previewMime)
+                    else if (chosen != null) {
+                        pendingSave = chosen
+                        createDocument.launch(chosen.name)
+                    }
+                },
+                enabled = !loading && !downloading && chosen != null,
+            ) {
+                Text(if (previewMime != null) "下载并预览" else "保存到手机", color = if (chosen == null || loading || downloading) Muted else Mint)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !downloading) { Text("关闭", color = Muted) } },
+    )
+
+    pendingApproval?.let { approval ->
+        AlertDialog(
+            onDismissRequest = {
+                pendingApproval = null
+                retryAfterTrust = null
+                errorMessage = "未确认主机指纹，无法浏览或下载文件。"
+            },
+            containerColor = Panel,
+            title = { Text("首次连接这台主机？", color = White, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("请核对 SSH 主机指纹。接受后会保存在本机，后续连接会自动校验。", color = Muted)
+                    Text("${approval.address}:${approval.port}", color = White, fontWeight = FontWeight.Medium)
+                    Text(approval.fingerprint, color = Mint, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.trustHostKey(approval.address, approval.port, approval.fingerprint)
+                    pendingApproval = null
+                    retryAfterTrust?.invoke()
+                    retryAfterTrust = null
+                }) { Text("信任并继续", color = Mint) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingApproval = null
+                    retryAfterTrust = null
+                    errorMessage = "未确认主机指纹，无法浏览或下载文件。"
+                }) { Text("取消", color = Muted) }
+            },
+        )
+    }
+}
+
+private fun previewMimeType(name: String, size: Long): String? {
+    val extension = name.substringAfterLast('.', "").lowercase()
+    return when (extension) {
+        "html", "htm", "svg" -> "text/html".takeIf { size <= 5L * 1024 * 1024 }
+        "pdf" -> "application/pdf"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "bmp" -> "image/bmp"
+        "txt", "log", "md", "markdown", "json", "xml", "csv", "tsv", "yaml", "yml", "ini", "conf", "properties", "kt", "java", "py", "js", "ts", "css", "sh", "toml", "sql", "gradle", "kts", "c", "h", "cpp", "hpp", "rs", "go", "swift" ->
+            "text/plain".takeIf { size <= 5L * 1024 * 1024 }
+        else -> null
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = -1
+    while (value >= 1024 && unit < units.lastIndex) {
+        value /= 1024
+        unit++
+    }
+    return "%.1f %s".format(java.util.Locale.ROOT, value, units[unit])
+}
+
+@Composable
+private fun RemoteFilePreviewDialog(file: DownloadPreviewFile, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(.96f).fillMaxHeight(.92f),
+            color = Panel,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, Edge),
+        ) {
+            Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(file.displayName, color = White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${file.mimeType} · 已下载，应用内预览", color = Muted, fontSize = 10.sp)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "关闭预览", tint = Muted)
+                    }
+                }
+                when {
+                    file.mimeType == "application/pdf" -> PdfFilePreview(file.file, Modifier.weight(1f))
+                    file.mimeType.startsWith("image/") -> ImageFilePreview(file.file, Modifier.weight(1f))
+                    file.mimeType == "text/html" -> HtmlFilePreview(file.file, Modifier.weight(1f))
+                    else -> TextFilePreview(file.file, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageFilePreview(file: java.io.File, modifier: Modifier) {
+    var bitmap by remember(file.path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var error by remember(file.path) { mutableStateOf<String?>(null) }
+    LaunchedEffect(file.path) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 1800 || (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) > 6_000_000L) sample *= 2
+                BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+                    ?: error("无法解码图片")
+            }
+        }
+        result.onSuccess { bitmap = it }.onFailure { error = it.message ?: "无法显示图片" }
+    }
+    Box(modifier.fillMaxWidth().background(Ink, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+        when {
+            error != null -> Text(error.orEmpty(), color = Coral, modifier = Modifier.padding(16.dp))
+            bitmap == null -> CircularProgressIndicator(color = Mint)
+            else -> Image(bitmap = bitmap!!, contentDescription = file.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun TextFilePreview(file: java.io.File, modifier: Modifier) {
+    var content by remember(file.path) { mutableStateOf<String?>(null) }
+    var error by remember(file.path) { mutableStateOf<String?>(null) }
+    LaunchedEffect(file.path) {
+        runCatching { withContext(Dispatchers.IO) { file.readText(Charsets.UTF_8) } }
+            .onSuccess { content = it }
+            .onFailure { error = it.message ?: "无法读取文本" }
+    }
+    Box(modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Ink).padding(12.dp)) {
+        when {
+            error != null -> Text(error.orEmpty(), color = Coral)
+            content == null -> CircularProgressIndicator(color = Mint)
+            else -> Text(content.orEmpty(), color = White, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
+        }
+    }
+}
+
+@Composable
+private fun HtmlFilePreview(file: java.io.File, modifier: Modifier) {
+    var html by remember(file.path) { mutableStateOf<String?>(null) }
+    var error by remember(file.path) { mutableStateOf<String?>(null) }
+    LaunchedEffect(file.path) {
+        runCatching { withContext(Dispatchers.IO) { file.readText(Charsets.UTF_8) } }
+            .onSuccess { html = it }
+            .onFailure { error = it.message ?: "无法读取 HTML" }
+    }
+    when {
+        error != null -> Text(error.orEmpty(), color = Coral, modifier = modifier)
+        html == null -> Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Mint) }
+        else -> {
+            val source = html.orEmpty()
+            val context = LocalContext.current
+            val webView = remember(file.path, source) {
+                android.webkit.WebView(context).apply {
+                    settings.javaScriptEnabled = false
+                    settings.domStorageEnabled = false
+                    settings.allowFileAccess = false
+                    settings.blockNetworkLoads = true
+                    webViewClient = android.webkit.WebViewClient()
+                    loadDataWithBaseURL("https://remote-file-preview.invalid/", source, "text/html", "UTF-8", null)
+                }
+            }
+            androidx.compose.runtime.DisposableEffect(webView) { onDispose { webView.destroy() } }
+            AndroidView(factory = { webView }, modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)))
+        }
+    }
+}
+
+@Composable
+private fun PdfFilePreview(file: java.io.File, modifier: Modifier) {
+    var pageIndex by remember(file.path) { mutableIntStateOf(0) }
+    var pageCount by remember(file.path) { mutableIntStateOf(0) }
+    var bitmap by remember(file.path, pageIndex) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var error by remember(file.path) { mutableStateOf<String?>(null) }
+    LaunchedEffect(file.path, pageIndex) {
+        val rendered = withContext(Dispatchers.IO) {
+            runCatching {
+                val descriptor = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
+                    val count = renderer.pageCount
+                    require(count > 0) { "PDF 没有可预览页面" }
+                    val index = pageIndex.coerceIn(0, count - 1)
+                    renderer.openPage(index).use { page ->
+                        val width = minOf(1400, maxOf(1, (5000L * page.width / page.height).toInt()))
+                        val height = maxOf(1, (width.toLong() * page.height / page.width).toInt())
+                        val image = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                        page.render(image, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        count to image.asImageBitmap()
+                    }
+                }
+            }
+        }
+        rendered.onSuccess { (count, pageImage) ->
+            pageCount = count
+            bitmap = pageImage
+            error = null
+        }.onFailure { error = it.message ?: "无法打开 PDF" }
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = { pageIndex = (pageIndex - 1).coerceAtLeast(0) }, enabled = pageIndex > 0) { Text("上一页", color = if (pageIndex > 0) Mint else Muted) }
+            Text("${if (pageCount == 0) "--" else pageIndex + 1} / ${if (pageCount == 0) "--" else pageCount}", color = White, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            TextButton(onClick = { pageIndex = (pageIndex + 1).coerceAtMost(pageCount - 1) }, enabled = pageCount > 0 && pageIndex < pageCount - 1) { Text("下一页", color = if (pageIndex < pageCount - 1) Mint else Muted) }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).background(Ink, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            when {
+                error != null -> Text(error.orEmpty(), color = Coral, modifier = Modifier.padding(16.dp))
+                bitmap == null -> CircularProgressIndicator(color = Mint)
+                else -> Image(bitmap = bitmap!!, contentDescription = "PDF 第 ${pageIndex + 1} 页", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+            }
+        }
     }
 }
 

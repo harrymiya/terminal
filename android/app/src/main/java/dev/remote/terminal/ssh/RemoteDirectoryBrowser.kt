@@ -5,21 +5,75 @@ import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.SftpProgressMonitor
 import dev.remote.terminal.data.HostProfile
 import dev.remote.terminal.data.HostRoute
 import dev.remote.terminal.data.HostRouteResolver
 import dev.remote.terminal.data.LocalStore
 import dev.remote.terminal.data.endpoints
 import java.io.IOException
+import java.io.OutputStream
 import java.security.MessageDigest
 
 data class RemoteDirectoryEntry(val name: String, val path: String)
 
 data class RemoteDirectoryListing(val path: String, val directories: List<RemoteDirectoryEntry>)
 
+data class RemoteFileEntry(val name: String, val path: String, val isDirectory: Boolean, val size: Long)
+
+data class RemoteFileListing(val path: String, val entries: List<RemoteFileEntry>)
+
 class HostKeyApprovalRequiredException(val address: String, val port: Int, val fingerprint: String) : Exception("需要确认 SSH 主机指纹")
 
 object RemoteDirectoryBrowser {
+    fun listEntries(host: HostProfile, store: LocalStore, requestedPath: String): RemoteFileListing {
+        return withSshSession(host, store) { session ->
+            val sftp = session.openChannel("sftp") as ChannelSftp
+            try {
+                sftp.connect(15_000)
+                val normalizedPath = sftp.realpath(requestedPath.ifBlank { sftp.pwd() })
+                val entries = sftp.ls(normalizedPath).mapNotNull { item ->
+                    val entry = item as? ChannelSftp.LsEntry ?: return@mapNotNull null
+                    if (entry.filename == "." || entry.filename == "..") return@mapNotNull null
+                    val childPath = joinPath(normalizedPath, entry.filename)
+                    val isDirectory = entry.attrs.isDir ||
+                        (entry.attrs.isLink && runCatching { sftp.stat(childPath).isDir }.getOrDefault(false))
+                    RemoteFileEntry(entry.filename, childPath, isDirectory, entry.attrs.size)
+                }.sortedWith(compareBy<RemoteFileEntry> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                RemoteFileListing(normalizedPath, entries)
+            } finally {
+                runCatching { sftp.disconnect() }
+            }
+        }
+    }
+
+    fun downloadFile(
+        host: HostProfile,
+        store: LocalStore,
+        remotePath: String,
+        output: OutputStream,
+        onProgress: (transferred: Long, total: Long) -> Unit,
+    ): Long = withSshSession(host, store) { session ->
+        val sftp = session.openChannel("sftp") as ChannelSftp
+        try {
+            sftp.connect(15_000)
+            var transferred = 0L
+            val monitor = object : SftpProgressMonitor {
+                override fun init(op: Int, src: String?, dest: String?, max: Long) = onProgress(0L, max)
+                override fun count(count: Long): Boolean {
+                    transferred += count
+                    onProgress(transferred, 0L)
+                    return true
+                }
+                override fun end() = Unit
+            }
+            sftp.get(remotePath, output, monitor)
+            transferred
+        } finally {
+            runCatching { sftp.disconnect() }
+        }
+    }
+
     fun listDirectories(host: HostProfile, store: LocalStore, requestedPath: String): RemoteDirectoryListing {
         return withSshSession(host, store) { session ->
             val sftp = session.openChannel("sftp") as ChannelSftp
