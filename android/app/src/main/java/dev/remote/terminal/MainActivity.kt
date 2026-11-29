@@ -682,6 +682,50 @@ private fun RemoteTerminalApp(store: LocalStore) {
         val scope = rememberCoroutineScope()
         var jarvisEnabled by remember { mutableStateOf(store.loadJarvisEnabled()) }
         val jarvisState by dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.state.collectAsState()
+        var pendingContactCallName by remember { mutableStateOf("") }
+        val contactCallPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+        ) { _ ->
+            val name = pendingContactCallName
+            pendingContactCallName = ""
+            val contactsGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext, android.Manifest.permission.READ_CONTACTS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val callGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext, android.Manifest.permission.CALL_PHONE,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (name.isNotBlank()) {
+                if (contactsGranted && callGranted) {
+                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.callContactFromVoice(name)
+                } else {
+                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.speakWithState("要直接呼叫联系人，需要允许读取通讯录和拨打电话权限。")
+                }
+            }
+        }
+        val requestContactCall = androidx.compose.runtime.rememberUpdatedState<(String) -> Unit> { name ->
+            val required = listOf(android.Manifest.permission.READ_CONTACTS, android.Manifest.permission.CALL_PHONE)
+            val missing = required.filter { permission ->
+                androidx.core.content.ContextCompat.checkSelfPermission(appContext, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) {
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.callContactFromVoice(name)
+            } else {
+                pendingContactCallName = name
+                runCatching { contactCallPermissionLauncher.launch(missing.toTypedArray()) }
+                    .onFailure {
+                        pendingContactCallName = ""
+                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.speakWithState("请打开应用后，再允许通讯录和电话权限。")
+                    }
+            }
+        }
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallPermissionRequester = { name ->
+                requestContactCall.value(name)
+            }
+            onDispose {
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallPermissionRequester = null
+            }
+        }
 
         val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
             androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
@@ -788,8 +832,9 @@ private fun RemoteTerminalApp(store: LocalStore) {
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && sessions.isNotEmpty()) {
-                    runCatching { TerminalKeepAliveService.start(appContext) }
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.resumeAfterPhoneCall()
+                    if (sessions.isNotEmpty()) runCatching { TerminalKeepAliveService.start(appContext) }
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -7768,7 +7813,7 @@ private fun MeetingRecordsSettings(context: Context) {
     }
 
     LaunchedEffect(Unit) {
-        val active = meetingStore.loadActiveMeeting()?.takeIf { it.status == "recording" }
+        val active = meetingStore.loadActiveMeeting()
         if (active != null && !runtime.isRecording) {
             dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context, active.id)
         }
@@ -7803,7 +7848,7 @@ private fun MeetingRecordsSettings(context: Context) {
             border = BorderStroke(1.dp, if (runtime.isRecording) Mint.copy(alpha = .6f) else Edge),
         ) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("可从这里开始，也可说“贾维斯，开始会议记录”；结束时说“贾维斯，结束会议记录”。转写实时分段保存。", color = Muted, fontSize = 12.sp)
+                Text("可从这里开始，也可说“贾维斯，开始会议记录”；结束时再唤醒贾维斯并说“结束会议记录”。转写阶段不调用模型、不消耗模型 Token，内容分段落盘，异常退出后可恢复。", color = Muted, fontSize = 12.sp)
                 Text("纪要整理方式", color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("cli" to "远端 CLI", "deepseek" to "DeepSeek").forEach { (provider, label) ->

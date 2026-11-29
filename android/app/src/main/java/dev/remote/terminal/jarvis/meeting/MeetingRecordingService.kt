@@ -64,6 +64,7 @@ class MeetingRecordingService : Service() {
     private var stopping = false
     private var finalizing = false
     private var jarvisMicPaused = false
+    private var meetingWakeDetectedAt = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var partialSave: Runnable? = null
     private var restartTask: Runnable? = null
@@ -80,9 +81,19 @@ class MeetingRecordingService : Service() {
                 finishRecording()
                 return START_NOT_STICKY
             }
+            ACTION_SUMMARIZE -> {
+                val id = intent.getStringExtra(EXTRA_MEETING_ID)
+                if (!id.isNullOrBlank()) resumeSummarization(id) else stopSelf()
+                return START_NOT_STICKY
+            }
             ACTION_START, null -> {
-                if (!startForegroundCompat()) return START_NOT_STICKY
                 val id = intent?.getStringExtra(EXTRA_MEETING_ID)
+                val existing = id?.let(store::loadRecord) ?: store.loadActiveMeeting()
+                if (existing?.status == "summarizing") {
+                    resumeSummarization(existing.id)
+                    return START_NOT_STICKY
+                }
+                if (!startForegroundCompat()) return START_NOT_STICKY
                 beginRecording(id)
                 return START_STICKY
             }
@@ -115,7 +126,7 @@ class MeetingRecordingService : Service() {
         finalizing = false
         jarvisMicPaused = JarvisCoordinator.pauseMicrophoneForMeeting()
         acquireWakeLock()
-        MeetingRecordingRuntime.update(MeetingRecordingUiState(record, isRecording = true, message = "正在实时转写，转写内容会分段保存在本机。"))
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(record, isRecording = true, message = "实时转写已开启；只在会议结束时整理纪要，不消耗模型 Token。"))
         startRecognition()
     }
 
@@ -183,6 +194,12 @@ class MeetingRecordingService : Service() {
             finishRecording()
             return
         }
+        if (isWakeOnlyCommand(clean)) {
+            partialText = ""
+            ioScope.launch { writeMutex.withLock { store.savePartialSegment(id, "") } }
+            scheduleRestart(280L)
+            return
+        }
         mainHandler.removeCallbacks(partialSave ?: Runnable {})
         partialSave = null
         if (clean.isNotBlank() && clean != lastFinalText) {
@@ -243,7 +260,7 @@ class MeetingRecordingService : Service() {
                 writeMutex.withLock {
                     if (partialText.isNotBlank()) store.appendFinalSegment(id, partialText)
                     store.savePartialSegment(id, "")
-                    store.markSummarizing(id)
+                    store.markSummarizing(id, endedAt = System.currentTimeMillis())
                     store.loadRecord(id)
                 }
             }
@@ -251,19 +268,52 @@ class MeetingRecordingService : Service() {
                 completeService("会议记录暂时无法读取。")
                 return@launch
             }
-            val provider = store.loadSummaryProvider()
-            val summaryResult = JarvisCoordinator.summarizeMeetingTranscript(record.title, record.transcript, provider)
-            val parsed = MeetingSummaryParser.parse(summaryResult.getOrNull(), record.transcript)
-            val saved = withContext(Dispatchers.IO) {
-                store.finishMeeting(id, parsed.summary, parsed.title)
-            }
-            val statusMessage = if (summaryResult.isSuccess) "会议纪要已整理完成。" else "整理服务暂不可用，已保存转写并生成基础要点。"
-            MeetingRecordingRuntime.update(MeetingRecordingUiState(saved, message = statusMessage))
-            completeService(statusMessage)
+            summarizeAndSave(record)
         }
     }
 
-    private fun isStopMeetingCommand(text: String): Boolean = STOP_MEETING_COMMAND.containsMatchIn(text)
+    private fun resumeSummarization(id: String) {
+        if (finalizing) return
+        val record = store.loadRecord(id)
+        if (record == null || record.status != "summarizing") {
+            stopSelf()
+            return
+        }
+        activeId = id
+        stopping = true
+        finalizing = true
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(record, isSummarizing = true, message = "正在继续整理已保存的会议记录。"))
+        mainScope.launch { summarizeAndSave(record) }
+    }
+
+    private suspend fun summarizeAndSave(record: MeetingRecord) {
+        val provider = store.loadSummaryProvider()
+        val summaryResult = JarvisCoordinator.summarizeMeetingTranscript(record.title, record.transcript, provider)
+        val parsed = MeetingSummaryParser.parse(summaryResult.getOrNull(), record.transcript)
+        val saved = withContext(Dispatchers.IO) {
+            store.finishMeeting(record.id, parsed.summary, parsed.title)
+        }
+        val statusMessage = if (summaryResult.isSuccess) "会议纪要已整理完成。" else "整理服务暂不可用，已保存转写并生成基础要点。"
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(saved, message = statusMessage))
+        completeService(statusMessage)
+    }
+
+    private fun isStopMeetingCommand(text: String): Boolean {
+        val normalized = text.lowercase()
+        val wakeWords = listOf(JarvisCoordinator.config.wakeWord, "贾维斯", "老六", "jarvis")
+            .filter { it.isNotBlank() }
+        if (wakeWords.any { normalized.contains(it.lowercase()) }) meetingWakeDetectedAt = System.currentTimeMillis()
+        val wakeIsRecent = meetingWakeDetectedAt > 0L &&
+            System.currentTimeMillis() - meetingWakeDetectedAt <= WAKE_TO_STOP_WINDOW_MS
+        return wakeIsRecent && STOP_MEETING_COMMAND.containsMatchIn(text)
+    }
+
+    private fun isWakeOnlyCommand(text: String): Boolean {
+        val normalized = text.lowercase().replace(Regex("[\\s，,。.!！?？、]"), "")
+        return listOf(JarvisCoordinator.config.wakeWord, "贾维斯", "老六", "jarvis")
+            .filter { it.isNotBlank() }
+            .any { normalized == it.lowercase() }
+    }
 
     private fun completeService(message: String) {
         MeetingRecordingRuntime.update(MeetingRecordingUiState(store.loadRecords().firstOrNull { it.id == activeId }, message = message))
@@ -353,14 +403,18 @@ class MeetingRecordingService : Service() {
         private const val NOTIFICATION_ID = 4023
         private const val ACTION_START = "dev.remote.terminal.action.START_MEETING_RECORDING"
         private const val ACTION_STOP = "dev.remote.terminal.action.STOP_MEETING_RECORDING"
+        private const val ACTION_SUMMARIZE = "dev.remote.terminal.action.SUMMARIZE_MEETING"
         private const val EXTRA_MEETING_ID = "meeting_id"
         private const val PARTIAL_SAVE_INTERVAL_MS = 700L
+        private const val WAKE_TO_STOP_WINDOW_MS = 20_000L
         private val STOP_MEETING_COMMAND = Regex("(?:结束|停止|关闭|暂停)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
 
         fun start(context: Context, meetingId: String? = null) {
-            val intent = Intent(context, MeetingRecordingService::class.java).setAction(ACTION_START)
+            val isSummarizing = meetingId?.let { MeetingStore(context).loadRecord(it)?.status == "summarizing" } == true
+            val intent = Intent(context, MeetingRecordingService::class.java)
+                .setAction(if (isSummarizing) ACTION_SUMMARIZE else ACTION_START)
             if (meetingId != null) intent.putExtra(EXTRA_MEETING_ID, meetingId)
-            ContextCompat.startForegroundService(context, intent)
+            if (isSummarizing) context.startService(intent) else ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {

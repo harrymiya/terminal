@@ -21,6 +21,7 @@ import dev.remote.terminal.jarvis.tts.JarvisSpeaker
 import dev.remote.terminal.jarvis.model.RemoteCliModel
 import dev.remote.terminal.jarvis.model.ApiChatModel
 import dev.remote.terminal.jarvis.agent.RemoteDevAgent
+import dev.remote.terminal.jarvis.call.ContactPhoneLookup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
     private var memoryManager: JarvisMemoryManager? = null
     private var perceptor: VoicePerceptor? = null
     @Volatile private var microphonePausedForMeeting = false
+    @Volatile var contactCallPermissionRequester: ((String) -> Unit)? = null
     private var conversationIdleJob: kotlinx.coroutines.Job? = null
     private var chatJob: kotlinx.coroutines.Job? = null
 
@@ -227,6 +229,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
     fun pauseMicrophoneForMeeting(): Boolean {
         if (!config.enabled || perceptor == null) return false
         microphonePausedForMeeting = true
+        endConversationSession(resetToDisabled = false, forceCancelWork = true)
         perceptor?.stop()
         perceptor?.release()
         perceptor = null
@@ -271,6 +274,67 @@ object JarvisCoordinator : VoicePerceptorCallback {
             }
             else -> runCliModel(store) { complete -> complete(prompt) }
         }
+    }
+
+    fun callContactFromVoice(name: String) {
+        val context = appContext ?: run {
+            speakWithState("目前无法读取通讯录。")
+            return
+        }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CALL_PHONE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            speakWithState("需要通讯录和拨打电话权限，才能帮您呼叫联系人。")
+            return
+        }
+        scope.launch {
+            val contacts = runCatching {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { ContactPhoneLookup.find(context, name) }
+            }.getOrElse {
+                Log.e(TAG, "Contact lookup failed", it)
+                speakWithState("读取通讯录失败，请检查联系人权限。")
+                return@launch
+            }
+            val people = contacts.distinctBy { it.contactId }
+            if (people.isEmpty()) {
+                speakWithState("通讯录里没有找到$name，请说完整姓名再试。")
+                return@launch
+            }
+            if (people.size > 1) {
+                speakWithState("通讯录里有多个匹配项，请说完整姓名。")
+                return@launch
+            }
+            val person = people.first()
+            val phone = contacts.first { it.contactId == person.contactId }
+            speakWithState("好的，现在呼叫${person.displayName}。") {
+                suspendForPhoneCall()
+                runCatching {
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_CALL,
+                        android.net.Uri.fromParts("tel", phone.number, null),
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                }.onFailure {
+                    Log.e(TAG, "Could not place contact call", it)
+                    resumeAfterPhoneCall()
+                    speakWithState("电话没有拨出去，请检查系统拨号权限或设备通话功能。")
+                }
+            }
+        }
+    }
+
+    private fun suspendForPhoneCall() {
+        endConversationSession(resetToDisabled = false, forceCancelWork = true)
+        perceptor?.stop()
+        perceptor?.release()
+        perceptor = null
+        scoManager?.stopChannel()
+        scoManager?.abandonAudioFocus()
+        if (config.enabled) updateState(JarvisState.STANDBY)
+    }
+
+    fun resumeAfterPhoneCall() {
+        if (config.enabled && !microphonePausedForMeeting && perceptor == null) start()
     }
 
     fun toggleEnabled(enable: Boolean) {
@@ -550,6 +614,18 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 val summarize = RemoteDevAgent.isWorkspaceStatusTool(action.toolName)
                 updateState(JarvisState.EXECUTING)
                 val job = scope.launch {
+                    if (action.toolName == "call_contact") {
+                        val name = action.arguments.optString("contact_name").trim()
+                        val request = contactCallPermissionRequester
+                        if (name.isBlank()) {
+                            speakWithState("请告诉我要呼叫哪位联系人。")
+                        } else if (request == null) {
+                            speakWithState("请回到应用前台后再呼叫联系人。")
+                        } else {
+                            request.invoke(name)
+                        }
+                        return@launch
+                    }
                     if (action.toolName == "start_meeting_recording" || action.toolName == "stop_meeting_recording") {
                         val context = appContext
                         if (context == null) {

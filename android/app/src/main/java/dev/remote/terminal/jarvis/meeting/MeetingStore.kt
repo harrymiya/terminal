@@ -110,10 +110,14 @@ class MeetingStore(context: Context) {
     }
 
     @Synchronized
-    fun markSummarizing(id: String): MeetingRecord? {
+    fun markSummarizing(id: String, endedAt: Long = System.currentTimeMillis()): MeetingRecord? {
         val directory = directory(id)
         val metadata = readMetadata(directory) ?: return null
-        writeMetadata(directory, metadata.copy(status = "summarizing"))
+        writeMetadata(directory, metadata.copy(
+            status = "summarizing",
+            endedAt = endedAt,
+            durationMillis = (endedAt - metadata.startedAt).coerceAtLeast(0L),
+        ))
         return loadRecord(id)
     }
 
