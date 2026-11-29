@@ -244,7 +244,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
         if (config.enabled) start()
     }
 
-    suspend fun summarizeMeetingTranscript(title: String, transcript: String): Result<String> {
+    suspend fun summarizeMeetingTranscript(title: String, transcript: String, provider: String = "cli"): Result<String> {
         if (transcript.isBlank()) return Result.failure(IllegalArgumentException("会议没有可整理的转写内容。"))
         val prompt = """
             请把下面的会议转写整理成简洁、口语化、没有技术术语堆砌的中文会议纪要。
@@ -255,7 +255,22 @@ object JarvisCoordinator : VoicePerceptorCallback {
             转写内容：
             ${transcript.takeLast(24_000)}
         """.trimIndent()
-        return runModel { complete -> complete(prompt) }
+        val store = storeProvider?.invoke()
+            ?: return Result.failure(IllegalStateException("当前无法读取 App 配置。"))
+        return when (provider) {
+            "deepseek" -> {
+                val settings = kotlinx.coroutines.withContext(Dispatchers.IO) { store.loadJarvisModelApiSettings() }
+                val host = runCatching { java.net.URI(settings.url).host }.getOrNull()
+                if (settings.key.isBlank()) {
+                    Result.failure(IllegalStateException("请先在 Jarvis 模型 API 设置中保存 DeepSeek API Key。"))
+                } else if (!host.equals("api.deepseek.com", ignoreCase = true)) {
+                    Result.failure(IllegalStateException("会议整理选择了 DeepSeek，请将 Jarvis 模型 API 地址设为 api.deepseek.com。"))
+                } else {
+                    ApiChatModel.complete(settings.url, settings.model, settings.key, prompt)
+                }
+            }
+            else -> runCliModel(store) { complete -> complete(prompt) }
+        }
     }
 
     fun toggleEnabled(enable: Boolean) {
@@ -535,6 +550,37 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 val summarize = RemoteDevAgent.isWorkspaceStatusTool(action.toolName)
                 updateState(JarvisState.EXECUTING)
                 val job = scope.launch {
+                    if (action.toolName == "start_meeting_recording" || action.toolName == "stop_meeting_recording") {
+                        val context = appContext
+                        if (context == null) {
+                            speakWithState("会议记录服务暂时不可用。")
+                            return@launch
+                        }
+                        if (action.toolName == "start_meeting_recording") {
+                            if (dev.remote.terminal.jarvis.meeting.MeetingRecordingRuntime.state.value.isRecording) {
+                                speakWithState("会议记录已经开始了。需要结束时说，贾维斯，结束会议记录。")
+                                return@launch
+                            }
+                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                speakWithState("需要先允许麦克风权限，才能记录会议。")
+                                return@launch
+                            }
+                            speakWithState("好的，我开始记录会议。需要结束时说，贾维斯，结束会议记录。") {
+                                runCatching {
+                                    dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context)
+                                    _conversationActive.value = false
+                                    conversationIdleJob?.cancel()
+                                }.onFailure {
+                                    Log.e(TAG, "Could not start meeting recording", it)
+                                    speakWithState("会议记录没有启动成功，请在设置页重试。")
+                                }
+                            }
+                        } else {
+                            dev.remote.terminal.jarvis.meeting.MeetingRecordingService.stop(context)
+                            speakWithState("好的，我结束会议记录并整理纪要。")
+                        }
+                        return@launch
+                    }
                     val result = RemoteDevAgent.executeTool(action.toolName, action.arguments)
                     if (!result.isError && action.toolName == "close_awake" || !_conversationActive.value) {
                         return@launch

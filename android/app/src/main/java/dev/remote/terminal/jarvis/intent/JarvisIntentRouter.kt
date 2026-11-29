@@ -40,6 +40,8 @@ class JarvisIntentRouter(
         private val CancelRegex = Regex(
             """(?i)^\s*(?:取消|停止|中止|算了|别动|停|住手|别执行|别跑了|停下来|cancel|stop|abort|no|quit)\s*[:?？!！.。]*$"""
         )
+        private val StartMeetingRecordingRegex = Regex("(?:开始|开启|启用|记录)(?:一下)?(?:会议记录|会议转写|会议纪要|会议)(?:记录|转写|纪要)?")
+        private val StopMeetingRecordingRegex = Regex("(?:结束|停止|关闭|暂停)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
 
         private val SwitchWorkspaceRegex = Regex(
             """(?i)^\s*(?:请|帮我|麻烦)?\s*(?:切换到|切到|换到|打开|进入|进一下|看下|看看)\s*(?:工作区\s*)?([a-zA-Z0-9_\u4e00-\u9fa5\-\.\s]+?)(?:\s*工作区)?(?:\s*一下|\s*吧)?\s*[。！!]*$"""
@@ -338,6 +340,13 @@ class JarvisIntentRouter(
         // 去除指令句首的唤醒词前缀（如："老六，查看状态" -> "查看状态"）
         val wakeWordPrefix = Regex("""^(?:(?:喂|嘿|嗨|哈喽|呼叫|胡教|胡作|网络|叫)\s*)*(?:$wakePattern)[，,、\s:：]*""", RegexOption.IGNORE_CASE)
         val cleanText = rawText.replace(wakeWordPrefix, "").trim().ifBlank { rawText }
+
+        if (StartMeetingRecordingRegex.containsMatchIn(cleanText)) {
+            return@withContext JarvisAction.ExecuteTool("start_meeting_recording")
+        }
+        if (StopMeetingRecordingRegex.containsMatchIn(cleanText)) {
+            return@withContext JarvisAction.ExecuteTool("stop_meeting_recording")
+        }
 
         JarvisScreen.fromCommand(cleanText)?.let { screen ->
             Log.i(TAG, "Routing App navigation locally: ${screen.id}")

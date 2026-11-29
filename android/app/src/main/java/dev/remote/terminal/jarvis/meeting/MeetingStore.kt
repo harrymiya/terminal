@@ -30,6 +30,15 @@ data class MeetingRecord(
 /** Local meeting persistence. Final transcript segments are appended and synced immediately. */
 class MeetingStore(context: Context) {
     private val root = File(context.filesDir, "meeting-records").apply { mkdirs() }
+    private val preferences = context.getSharedPreferences("meeting_records", Context.MODE_PRIVATE)
+
+    fun loadSummaryProvider(): String = preferences.getString("summary_provider", "cli")
+        ?.takeIf { it == "cli" || it == "deepseek" } ?: "cli"
+
+    fun saveSummaryProvider(provider: String) {
+        require(provider == "cli" || provider == "deepseek")
+        preferences.edit().putString("summary_provider", provider).apply()
+    }
 
     @Synchronized
     fun createMeeting(now: Long = System.currentTimeMillis()): MeetingRecord {

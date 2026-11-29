@@ -50,6 +50,7 @@ object MeetingRecordingRuntime {
 }
 
 class MeetingRecordingService : Service() {
+    private val logTag = "MeetingRecorder"
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val mainScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     private val ioScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
@@ -80,7 +81,7 @@ class MeetingRecordingService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START, null -> {
-                startForegroundCompat()
+                if (!startForegroundCompat()) return START_NOT_STICKY
                 val id = intent?.getStringExtra(EXTRA_MEETING_ID)
                 beginRecording(id)
                 return START_STICKY
@@ -153,6 +154,11 @@ class MeetingRecordingService : Service() {
             override fun onPartialResults(partialResults: android.os.Bundle?) {
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                 if (text.isBlank()) return
+                if (isStopMeetingCommand(text)) {
+                    partialText = ""
+                    finishRecording()
+                    return
+                }
                 partialText = text
                 publishCurrent("正在听写：$text")
                 schedulePartialSave(text)
@@ -172,6 +178,11 @@ class MeetingRecordingService : Service() {
     private fun acceptFinal(value: String) {
         val clean = value.replace(Regex("\\s+"), " ").trim()
         val id = activeId ?: return
+        if (isStopMeetingCommand(clean)) {
+            partialText = ""
+            finishRecording()
+            return
+        }
         mainHandler.removeCallbacks(partialSave ?: Runnable {})
         partialSave = null
         if (clean.isNotBlank() && clean != lastFinalText) {
@@ -240,15 +251,19 @@ class MeetingRecordingService : Service() {
                 completeService("会议记录暂时无法读取。")
                 return@launch
             }
-            val generated = JarvisCoordinator.summarizeMeetingTranscript(record.title, record.transcript).getOrNull()
-            val parsed = MeetingSummaryParser.parse(generated, record.transcript)
+            val provider = store.loadSummaryProvider()
+            val summaryResult = JarvisCoordinator.summarizeMeetingTranscript(record.title, record.transcript, provider)
+            val parsed = MeetingSummaryParser.parse(summaryResult.getOrNull(), record.transcript)
             val saved = withContext(Dispatchers.IO) {
                 store.finishMeeting(id, parsed.summary, parsed.title)
             }
-            MeetingRecordingRuntime.update(MeetingRecordingUiState(saved, message = "会议纪要已整理完成。"))
-            completeService("会议纪要已保存。")
+            val statusMessage = if (summaryResult.isSuccess) "会议纪要已整理完成。" else "整理服务暂不可用，已保存转写并生成基础要点。"
+            MeetingRecordingRuntime.update(MeetingRecordingUiState(saved, message = statusMessage))
+            completeService(statusMessage)
         }
     }
+
+    private fun isStopMeetingCommand(text: String): Boolean = STOP_MEETING_COMMAND.containsMatchIn(text)
 
     private fun completeService(message: String) {
         MeetingRecordingRuntime.update(MeetingRecordingUiState(store.loadRecords().firstOrNull { it.id == activeId }, message = message))
@@ -259,7 +274,7 @@ class MeetingRecordingService : Service() {
         stopSelf()
     }
 
-    private fun startForegroundCompat() {
+    private fun startForegroundCompat(): Boolean = runCatching {
         createNotificationChannel()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -267,7 +282,11 @@ class MeetingRecordingService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-    }
+    }.onFailure {
+        Log.e(logTag, "Unable to start meeting foreground service", it)
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(message = "系统未允许会议录音服务启动，请回到前台后重试。"))
+        stopSelf()
+    }.isSuccess
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -336,6 +355,7 @@ class MeetingRecordingService : Service() {
         private const val ACTION_STOP = "dev.remote.terminal.action.STOP_MEETING_RECORDING"
         private const val EXTRA_MEETING_ID = "meeting_id"
         private const val PARTIAL_SAVE_INTERVAL_MS = 700L
+        private val STOP_MEETING_COMMAND = Regex("(?:结束|停止|关闭|暂停)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
 
         fun start(context: Context, meetingId: String? = null) {
             val intent = Intent(context, MeetingRecordingService::class.java).setAction(ACTION_START)

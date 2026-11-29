@@ -7075,8 +7075,14 @@ private fun SettingsScreen(
             val overviewScroll = rememberScrollState()
             androidx.compose.runtime.key(section) {
                 val scroll = if (section == null) overviewScroll else rememberScrollState()
+                val contentModifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 24.dp)
+                val hasInnerScrolling = section in setOf(
+                    SettingsSection.DOWNLOADS,
+                    SettingsSection.WECHAT_CONTACTS,
+                    SettingsSection.MEETINGS,
+                )
                 Column(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 24.dp),
+                    if (hasInnerScrolling) contentModifier else contentModifier.verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     when (section) {
@@ -7676,7 +7682,7 @@ private fun DownloadHistorySettings(store: LocalStore) {
                 Text("还没有下载记录。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 13.sp)
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(records, key = { it.id }) { record ->
                     Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -7733,11 +7739,12 @@ private fun DownloadHistorySettings(store: LocalStore) {
 private fun MeetingRecordsSettings(context: Context) {
     val meetingStore = remember(context) { dev.remote.terminal.jarvis.meeting.MeetingStore(context) }
     val runtime by dev.remote.terminal.jarvis.meeting.MeetingRecordingRuntime.state.collectAsState()
-    val scope = rememberCoroutineScope()
+    val hasDeepSeekKey = remember(context) { LocalStore(context).hasJarvisModelApiKey() }
     var records by remember(meetingStore) { mutableStateOf(meetingStore.loadRecords()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var clock by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportId by remember { mutableStateOf<String?>(null) }
+    var summaryProvider by remember(meetingStore) { mutableStateOf(meetingStore.loadSummaryProvider()) }
 
     val microphonePermission = rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
@@ -7796,7 +7803,40 @@ private fun MeetingRecordsSettings(context: Context) {
             border = BorderStroke(1.dp, if (runtime.isRecording) Mint.copy(alpha = .6f) else Edge),
         ) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("会议开始时点按记录。转写实时显示并分段保存；结束后自动整理议题、结论和待办。", color = Muted, fontSize = 12.sp)
+                Text("可从这里开始，也可说“贾维斯，开始会议记录”；结束时说“贾维斯，结束会议记录”。转写实时分段保存。", color = Muted, fontSize = 12.sp)
+                Text("纪要整理方式", color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("cli" to "远端 CLI", "deepseek" to "DeepSeek").forEach { (provider, label) ->
+                        val selected = summaryProvider == provider
+                        Surface(
+                            color = if (selected) Mint.copy(alpha = .18f) else Panel,
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, if (selected) Mint else Edge),
+                            modifier = Modifier.weight(1f).clickable {
+                                summaryProvider = provider
+                                meetingStore.saveSummaryProvider(provider)
+                            },
+                        ) {
+                            Text(
+                                label,
+                                Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                                color = if (selected) Mint else Muted,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    if (summaryProvider == "deepseek") {
+                        if (hasDeepSeekKey)
+                            "DeepSeek 使用已保存的 Jarvis API Key；请确认 API 地址为 api.deepseek.com。"
+                        else "请先在设置的 Jarvis 模型 API 中配置 DeepSeek 地址和 Key。"
+                    } else "远端 CLI 使用 Jarvis 当前配置的开发者命令整理纪要。",
+                    color = Muted,
+                    fontSize = 10.sp,
+                )
                 if (runtime.isRecording) {
                     val record = runtime.record
                     Text("正在记录 · ${record?.title.orEmpty()}", color = Mint, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -7838,7 +7878,7 @@ private fun MeetingRecordsSettings(context: Context) {
                 Text("暂无会议记录。开始一场会议后，转写和纪要会保存在这里。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 12.sp)
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(records, key = { it.id }) { record ->
                     Surface(
                         onClick = { selectedId = record.id },
@@ -7934,15 +7974,26 @@ private fun MeetingRecordDetail(
             }
             Button(onClick = {
                 runCatching {
+                    val shareDirectory = java.io.File(context.cacheDir, "meeting-shares").apply { mkdirs() }
+                    val safeTitle = latest.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(48).ifBlank { "会议纪要" }
+                    val markdownFile = java.io.File(shareDirectory, "$safeTitle-${latest.id.take(8)}.md")
+                    markdownFile.writeText(store.exportMarkdown(latest), Charsets.UTF_8)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        markdownFile,
+                    )
                     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                         type = "text/markdown"
                         putExtra(android.content.Intent.EXTRA_SUBJECT, latest.title)
-                        putExtra(android.content.Intent.EXTRA_TEXT, store.exportMarkdown(latest))
+                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                        clipData = android.content.ClipData.newUri(context.contentResolver, latest.title, uri)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    context.startActivity(android.content.Intent.createChooser(send, "转发会议纪要"))
+                    context.startActivity(android.content.Intent.createChooser(send, "选择微信等应用转发纪要文件"))
                 }.onFailure { Toast.makeText(context, "无法打开分享面板。", Toast.LENGTH_LONG).show() }
             }, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Share, contentDescription = null); Spacer(Modifier.width(5.dp)); Text("转发")
+                Icon(Icons.Default.Share, contentDescription = null); Spacer(Modifier.width(5.dp)); Text("转发 .md 文件")
             }
         }
     }

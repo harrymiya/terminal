@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="remote_file_cache" path="remote-file-previews/" />
+    <cache-path name="meeting_markdown_exports" path="meeting-shares/" />
     <external-files-path name="remote_file_downloads" path="Download/Remote Dev Terminal/" />
 </paths>
