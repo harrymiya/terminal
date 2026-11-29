@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Jarvis 语音管家｜架构与工作流程</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07111d;
+      --panel: #0d1a29;
+      --panel-2: #102236;
+      --line: #21374a;
+      --text: #edf5fb;
+      --muted: #9aafc0;
+      --cyan: #63e4ef;
+      --mint: #75e0b1;
+      --violet: #b5a1ff;
+      --amber: #ffc774;
+      --pink: #ff91b7;
+      --radius: 20px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 82% -12%, rgba(56, 139, 171, .22), transparent 38rem),
+        radial-gradient(ellipse at 4% 36%, rgba(64, 111, 132, .12), transparent 34rem),
+        var(--bg);
+      color: var(--text);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+    a { color: inherit; text-decoration: none; }
+    .page { width: min(1180px, calc(100% - 36px)); margin: 0 auto; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center; gap: 20px;
+      padding: 22px 0; color: var(--muted); font-size: 12px; letter-spacing: .08em;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; }
+    .brand-mark {
+      display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px;
+      color: var(--cyan); background: rgba(99, 228, 239, .1); border: 1px solid rgba(99, 228, 239, .26);
+      box-shadow: 0 0 24px rgba(99, 228, 239, .11); font-size: 17px;
+    }
+    .top-actions { display: flex; align-items: center; gap: 12px; }
+    .top-actions a, .print-button {
+      border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px;
+      background: rgba(14, 29, 44, .7); color: var(--muted); font: inherit; font-size: 12px;
+      cursor: pointer; transition: border-color .2s, color .2s, background .2s;
+    }
+    .top-actions a:hover, .print-button:hover { border-color: var(--cyan); color: var(--text); background: rgba(99, 228, 239, .08); }
+    .hero { padding: 48px 0 28px; }
+    .eyebrow { color: var(--cyan); font-size: 11px; font-weight: 750; letter-spacing: .16em; text-transform: uppercase; }
+    h1 { max-width: 820px; margin: 13px 0 15px; font-size: clamp(34px, 6vw, 64px); line-height: 1.08; letter-spacing: -.045em; }
+    .hero p { max-width: 740px; margin: 0; color: #b0c1d0; font-size: clamp(15px, 2vw, 18px); }
+    .hero-meta { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 23px; }
+    .pill { padding: 6px 10px; color: #c3d3df; background: rgba(15, 34, 51, .75); border: 1px solid var(--line); border-radius: 999px; font-size: 11px; }
+    .pill strong { color: var(--mint); font-weight: 700; }
+    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 22px 0 30px; }
+    .metric { padding: 15px 17px; border: 1px solid var(--line); background: linear-gradient(145deg, rgba(17, 38, 57, .86), rgba(10, 24, 38, .88)); border-radius: 15px; }
+    .metric b { display: block; color: var(--cyan); font-size: 22px; line-height: 1.3; }
+    .metric span { color: var(--muted); font-size: 11px; }
+    section { scroll-margin-top: 24px; margin: 30px 0 48px; }
+    .section-head { display: flex; justify-content: space-between; align-items: end; gap: 18px; margin-bottom: 17px; }
+    .section-kicker { color: var(--cyan); font-size: 10px; font-weight: 750; letter-spacing: .15em; }
+    h2 { margin: 4px 0 0; font-size: clamp(23px, 3vw, 31px); letter-spacing: -.025em; }
+    .section-note { max-width: 410px; margin: 0; color: var(--muted); font-size: 12px; }
+    .diagram-shell {
+      overflow: hidden; border: 1px solid #20394e; border-radius: var(--radius);
+      background: linear-gradient(145deg, rgba(14, 30, 45, .96), rgba(8, 20, 32, .96));
+      box-shadow: 0 28px 75px rgba(0, 0, 0, .24), inset 0 1px rgba(255,255,255,.025);
+    }
+    .diagram-topline { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid rgba(42, 66, 86, .8); color: var(--muted); font-size: 10px; letter-spacing: .1em; }
+    .legend { display: flex; flex-wrap: wrap; gap: 14px; letter-spacing: 0; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 10px currentColor; }
+    .legend .mint-dot { background: var(--mint); }
+    .legend .amber-dot { background: var(--amber); }
+    .diagram { display: block; width: 100%; height: auto; min-height: 340px; }
+    .svg-label { fill: #8fa9bd; font: 700 11px Inter, system-ui, sans-serif; letter-spacing: 1.4px; }
+    .svg-title { fill: #f1f7fb; font: 700 16px Inter, system-ui, sans-serif; }
+    .svg-copy { fill: #a6bac9; font: 12px Inter, system-ui, sans-serif; }
+    .svg-small { fill: #819bad; font: 10px Inter, system-ui, sans-serif; }
+    .layer-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .layer-card, .flow-card, .note-card {
+      border: 1px solid var(--line); border-radius: 16px;
+      background: linear-gradient(150deg, rgba(15, 31, 47, .94), rgba(11, 24, 37, .96));
+    }
+    .layer-card { min-height: 174px; padding: 17px 18px; }
+    .card-index { color: var(--cyan); font: 700 10px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .1em; }
+    .layer-card h3, .flow-card h3, .note-card h3 { margin: 7px 0 8px; font-size: 15px; }
+    .layer-card p, .flow-card p, .note-card p { margin: 0; color: var(--muted); font-size: 12px; }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+    .tag { padding: 3px 7px; color: #bcd0dc; background: rgba(97, 130, 153, .12); border: 1px solid rgba(93, 126, 150, .2); border-radius: 6px; font-size: 10px; }
+    .callout {
+      display: flex; gap: 13px; align-items: flex-start; margin-top: 14px; padding: 15px 17px;
+      border: 1px solid rgba(117, 224, 177, .27); border-radius: 14px; background: rgba(39, 91, 76, .13);
+    }
+    .callout .icon { display: grid; place-items: center; flex: 0 0 25px; height: 25px; border-radius: 8px; color: var(--mint); background: rgba(117, 224, 177, .12); }
+    .callout p { margin: 0; color: #b9cec8; font-size: 12px; }
+    .callout strong { color: #d9fff0; }
+    .flow-stack { display: grid; gap: 14px; }
+    .flow-card { padding: 20px; }
+    .flow-card-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 15px; }
+    .flow-number { display: grid; place-items: center; flex: 0 0 31px; height: 31px; border-radius: 10px; color: var(--cyan); background: rgba(99, 228, 239, .1); border: 1px solid rgba(99, 228, 239, .2); font: 700 12px ui-monospace, monospace; }
+    .flow-card h3 { margin: 0 0 3px; font-size: 16px; }
+    .flow-card-head p { font-size: 11px; }
+    .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 9px; }
+    .step { position: relative; min-height: 98px; padding: 12px; border-radius: 11px; background: rgba(5, 16, 27, .56); border: 1px solid #1d3346; }
+    .step:not(:last-child)::after { content: "→"; position: absolute; z-index: 2; right: -11px; top: 36px; color: #688399; font-size: 15px; }
+    .step b { display: block; margin-bottom: 5px; color: var(--text); font-size: 11px; }
+    .step span { display: block; color: var(--muted); font-size: 10px; line-height: 1.55; }
+    .step .step-no { color: var(--cyan); font: 700 9px ui-monospace, monospace; }
+    .branch { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
+    .branch > div { padding: 11px 13px; border-radius: 10px; font-size: 11px; }
+    .branch .fast { border: 1px solid rgba(117, 224, 177, .22); background: rgba(117, 224, 177, .06); color: #b8d7ca; }
+    .branch .model { border: 1px solid rgba(181, 161, 255, .22); background: rgba(181, 161, 255, .06); color: #c9c0e8; }
+    .branch b { display: block; margin-bottom: 3px; color: var(--text); }
+    .watch-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 12px; margin-top: 14px; }
+    .note-card { padding: 18px; }
+    .watch-loop { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-top: 12px; }
+    .watch-loop div { padding: 9px; border-radius: 9px; background: rgba(5,16,27,.54); border: 1px solid #1d3346; text-align: center; }
+    .watch-loop b { display: block; color: var(--amber); font: 700 12px ui-monospace, monospace; }
+    .watch-loop span { color: var(--muted); font-size: 9px; }
+    .report-list { display: grid; gap: 8px; margin-top: 12px; }
+    .report-list div { display: flex; gap: 8px; color: var(--muted); font-size: 11px; }
+    .report-list b { color: var(--mint); font-size: 10px; }
+    .state-strip { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+    .state-strip span { padding: 4px 8px; border-radius: 7px; color: #c4d3df; background: #132538; border: 1px solid #263d51; font: 10px ui-monospace, monospace; }
+    .references { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 13px; }
+    .references div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(8, 21, 33, .7); color: var(--muted); font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+    footer { display: flex; justify-content: space-between; gap: 18px; padding: 22px 0 34px; margin-top: 20px; border-top: 1px solid var(--line); color: #728b9e; font-size: 10px; }
+    @media (max-width: 800px) {
+      .layer-grid { grid-template-columns: repeat(2, 1fr); }
+      .steps { grid-template-columns: repeat(3, 1fr); }
+      .step:nth-child(3)::after { content: ""; }
+      .watch-grid { grid-template-columns: 1fr; }
+      .section-head { align-items: start; flex-direction: column; }
+      .diagram-topline { align-items: flex-start; flex-direction: column; }
+      .diagram-scroll { overflow-x: auto; }
+      .diagram { min-width: 900px; }
+    }
+    @media (max-width: 520px) {
+      .page { width: min(100% - 24px, 1180px); }
+      .topbar { padding: 15px 0; }
+      .topbar .crumb { display: none; }
+      .hero { padding-top: 38px; }
+      .metrics { gap: 7px; }
+      .metric { padding: 11px; }
+      .metric b { font-size: 18px; }
+      .metric span { font-size: 9px; }
+      .layer-grid { grid-template-columns: 1fr; }
+      .layer-card { min-height: auto; }
+      .steps { grid-template-columns: 1fr 1fr; }
+      .step:nth-child(2)::after, .step:nth-child(4)::after { content: ""; }
+      .step:nth-child(3)::after { content: "→"; }
+      .branch { grid-template-columns: 1fr; }
+      .references { grid-template-columns: 1fr; }
+      .watch-loop { grid-template-columns: repeat(2, 1fr); }
+      footer { flex-direction: column; }
+      .top-actions a { display: none; }
+    }
+    @media print {
+      :root { color-scheme: light; --bg: #fff; --text: #13202b; --muted: #526577; --line: #d6e0e8; }
+      body { background: #fff; color: #13202b; }
+      .page { width: 100%; }
+      .topbar { padding-top: 0; }
+      .print-button, .top-actions a { display: none; }
+      .hero { padding-top: 22px; }
+      .diagram-shell, .layer-card, .flow-card, .note-card, .metric { background: #f7fafc; box-shadow: none; break-inside: avoid; }
+      .diagram-scroll { overflow: visible; }
+      .diagram { min-width: 0; }
+      section { break-inside: avoid; }
+      .svg-title { fill: #162431; }
+      .svg-copy { fill: #526577; }
+      .svg-label, .svg-small { fill: #526577; }
+      .step { background: #f5f8fa; }
+      .step b, .flow-card h3, .layer-card h3, .note-card h3 { color: #162431; }
+      footer { color: #526577; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">⌁</span><span>REMOTE DEV <span style="color:var(--muted);font-weight:500">/ JARVIS</span></span></div>
+      <div class="crumb">ANDROID · SYSTEM ARCHITECTURE · WORKFLOW</div>
+      <div class="top-actions">
+        <a href="#layers">架构分层</a><a href="#flows">数据流</a>
+        <button class="print-button" onclick="window.print()">打印 / 保存 PDF</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="title">
+        <div class="eyebrow">Voice-first developer orchestration</div>
+        <h1 id="title">Jarvis 语音管家<br>架构与工作流程</h1>
+        <p>从唤醒和语音识别开始，把自然语言变成开发任务；通过 SSH 派发给远端开发者，持续观察执行状态，并在关键结果出现时用语音汇报。</p>
+        <div class="hero-meta">
+          <span class="pill"><strong>范围</strong> Remote Dev Android 客户端</span>
+          <span class="pill"><strong>主链路</strong> 感知 → 决策 → 派发 → 监工 → 汇报</span>
+          <span class="pill"><strong>原则</strong> Jarvis 管理任务，开发者执行工作</span>
+        </div>
+      </section>
+
+      <div class="metrics" aria-label="关键运行参数">
+        <div class="metric"><b>20 秒</b><span>无语音输入后关闭本轮唤醒窗口</span></div>
+        <div class="metric"><b>3–25 秒</b><span>监工心跳按终端变化自适应退避</span></div>
+        <div class="metric"><b>20 分钟</b><span>单次监工最长时长保护</span></div>
+      </div>
+
+      <section id="architecture" aria-labelledby="architecture-title">
+        <div class="section-head">
+          <div><div class="section-kicker">01 · SYSTEM MAP</div><h2 id="architecture-title">架构总览</h2></div>
+          <p class="section-note">实线是任务主路径；下方回路表示远端终端状态经过监工判断后，回到手机端并转成语音提醒。</p>
+        </div>
+        <div class="diagram-shell">
+          <div class="diagram-topline">
+            <span>ANDROID APP · CONTROL PLANE</span>
+            <div class="legend"><span><i></i>语音 / 感知</span><span><i class="mint-dot"></i>任务执行</span><span><i class="amber-dot"></i>监工 / 兜底</span></div>
+          </div>
+          <div class="diagram-scroll">
+            <svg class="diagram" viewBox="0 0 1160 590" role="img" aria-labelledby="svg-title svg-desc" xmlns="http://www.w3.org/2000/svg">
+              <title id="svg-title">Jarvis Android 架构分层与任务闭环</title>
+              <desc id="svg-desc">语音输入经感知与协调器进入本地意图路由或大模型，再通过 MCP 工具调度远端 SSH 开发者；终端输出由独立监工轮询，里程碑经协调器和 TTS 语音回报。</desc>
+              <defs>
+                <linearGradient id="card" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#142a3d"/><stop offset="1" stop-color="#0b1c2c"/></linearGradient>
+                <linearGradient id="cyanline"><stop stop-color="#63e4ef" stop-opacity=".25"/><stop offset=".5" stop-color="#63e4ef"/><stop offset="1" stop-color="#63e4ef" stop-opacity=".25"/></linearGradient>
+                <linearGradient id="mintline"><stop stop-color="#75e0b1" stop-opacity=".2"/><stop offset=".5" stop-color="#75e0b1"/><stop offset="1" stop-color="#75e0b1" stop-opacity=".2"/></linearGradient>
+                <marker id="arrow-cyan" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#63e4ef"/></marker>
+                <marker id="arrow-mint" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#75e0b1"/></marker>
+                <marker id="arrow-amber" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#ffc774"/></marker>
+                <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".7" fill="#88a5ba" opacity=".16"/></pattern>
+              </defs>
+              <rect width="1160" height="590" fill="url(#dots)" opacity=".45"/>
+              <text x="32" y="34" class="svg-label">01 · VOICE-TO-ACTION PIPELINE</text>
+              <text x="32" y="316" class="svg-label">02 · REMOTE EXECUTION &amp; REPORTING LOOP</text>
+
+              <!-- main pipeline -->
+              <path d="M205 137 H250" stroke="url(#cyanline)" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+              <path d="M455 137 H500" stroke="url(#cyanline)" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+              <path d="M710 137 H755" stroke="url(#cyanline)" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+              <path d="M930 137 H975" stroke="url(#mintline)" stroke-width="2" marker-end="url(#arrow-mint)"/>
+              <path d="M1065 218 V360 H920" fill="none" stroke="#75e0b1" stroke-width="2" marker-end="url(#arrow-mint)"/>
+
+              <g>
+                <rect x="30" y="82" width="175" height="112" rx="15" fill="url(#card)" stroke="#2a5265"/>
+                <text x="48" y="108" class="svg-label">INPUT</text><text x="48" y="136" class="svg-title">人声 / 唤醒触发</text>
+                <text x="48" y="158" class="svg-copy">麦克风 · 蓝牙耳机 · 手动唤醒</text><text x="48" y="178" class="svg-small">唤醒词命中后进入对话窗口</text>
+              </g>
+              <g>
+                <rect x="250" y="70" width="205" height="136" rx="15" fill="url(#card)" stroke="#2a5265"/>
+                <text x="268" y="97" class="svg-label">PERCEPTION</text><text x="268" y="125" class="svg-title">语音感知层</text>
+                <text x="268" y="148" class="svg-copy">VAD / 唤醒词 / ASR</text><text x="268" y="169" class="svg-copy">离线 Sherpa · 在线 ASR</text>
+                <text x="268" y="189" class="svg-small">输出 partial / final 转写</text>
+              </g>
+              <g>
+                <rect x="500" y="70" width="210" height="136" rx="15" fill="url(#card)" stroke="#315d65"/>
+                <text x="518" y="97" class="svg-label">COORDINATOR</text><text x="518" y="125" class="svg-title">JarvisCoordinator</text>
+                <text x="518" y="148" class="svg-copy">会话状态 · 当前焦点 · 上下文</text><text x="518" y="169" class="svg-copy">对话记忆 · 模型路由</text>
+                <text x="518" y="189" class="svg-small">LISTENING → PROCESSING → EXECUTING</text>
+              </g>
+              <g>
+                <rect x="755" y="62" width="175" height="152" rx="15" fill="url(#card)" stroke="#534b75"/>
+                <text x="773" y="89" class="svg-label">INTENT ROUTER</text><text x="773" y="117" class="svg-title">理解与决策</text>
+                <text x="773" y="142" class="svg-copy">本地规则 / 默契习惯</text><text x="773" y="163" class="svg-copy">必要时调用管理模型</text>
+                <text x="773" y="187" class="svg-small">产出 Action / MCP tool call</text>
+              </g>
+              <g>
+                <rect x="975" y="62" width="155" height="156" rx="15" fill="url(#card)" stroke="#315d65"/>
+                <text x="993" y="89" class="svg-label">MCP TOOLS</text><text x="993" y="117" class="svg-title">工具注册表</text>
+                <text x="993" y="142" class="svg-copy">dispatch_task</text><text x="993" y="162" class="svg-copy">start_watching_task</text>
+                <text x="993" y="184" class="svg-copy">get_task_status</text><text x="993" y="203" class="svg-small">参数校验 → MainActivity handler</text>
+              </g>
+
+              <!-- execution/report loop -->
+              <path d="M865 385 H760" stroke="#75e0b1" stroke-width="2" marker-end="url(#arrow-mint)"/>
+              <path d="M610 385 H505" stroke="#ffc774" stroke-width="2" marker-end="url(#arrow-amber)"/>
+              <path d="M355 385 H250" stroke="#63e4ef" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+              <path d="M175 337 V244 H580 V210" fill="none" stroke="#63e4ef" stroke-width="1.5" stroke-dasharray="5 5" marker-end="url(#arrow-cyan)"/>
+
+              <g>
+                <rect x="865" y="345" width="245" height="112" rx="15" fill="url(#card)" stroke="#315d65"/>
+                <text x="883" y="371" class="svg-label">REMOTE EXECUTION</text><text x="883" y="399" class="svg-title">远端开发者会话</text>
+                <text x="883" y="422" class="svg-copy">SSH / PTY → Codex、Claude 等 CLI</text>
+                <text x="883" y="443" class="svg-small">开发者执行代码与终端操作</text>
+              </g>
+              <g>
+                <rect x="610" y="345" width="150" height="112" rx="15" fill="url(#card)" stroke="#6b5b37"/>
+                <text x="628" y="371" class="svg-label">WATCHER</text><text x="628" y="399" class="svg-title">后台监工</text>
+                <text x="628" y="422" class="svg-copy">快照 · 去抖 · 里程碑</text><text x="628" y="443" class="svg-small">本地规则优先，模型兜底</text>
+              </g>
+              <g>
+                <rect x="355" y="345" width="150" height="112" rx="15" fill="url(#card)" stroke="#6b5b37"/>
+                <text x="373" y="371" class="svg-label">REPORT EVENT</text><text x="373" y="399" class="svg-title">完成 / 异常</text>
+                <text x="373" y="422" class="svg-copy">成功 · 报错 · 等待确认</text><text x="373" y="443" class="svg-small">不打断正在进行的播报</text>
+              </g>
+              <g>
+                <rect x="90" y="345" width="160" height="112" rx="15" fill="url(#card)" stroke="#2a5265"/>
+                <text x="108" y="371" class="svg-label">VOICE OUTPUT</text><text x="108" y="399" class="svg-title">耳语与字幕</text>
+                <text x="108" y="422" class="svg-copy">系统 TTS / 云端 TTS</text><text x="108" y="443" class="svg-small">播报后重新打开倾听窗口</text>
+              </g>
+
+              <g>
+                <rect x="485" y="492" width="330" height="58" rx="12" fill="#101f30" stroke="#253c50"/>
+                <text x="503" y="516" class="svg-label">MEMORY &amp; APP CONTEXT</text>
+                <text x="503" y="537" class="svg-copy">短期对话 · SQLite 持久化 · 向量记忆 · 工作焦点</text>
+                <path d="M605 492 V469" stroke="#8298aa" stroke-width="1.2" stroke-dasharray="4 4"/>
+                <path d="M710 492 V208" stroke="#8298aa" stroke-width="1.2" stroke-dasharray="4 4"/>
+              </g>
+              <text x="277" y="381" class="svg-small">状态 + 屏幕摘要</text>
+              <text x="768" y="374" class="svg-small">按目标主机 / 工作区 / 开发者执行</text>
+              <text x="95" y="479" class="svg-small">语音汇报闭环</text>
+            </svg>
+          </div>
+        </div>
+      </section>
+
+      <section id="layers" aria-labelledby="layers-title">
+        <div class="section-head">
+          <div><div class="section-kicker">02 · RESPONSIBILITIES</div><h2 id="layers-title">架构分层</h2></div>
+          <p class="section-note">各层通过接口和工具结果传递状态；协调器掌握本轮生命周期，终端执行与后台监工各自独立。</p>
+        </div>
+        <div class="layer-grid">
+          <article class="layer-card"><div class="card-index">LAYER 01 / AUDIO</div><h3>音频与感知</h3><p>Bluetooth SCO 管理耳机音频路由；Perceptor 负责 VAD、唤醒词和语音转文字。当前工厂按配置选择在线 ASR 或离线识别。</p><div class="tag-row"><span class="tag">OfflineJarvisPerceptor</span><span class="tag">OnlineJarvisPerceptor</span><span class="tag">Wake word</span></div></article>
+          <article class="layer-card"><div class="card-index">LAYER 02 / CONTROL</div><h3>对话协调器</h3><p>JarvisCoordinator 维护 DISABLED、STANDBY、LISTENING、PROCESSING、EXECUTING、SPEAKING 状态，汇总用户转写、当前焦点和上下文。</p><div class="tag-row"><span class="tag">StateFlow</span><span class="tag">20 秒静默计时</span><span class="tag">多轮对话</span></div></article>
+          <article class="layer-card"><div class="card-index">LAYER 03 / INTELLIGENCE</div><h3>意图与模型路由</h3><p>本地正则、实体解析和已学习习惯优先处理确定指令。复杂理解、工具规划、状态口语化摘要通过远端 CLI 模型或兼容 Chat API 完成。</p><div class="tag-row"><span class="tag">Tier 1 · 规则</span><span class="tag">RemoteCliModel</span><span class="tag">ApiChatModel</span></div></article>
+          <article class="layer-card"><div class="card-index">LAYER 04 / MANAGEMENT</div><h3>Agent 与 MCP 工具</h3><p>RemoteDevAgent 组装受约束的管理提示，执行工具调用并整合结果。JarvisToolRegistry 定义参数、工具边界及 voiceSummary。</p><div class="tag-row"><span class="tag">dispatch_task</span><span class="tag">get_task_status</span><span class="tag">start_watching_task</span></div></article>
+          <article class="layer-card"><div class="card-index">LAYER 05 / EXECUTION</div><h3>SSH 与开发者终端</h3><p>MainActivity 提供主机、工作区和会话 handler；SshTerminalController 连接 PTY，复用或创建会话，并把任务说明交给远端 CLI。</p><div class="tag-row"><span class="tag">Host / Workspace</span><span class="tag">SSH / PTY</span><span class="tag">Codex · Claude · …</span></div></article>
+          <article class="layer-card"><div class="card-index">LAYER 06 / OBSERVABILITY</div><h3>监工、记忆与语音回报</h3><p>JarvisWatchOverseer 独立轮询终端快照；记忆层保留近期上下文并沉淀长期记忆；JarvisSpeaker 选择原生或云端 TTS。</p><div class="tag-row"><span class="tag">0 Token 规则巡检</span><span class="tag">SQLite / Vector</span><span class="tag">Native / Cloud TTS</span></div></article>
+        </div>
+        <div class="callout"><span class="icon">✓</span><p><strong>职责边界：</strong>Jarvis 是手机端的任务经理，负责理解需求、选择开发者、派发任务、查询状态和汇报结果。实际代码编写与终端操作由远端开发者 CLI 完成；遇到高风险或语义不确定的确认，Jarvis 会请用户决定。</p></div>
+      </section>
+
+      <section id="flows" aria-labelledby="flows-title">
+        <div class="section-head">
+          <div><div class="section-kicker">03 · END-TO-END FLOWS</div><h2 id="flows-title">任务派发与语音汇报数据流</h2></div>
+          <p class="section-note">一次完整任务包含“派发”和“监工”两个阶段；监工可单独启动，也能接续派发返回的会话标识。</p>
+        </div>
+
+        <div class="flow-stack">
+          <article class="flow-card">
+            <div class="flow-card-head"><span class="flow-number">A1</span><div><h3>语音输入 → 任务派发</h3><p>从用户说出“让 Codex 在某工作区……”到开发者终端收到任务。</p></div></div>
+            <div class="steps">
+              <div class="step"><span class="step-no">01 · CAPTURE</span><b>唤醒与识别</b><span>麦克风音频经过 VAD / 唤醒词检测；ASR 持续给出 partial，句末提交 final 文本。</span></div>
+              <div class="step"><span class="step-no">02 · CONTEXT</span><b>构建当前状态</b><span>协调器恢复本轮上下文，读取主机、工作区、开发者、会话与上次工作焦点。</span></div>
+              <div class="step"><span class="step-no">03 · RESOLVE</span><b>解析口语意图</b><span>本地规则先匹配派发、切换、状态查询等确定指令；复杂、省略表达交给管理模型。</span></div>
+              <div class="step"><span class="step-no">04 · TOOL</span><b>调用管理工具</b><span>模型只调用结构化工具，例如 dispatch_task(host, workspace, agent, task_prompt)。</span></div>
+              <div class="step"><span class="step-no">05 · EXECUTE</span><b>SSH 交付任务</b><span>handler 解析或新建远端会话，把任务提示发送给指定 CLI，并返回 session_id 与结果摘要。</span></div>
+            </div>
+            <div class="branch">
+              <div class="fast"><b>快速路径 · 本地零 Token</b>明确的“用 X 在 Y 做 Z”或已经学会的常用表达，可直接形成工具动作。</div>
+              <div class="model"><b>理解路径 · 模型辅助</b>需要补全主机/工作区/开发者指代时，管理模型结合当前焦点和记忆选择工具参数。</div>
+            </div>
+          </article>
+
+          <article class="flow-card">
+            <div class="flow-card-head"><span class="flow-number" style="color:var(--amber);background:rgba(255,199,116,.1);border-color:rgba(255,199,116,.24)">A2</span><div><h3>后台监工 → 里程碑判断</h3><p>本地先做低成本变化检测；大模型仅在规则无法自动处理的确认场景介入。</p></div></div>
+            <div class="steps">
+              <div class="step"><span class="step-no" style="color:var(--amber)">01 · SELECT</span><b>绑定目标会话</b><span>start_watching_task 用 session_id、工作区或开发者选择监工对象。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--amber)">02 · SNAPSHOT</span><b>读取终端尾部</b><span>通过 watchSnapshot 获取连接状态、最近屏幕、输出中标记和自动回车状态。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--amber)">03 · NORMALIZE</span><b>清理并比较</b><span>移除 ANSI、spinner 和进度抖动，再用 SHA-256 判断屏幕是否发生实质变化。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--amber)">04 · CLASSIFY</span><b>匹配里程碑</b><span>本地完成/报错规则优先；检测等待确认时先等待自动回车处理。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--amber)">05 · REPORT</span><b>停止并汇报</b><span>任务完成、报错、需要用户决策或达到时长上限时，结束监工并触发提示。</span></div>
+            </div>
+            <div class="watch-grid">
+              <div class="note-card"><div class="card-index" style="color:var(--amber)">ADAPTIVE HEARTBEAT</div><h3>终端变化驱动轮询间隔</h3><p>内容发生变化或确认倒计时进行时恢复快速巡检；画面连续稳定时逐级退避，减少电量消耗。</p><div class="watch-loop"><div><b>3 秒</b><span>活跃巡检</span></div><div><b>6 秒</b><span>稳定一级</span></div><div><b>12 秒</b><span>稳定二级</span></div><div><b>25 秒</b><span>最长间隔</span></div></div></div>
+              <div class="note-card"><div class="card-index" style="color:var(--amber)">SAFE FALLBACK</div><h3>确认卡住时的兜底</h3><div class="report-list"><div><b>01</b><span>确认提示持续约 4 秒，先给 AutoConfirmEngine 处理机会。</span></div><div><b>02</b><span>仍卡住时请求模型判断按键、输入简短文本或等待。</span></div><div><b>03</b><span>每次监工最多 6 次模型确认；危险或歧义操作转为语音请示。</span></div><div><b>04</b><span>单次监工最多 20 分钟，超时自动解除并提示用户。</span></div></div></div>
+            </div>
+          </article>
+
+          <article class="flow-card">
+            <div class="flow-card-head"><span class="flow-number" style="color:var(--mint);background:rgba(117,224,177,.1);border-color:rgba(117,224,177,.24)">A3</span><div><h3>结果整合 → 语音汇报 → 继续对话</h3><p>将工具结果或监工里程碑转成短句，在空闲时播报，播报后恢复多轮倾听。</p></div></div>
+            <div class="steps">
+              <div class="step"><span class="step-no" style="color:var(--mint)">01 · RESULT</span><b>收集可信结果</b><span>读取工具返回、任务状态或监工发现的完成/异常信号。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--mint)">02 · SUMMARIZE</span><b>整理口语摘要</b><span>状态查询可由模型依据已读数据归纳；普通动作使用工具 voiceSummary。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--mint)">03 · QUEUE</span><b>等待合适时机</b><span>若 Jarvis 正在思考或说话，主动通知会排队等待，避免打断当前播报。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--mint)">04 · SPEAK</span><b>耳语与字幕同步</b><span>播放提示音，设置 SPEAKING 状态，并通过原生或云端合成器播报字幕。</span></div>
+              <div class="step"><span class="step-no" style="color:var(--mint)">05 · FOLLOW UP</span><b>打开下一轮倾听</b><span>TTS 完成后恢复 LISTENING；20 秒无新语音则收起唤醒态，回到 STANDBY。</span></div>
+            </div>
+            <div class="state-strip" aria-label="主要状态"><span>DISABLED</span><span>STANDBY</span><span>LISTENING</span><span>PROCESSING</span><span>EXECUTING</span><span>SPEAKING</span></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="implementation" aria-labelledby="implementation-title">
+        <div class="section-head">
+          <div><div class="section-kicker">04 · CODE MAP</div><h2 id="implementation-title">实现入口</h2></div>
+          <p class="section-note">以下文件对应图中的主要责任边界，便于从文档继续追踪代码。</p>
+        </div>
+        <div class="references">
+          <div>jarvis/api/JarvisInterfaces.kt<br>状态、上下文、Action 与接口</div>
+          <div>jarvis/perception/JarvisPerceptorFactory.kt<br>语音感知引擎工厂</div>
+          <div>jarvis/intent/JarvisIntentRouter.kt<br>本地规则与动作解析</div>
+          <div>jarvis/coordinator/JarvisCoordinator.kt<br>对话生命周期、模型路由、TTS</div>
+          <div>jarvis/agent/RemoteDevAgent.kt<br>管理提示与 MCP 工具回合</div>
+          <div>jarvis/mcp/JarvisToolRegistry.kt<br>工具定义、校验与执行入口</div>
+          <div>jarvis/watcher/JarvisWatchOverseer.kt<br>轮询、变化检测、里程碑判断</div>
+          <div>jarvis/memory/JarvisMemoryManager.kt<br>短期上下文、SQLite 与语义记忆</div>
+          <div>jarvis/tts/JarvisSpeaker.kt<br>播报合成器与音频焦点管理</div>
+        </div>
+      </section>
+    </main>
+
+    <footer><span>Remote Dev · Jarvis 语音管家</span><span>基于当前 Android 客户端实现整理 · 单文件 HTML，无外部资源</span></footer>
+  </div>
+</body>
+</html>
