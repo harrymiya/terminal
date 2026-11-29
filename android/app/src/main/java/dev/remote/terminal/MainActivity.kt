@@ -205,6 +205,7 @@ import dev.remote.terminal.data.LocalStore
 import dev.remote.terminal.data.OperationLogEntry
 import dev.remote.terminal.data.ProjectDirectory
 import dev.remote.terminal.data.WechatFriendOpenIdMapping
+import dev.remote.terminal.data.DownloadedFileRecord
 import dev.remote.terminal.data.QuotaWindow
 import dev.remote.terminal.data.quotaExecutable
 import dev.remote.terminal.data.TerminalTask
@@ -265,15 +266,28 @@ private data class AgentQuotaTarget(
     val session: TerminalSessionState? = null,
 )
 
-private data class DownloadPreviewFile(val file: java.io.File, val mimeType: String, val displayName: String)
+private data class DownloadPreviewFile(
+    val file: java.io.File,
+    val mimeType: String,
+    val displayName: String,
+    val shareUri: Uri? = null,
+    val localPath: String = file.absolutePath,
+)
 
-private data class PhoneDownloadedFile(val uri: Uri, val absolutePath: String, val displayName: String)
+private data class PhoneDownloadedFile(
+    val uri: Uri,
+    val absolutePath: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+)
 
 private suspend fun downloadRemoteFileToPhone(
     context: Context,
     host: HostProfile,
     store: LocalStore,
     remoteFile: RemoteFileEntry,
+    onProgress: (transferred: Long, total: Long) -> Unit = { _, _ -> },
 ): PhoneDownloadedFile = withContext(Dispatchers.IO) {
     require(!remoteFile.isDirectory) { "目标路径是目录，请指定一个文件。" }
     val safeName = remoteFile.name.replace(Regex("[\\u0000-\\u001f/\\\\]"), "_").ifBlank { "download" }
@@ -282,7 +296,7 @@ private suspend fun downloadRemoteFileToPhone(
         ?: "application/octet-stream"
     val folderName = "Remote Dev Terminal"
 
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+    val saved = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
         val relativePath = "${android.os.Environment.DIRECTORY_DOWNLOADS}/$folderName/"
         val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
         val exists = context.contentResolver.query(
@@ -307,7 +321,7 @@ private suspend fun downloadRemoteFileToPhone(
         val uri = context.contentResolver.insert(collection, values) ?: error("无法在手机 Download 目录创建文件。")
         try {
             val output = context.contentResolver.openOutputStream(uri, "w") ?: error("无法写入手机文件。")
-            val downloadedBytes = output.use { RemoteDirectoryBrowser.downloadFile(host, store, remoteFile.path, it) { _, _ -> } }
+            val downloadedBytes = output.use { RemoteDirectoryBrowser.downloadFile(host, store, remoteFile.path, it, onProgress) }
             check(downloadedBytes == remoteFile.size) {
                 "文件传输不完整：远端 ${remoteFile.size} 字节，手机收到 $downloadedBytes 字节。"
             }
@@ -318,7 +332,7 @@ private suspend fun downloadRemoteFileToPhone(
                 android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
                 "$folderName/$displayName",
             ).absolutePath
-            PhoneDownloadedFile(uri, absolutePath, displayName)
+            PhoneDownloadedFile(uri, absolutePath, displayName, mimeType, downloadedBytes)
         } catch (error: Exception) {
             runCatching { context.contentResolver.delete(uri, null, null) }
             throw error
@@ -335,7 +349,7 @@ private suspend fun downloadRemoteFileToPhone(
         } else destination
         try {
             val downloadedBytes = uniqueDestination.outputStream().use {
-                RemoteDirectoryBrowser.downloadFile(host, store, remoteFile.path, it) { _, _ -> }
+                RemoteDirectoryBrowser.downloadFile(host, store, remoteFile.path, it, onProgress)
             }
             check(downloadedBytes == remoteFile.size) {
                 "文件传输不完整：远端 ${remoteFile.size} 字节，手机收到 $downloadedBytes 字节。"
@@ -345,12 +359,26 @@ private suspend fun downloadRemoteFileToPhone(
                 "${context.packageName}.fileprovider",
                 uniqueDestination,
             )
-            PhoneDownloadedFile(uri, uniqueDestination.absolutePath, uniqueDestination.name)
+            PhoneDownloadedFile(uri, uniqueDestination.absolutePath, uniqueDestination.name, mimeType, downloadedBytes)
         } catch (error: Exception) {
             uniqueDestination.delete()
             throw error
         }
     }
+    store.addDownloadedFileRecord(
+        DownloadedFileRecord(
+            id = java.util.UUID.randomUUID().toString(),
+            hostName = host.name,
+            remotePath = remoteFile.path,
+            localPath = saved.absolutePath,
+            uri = saved.uri.toString(),
+            displayName = saved.displayName,
+            mimeType = saved.mimeType,
+            sizeBytes = saved.sizeBytes,
+            downloadedAt = System.currentTimeMillis(),
+        ),
+    )
+    saved
 }
 
 private suspend fun cacheDownloadedFileForPreview(context: Context, downloaded: PhoneDownloadedFile): java.io.File = withContext(Dispatchers.IO) {
@@ -3294,7 +3322,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                                     val previewCopy = cacheDownloadedFileForPreview(appContext, saved)
                                     withContext(Dispatchers.Main.immediate) {
                                         previewingFile?.file?.delete()
-                                        previewingFile = DownloadPreviewFile(previewCopy, previewMime, saved.displayName)
+                                        previewingFile = DownloadPreviewFile(previewCopy, previewMime, saved.displayName, saved.uri, saved.absolutePath)
                                     }
                                 }
                                 dev.remote.terminal.jarvis.mcp.ToolOpResult(
@@ -4094,7 +4122,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
             )
         }
         previewingFile?.let { file ->
-            RemoteFilePreviewDialog(file = file, onDismiss = { file.file.delete(); previewingFile = null })
+                    RemoteFilePreviewDialog(file = file, store = store, onDismiss = { file.file.delete(); previewingFile = null })
         }
         editingDirectory?.let { (hostId, initial) ->
             val owner = hosts.firstOrNull { it.id == hostId }
@@ -7087,6 +7115,11 @@ private fun SettingsScreen(
                                     Icons.Default.Terminal) { selectedSection = SettingsSection.TERMINAL.name }
                             }
                             SettingsGroup("设备") {
+                                SettingsLink(
+                                    SettingsSection.DOWNLOADS,
+                                    "${store.loadDownloadedFileRecords().size} 个文件 · 查看、预览或分享",
+                                    Icons.Default.Download,
+                                ) { selectedSection = SettingsSection.DOWNLOADS.name }
                                 SettingsLink(SettingsSection.LAYOUT,
                                     when (deviceLayoutMode) { "pad" -> "Pad 模式"; "phone" -> "手机模式"; else -> "自动检测" },
                                     Icons.Default.GridView) { selectedSection = SettingsSection.LAYOUT.name }
@@ -7607,6 +7640,7 @@ private fun SettingsScreen(
                             }
                         }
                         SettingsSection.WECHAT_CONTACTS -> WechatFriendOpenIdSettings(store)
+                        SettingsSection.DOWNLOADS -> DownloadHistorySettings(store)
                     }
                 }
             }
@@ -7616,7 +7650,107 @@ private fun SettingsScreen(
 
 private enum class SettingsSection(val title: String) {
     MODEL("模型接入"), VOICE("语音与播报"), SYNC("账号与同步"), SSH("SSH 密钥"),
-    TERMINAL("终端与额度"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID")
+    TERMINAL("终端与额度"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容")
+}
+
+@Composable
+private fun DownloadHistorySettings(store: LocalStore) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var records by remember(store) { mutableStateOf(store.loadDownloadedFileRecords()) }
+    var previewing by remember { mutableStateOf<DownloadPreviewFile?>(null) }
+    var sharing by remember { mutableStateOf<DownloadedFileRecord?>(null) }
+    val mappings = remember(store) { store.loadWechatFriendOpenIdMappings() }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("已下载到本机的文件记录（最多保留 100 条）。可再次预览或通过微信分享面板转发。", color = Muted, fontSize = 12.sp)
+        if (records.isEmpty()) {
+            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                Text("还没有下载记录。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(records, key = { it.id }) { record ->
+                    Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(record.displayName, color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${record.hostName} · ${formatFileSize(record.sizeBytes)} · ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(record.downloadedAt))}", color = Muted, fontSize = 11.sp)
+                            Text(record.localPath.ifBlank { record.uri }, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Monospace)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    val mime = previewMimeType(record.displayName, record.sizeBytes)
+                                    if (mime != null) {
+                                        scope.launch {
+                                            runCatching {
+                                                val downloaded = PhoneDownloadedFile(Uri.parse(record.uri), record.localPath, record.displayName, record.mimeType, record.sizeBytes)
+                                                val copy = cacheDownloadedFileForPreview(context, downloaded)
+                                                previewing = DownloadPreviewFile(copy, mime, record.displayName, Uri.parse(record.uri), record.localPath)
+                                            }.onFailure { Toast.makeText(context, "无法打开文件：${it.message ?: "文件不可用"}", Toast.LENGTH_LONG).show() }
+                                        }
+                                    } else {
+                                        runCatching {
+                                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                                setDataAndType(Uri.parse(record.uri), record.mimeType)
+                                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(android.content.Intent.createChooser(intent, record.displayName))
+                                        }.onFailure { Toast.makeText(context, "没有可打开此文件的应用。", Toast.LENGTH_LONG).show() }
+                                    }
+                                }) { Text(if (previewMimeType(record.displayName, record.sizeBytes) != null) "预览" else "打开", color = Mint) }
+                                TextButton(onClick = { sharing = record }, enabled = mappings.isNotEmpty()) {
+                                    Text("发送好友", color = if (mappings.isNotEmpty()) Mint else Muted)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                IconButton(onClick = {
+                                    store.deleteDownloadedFileRecord(record.id)
+                                    records = store.loadDownloadedFileRecords()
+                                }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "移除下载记录", tint = Muted, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    sharing?.let { record ->
+        AlertDialog(
+            onDismissRequest = { sharing = null },
+            containerColor = Panel,
+            title = { Text("选择好友", color = White, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("微信分享面板会打开，请在微信中核对好友并确认发送。", color = Muted, fontSize = 12.sp)
+                    mappings.forEach { mapping ->
+                        Surface(
+                            onClick = {
+                                runCatching {
+                                    openWechatShare(context, fileUri = Uri.parse(record.uri), mimeType = record.mimeType, recipient = mapping.nickname)
+                                }.onFailure { Toast.makeText(context, "无法打开微信分享：${it.message ?: "请重试"}", Toast.LENGTH_LONG).show() }
+                                sharing = null
+                            },
+                            color = PanelRaised,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Edge),
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = Mint, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(mapping.nickname, color = White, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { sharing = null }) { Text("取消", color = Muted) } },
+        )
+    }
+    previewing?.let { file -> RemoteFilePreviewDialog(file, store, onDismiss = { file.file.delete(); previewing = null }) }
 }
 
 @Composable
@@ -8035,8 +8169,41 @@ private fun RemoteFileDownloadDialog(
     var pendingApproval by remember(host.id) { mutableStateOf<HostKeyApprovalRequiredException?>(null) }
     var retryAfterTrust by remember(host.id) { mutableStateOf<(() -> Unit)?>(null) }
     var pendingSave by remember(host.id) { mutableStateOf<RemoteFileEntry?>(null) }
+    var folderListExpanded by remember(host.id) { mutableStateOf(true) }
+    var choosingRecipient by remember(host.id) { mutableStateOf(false) }
     val filteredEntries = remember(entries, query) {
         if (query.isBlank()) entries else entries.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    }
+    val folderEntries = remember(filteredEntries) { filteredEntries.filter { it.isDirectory } }
+    val fileEntries = remember(filteredEntries) { filteredEntries.filterNot { it.isDirectory } }
+
+    fun downloadAndShare(file: RemoteFileEntry, recipient: String) {
+        downloading = true
+        selectedFile = file
+        downloadedBytes = 0L
+        errorMessage = null
+        resultMessage = null
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    downloadRemoteFileToPhone(context, host, store, file) { transferred, _ ->
+                        scope.launch(Dispatchers.Main.immediate) { downloadedBytes = transferred }
+                    }
+                }
+                openWechatShare(context, fileUri = saved.uri, mimeType = saved.mimeType, recipient = recipient)
+                resultMessage = "已下载 ${saved.displayName} 并打开微信分享面板，请选择“$recipient”并确认发送。"
+                onDismiss()
+            } catch (approval: HostKeyApprovalRequiredException) {
+                pendingApproval = approval
+                retryAfterTrust = { downloadAndShare(file, recipient) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                errorMessage = "下载或分享失败：${error.message ?: "连接异常"}"
+            } finally {
+                downloading = false
+            }
+        }
     }
 
     fun loadDirectory(path: String) {
@@ -8106,18 +8273,33 @@ private fun RemoteFileDownloadDialog(
     }
 
     fun startPreview(file: RemoteFileEntry, mimeType: String) {
-        val previewDir = java.io.File(context.cacheDir, "remote-file-previews")
-        if (!previewDir.exists()) previewDir.mkdirs()
-        val extension = file.name.substringAfterLast('.', "").filter { it.isLetterOrDigit() }.take(12)
-        val target = java.io.File.createTempFile("preview-", if (extension.isBlank()) ".bin" else ".$extension", previewDir)
-        beginTransfer(file, { target.outputStream() }, { count ->
-            resultMessage = "下载完成，正在打开预览…（${formatFileSize(count)}）"
-            onPreview(DownloadPreviewFile(target, mimeType, file.name))
-            onDismiss()
-        }, { error ->
-            target.delete()
-            errorMessage = "下载失败：${error.message ?: "连接异常"}"
-        })
+        downloading = true
+        selectedFile = file
+        downloadedBytes = 0L
+        errorMessage = null
+        resultMessage = null
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    downloadRemoteFileToPhone(context, host, store, file) { transferred, _ ->
+                        scope.launch(Dispatchers.Main.immediate) { downloadedBytes = transferred }
+                    }
+                }
+                resultMessage = "下载完成，正在打开预览…（${formatFileSize(saved.sizeBytes)}）"
+                val previewCopy = cacheDownloadedFileForPreview(context, saved)
+                onPreview(DownloadPreviewFile(previewCopy, mimeType, saved.displayName, saved.uri, saved.absolutePath))
+                onDismiss()
+            } catch (approval: HostKeyApprovalRequiredException) {
+                pendingApproval = approval
+                retryAfterTrust = { startPreview(file, mimeType) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                errorMessage = "下载失败：${error.message ?: "连接异常"}"
+            } finally {
+                downloading = false
+            }
+        }
     }
 
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
@@ -8128,6 +8310,19 @@ private fun RemoteFileDownloadDialog(
             beginTransfer(file, {
                 context.contentResolver.openOutputStream(uri, "w") ?: error("无法写入所选位置。")
             }, { count ->
+                    store.addDownloadedFileRecord(
+                        DownloadedFileRecord(
+                            id = java.util.UUID.randomUUID().toString(),
+                            hostName = host.name,
+                            remotePath = file.path,
+                            localPath = uri.toString(),
+                            uri = uri.toString(),
+                            displayName = file.name,
+                            mimeType = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream",
+                            sizeBytes = count,
+                            downloadedAt = System.currentTimeMillis(),
+                        ),
+                    )
                     resultMessage = "已保存 ${file.name}（${formatFileSize(count)}）"
                 }, { error ->
                     runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
@@ -8138,6 +8333,8 @@ private fun RemoteFileDownloadDialog(
     }
 
     LaunchedEffect(host.id) { loadDirectory("~") }
+    val chosen = selectedFile
+    val previewMime = chosen?.let { previewMimeType(it.name, it.size) }
 
     AlertDialog(
         onDismissRequest = { if (!downloading) onDismiss() },
@@ -8153,17 +8350,39 @@ private fun RemoteFileDownloadDialog(
                     TextButton(onClick = { loadDirectory("/") }, enabled = !loading && !downloading && currentPath != "/") {
                         Text("根目录", color = if (loading || downloading || currentPath == "/") Muted else Mint)
                     }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("搜索文件和文件夹", fontSize = 11.sp, maxLines = 1) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(17.dp)) },
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 12.sp),
-                        shape = RoundedCornerShape(10.dp),
-                        enabled = !downloading,
-                    )
+                }
+                Surface(
+                    color = PanelRaised,
+                    shape = RoundedCornerShape(13.dp),
+                    border = BorderStroke(1.dp, if (query.isNotBlank()) Mint.copy(alpha = .55f) else Edge),
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = Mint, modifier = Modifier.size(19.dp))
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("搜索当前目录的文件或文件夹", fontSize = 12.sp, color = Muted) },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 13.sp, color = White),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = Color.Transparent,
+                                disabledBorderColor = Color.Transparent,
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                cursorColor = Mint,
+                            ),
+                            enabled = !downloading,
+                        )
+                        if (query.isNotBlank()) {
+                            IconButton(onClick = { query = "" }, enabled = !downloading, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "清空搜索", tint = Muted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
                 }
                 if (loading || downloading) {
                     val currentFileSize = selectedFile?.size ?: 0L
@@ -8188,14 +8407,45 @@ private fun RemoteFileDownloadDialog(
                 }
                 errorMessage?.let { Text(it, color = Coral, fontSize = 11.sp) }
                 resultMessage?.let { Text(it, color = Mint, fontSize = 11.sp) }
-                if (!loading && errorMessage == null && entries.isEmpty()) {
-                    Text("此目录下没有文件或子目录。", color = Muted, fontSize = 11.sp)
-                }
-                if (!loading && errorMessage == null && entries.isNotEmpty() && filteredEntries.isEmpty()) {
+                if (!loading && errorMessage == null && filteredEntries.isEmpty()) {
                     Text("当前路径下没有匹配的文件。", color = Muted, fontSize = 11.sp)
                 }
                 LazyColumn(Modifier.heightIn(max = 330.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    items(filteredEntries, key = { it.path }) { entry ->
+                    if (folderEntries.isNotEmpty()) item(key = "folders-header") {
+                        Surface(
+                            onClick = { folderListExpanded = !folderListExpanded },
+                            color = Color.Transparent,
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(if (folderListExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.ArrowForward,
+                                    contentDescription = null, tint = Mint, modifier = Modifier.size(17.dp))
+                                Text("文件夹", color = White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("${folderEntries.size}", color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                    if (folderListExpanded) items(folderEntries, key = { it.path }) { entry ->
+                        val selected = selectedFile?.path == entry.path
+                        Surface(
+                            onClick = { loadDirectory(entry.path) },
+                            enabled = !loading && !downloading,
+                            color = if (selected) Color(0xFF20342F) else PanelRaised,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (selected) Mint.copy(alpha = .7f) else Edge),
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = Mint, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(entry.name, color = White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Icon(Icons.Default.ArrowForward, contentDescription = "打开目录", tint = Muted, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                    if (fileEntries.isNotEmpty()) item(key = "files-header") {
+                        Text("文件", Modifier.padding(start = 6.dp, top = 6.dp, bottom = 3.dp), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    items(fileEntries, key = { it.path }) { entry ->
                         val selected = selectedFile?.path == entry.path
                         Surface(
                             onClick = {
@@ -8208,9 +8458,9 @@ private fun RemoteFileDownloadDialog(
                         ) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    if (entry.isDirectory) Icons.Default.FolderOpen else Icons.Default.Description,
+                                    Icons.Default.Description,
                                     contentDescription = null,
-                                    tint = if (entry.isDirectory) Mint else if (selected) Mint else Blue,
+                                    tint = if (selected) Mint else Blue,
                                     modifier = Modifier.size(17.dp),
                                 )
                                 Spacer(Modifier.width(8.dp))
@@ -8223,8 +8473,6 @@ private fun RemoteFileDownloadDialog(
             }
         },
         confirmButton = {
-            val chosen = selectedFile
-            val previewMime = chosen?.let { previewMimeType(it.name, it.size) }
             TextButton(
                 onClick = {
                     if (chosen != null && previewMime != null) startPreview(chosen, previewMime)
@@ -8238,8 +8486,51 @@ private fun RemoteFileDownloadDialog(
                 Text(if (previewMime != null) "下载并预览" else "保存到手机", color = if (chosen == null || loading || downloading) Muted else Mint)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !downloading) { Text("关闭", color = Muted) } },
+        dismissButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { choosingRecipient = true }, enabled = !loading && !downloading && chosen != null) {
+                    Text("下载并发送好友", color = if (!loading && !downloading && chosen != null) Mint else Muted)
+                }
+                TextButton(onClick = onDismiss, enabled = !downloading) { Text("关闭", color = Muted) }
+            }
+        },
     )
+
+    if (choosingRecipient) {
+        val mappings = store.loadWechatFriendOpenIdMappings()
+        AlertDialog(
+            onDismissRequest = { choosingRecipient = false },
+            containerColor = Panel,
+            title = { Text("选择分享对象", color = White, fontWeight = FontWeight.SemiBold) },
+            text = {
+                if (mappings.isEmpty()) Text("设置中还没有好友昵称与 OpenID 映射。", color = Muted)
+                else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("选择后会先下载到手机，再打开微信分享面板；请在微信中确认好友并发送。", color = Muted, fontSize = 12.sp)
+                    mappings.forEach { mapping ->
+                        Surface(
+                            onClick = {
+                                choosingRecipient = false
+                                downloadAndShare(chosen!!, mapping.nickname)
+                            },
+                            color = PanelRaised,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Edge),
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = Mint, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(mapping.nickname, color = White, fontSize = 13.sp)
+                                    Text("OpenID 已保存", color = Muted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingRecipient = false }) { Text("取消", color = Muted) } },
+        )
+    }
 
     pendingApproval?.let { approval ->
         AlertDialog(
@@ -8305,7 +8596,10 @@ private fun formatFileSize(bytes: Long): String {
 }
 
 @Composable
-private fun RemoteFilePreviewDialog(file: DownloadPreviewFile, onDismiss: () -> Unit) {
+private fun RemoteFilePreviewDialog(file: DownloadPreviewFile, store: LocalStore, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var choosingRecipient by remember(file.displayName) { mutableStateOf(false) }
+    val mappings = store.loadWechatFriendOpenIdMappings()
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth(.96f).fillMaxHeight(.92f),
@@ -8317,7 +8611,10 @@ private fun RemoteFilePreviewDialog(file: DownloadPreviewFile, onDismiss: () -> 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(file.displayName, color = White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${file.mimeType} · 已下载，应用内预览", color = Muted, fontSize = 10.sp)
+                        Text("${file.mimeType} · ${file.localPath}", color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { choosingRecipient = true }, enabled = mappings.isNotEmpty(), modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Share, contentDescription = "发送给好友", tint = if (mappings.isNotEmpty()) Mint else Muted)
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "关闭预览", tint = Muted)
@@ -8331,6 +8628,43 @@ private fun RemoteFilePreviewDialog(file: DownloadPreviewFile, onDismiss: () -> 
                 }
             }
         }
+    }
+    if (choosingRecipient) {
+        AlertDialog(
+            onDismissRequest = { choosingRecipient = false },
+            containerColor = Panel,
+            title = { Text("预览后发送给好友", color = White, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("将已下载文件交给微信分享面板；请在微信中选择好友并确认发送。", color = Muted, fontSize = 12.sp)
+                    mappings.forEach { mapping ->
+                        Surface(
+                            onClick = {
+                                runCatching {
+                                    val uri = file.shareUri ?: androidx.core.content.FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        file.file,
+                                    )
+                                    openWechatShare(context, fileUri = uri, mimeType = file.mimeType, recipient = mapping.nickname)
+                                }.onFailure { Toast.makeText(context, "无法打开微信分享：${it.message ?: "请重试"}", Toast.LENGTH_LONG).show() }
+                                choosingRecipient = false
+                            },
+                            color = PanelRaised,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Edge),
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = Mint, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(mapping.nickname, color = White, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingRecipient = false }) { Text("取消", color = Muted) } },
+        )
     }
 }
 

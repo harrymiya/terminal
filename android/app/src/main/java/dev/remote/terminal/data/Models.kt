@@ -28,6 +28,18 @@ data class WechatFriendOpenIdMapping(
     val openId: String,
 )
 
+data class DownloadedFileRecord(
+    val id: String,
+    val hostName: String,
+    val remotePath: String,
+    val localPath: String,
+    val uri: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val downloadedAt: Long,
+)
+
 data class OperationLogEntry(
     val id: String,
     val createdAt: Long,
@@ -280,6 +292,76 @@ class LocalStore(context: Context) {
             .putString("wechat_friend_openid_mappings", "enc:v1:${vault.encrypt(serialized)}")
             .commit()
         check(saved) { "无法保存微信好友 OpenID 映射。" }
+    }
+
+    @Synchronized
+    fun loadDownloadedFileRecords(): List<DownloadedFileRecord> = runCatching {
+        val stored = preferences.getString("downloaded_file_records", null).orEmpty()
+        if (!stored.startsWith("enc:v1:")) return emptyList()
+        val items = JSONArray(vault.decrypt(stored.removePrefix("enc:v1:")))
+        (0 until items.length()).mapNotNull { index ->
+            val item = items.optJSONObject(index) ?: return@mapNotNull null
+            val uri = item.optString("uri").trim()
+            val name = item.optString("display_name").trim()
+            if (uri.isBlank() || name.isBlank()) return@mapNotNull null
+            DownloadedFileRecord(
+                id = item.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                hostName = item.optString("host_name"),
+                remotePath = item.optString("remote_path"),
+                localPath = item.optString("local_path"),
+                uri = uri,
+                displayName = name,
+                mimeType = item.optString("mime_type", "application/octet-stream"),
+                sizeBytes = item.optLong("size_bytes"),
+                downloadedAt = item.optLong("downloaded_at"),
+            )
+        }.sortedByDescending { it.downloadedAt }
+    }.getOrDefault(emptyList())
+
+    @Synchronized
+    fun addDownloadedFileRecord(record: DownloadedFileRecord) {
+        val updated = (listOf(record) + loadDownloadedFileRecords().filterNot { it.id == record.id }).take(100)
+        val serialized = JSONArray().apply {
+            updated.forEach { item ->
+                put(JSONObject()
+                    .put("id", item.id)
+                    .put("host_name", item.hostName)
+                    .put("remote_path", item.remotePath)
+                    .put("local_path", item.localPath)
+                    .put("uri", item.uri)
+                    .put("display_name", item.displayName)
+                    .put("mime_type", item.mimeType)
+                    .put("size_bytes", item.sizeBytes)
+                    .put("downloaded_at", item.downloadedAt))
+            }
+        }.toString()
+        val saved = preferences.edit()
+            .putString("downloaded_file_records", "enc:v1:${vault.encrypt(serialized)}")
+            .commit()
+        check(saved) { "无法保存下载记录。" }
+    }
+
+    @Synchronized
+    fun deleteDownloadedFileRecord(id: String) {
+        val remaining = loadDownloadedFileRecords().filterNot { it.id == id }
+        val serialized = JSONArray().apply {
+            remaining.forEach { item ->
+                put(JSONObject()
+                    .put("id", item.id)
+                    .put("host_name", item.hostName)
+                    .put("remote_path", item.remotePath)
+                    .put("local_path", item.localPath)
+                    .put("uri", item.uri)
+                    .put("display_name", item.displayName)
+                    .put("mime_type", item.mimeType)
+                    .put("size_bytes", item.sizeBytes)
+                    .put("downloaded_at", item.downloadedAt))
+            }
+        }.toString()
+        val saved = preferences.edit()
+            .putString("downloaded_file_records", "enc:v1:${vault.encrypt(serialized)}")
+            .commit()
+        check(saved) { "无法更新下载记录。" }
     }
 
     fun loadDirtyWorkspaces(): Set<String> = preferences.getStringSet("dirty_workspaces", emptySet())?.toSet().orEmpty()
