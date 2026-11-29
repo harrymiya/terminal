@@ -47,7 +47,14 @@ object RemoteDirectoryBrowser {
             val sftp = session.openChannel("sftp") as ChannelSftp
             try {
                 sftp.connect(15_000)
-                val normalizedPath = sftp.realpath(requestedPath.ifBlank { sftp.pwd() })
+                val homePath = sftp.pwd()
+                val requested = requestedPath.trim()
+                val resolvedRequest = when {
+                    requested.isBlank() || requested == "~" -> homePath
+                    requested.startsWith("~/") -> "${homePath.trimEnd('/')}/${requested.removePrefix("~/")}"
+                    else -> requested
+                }
+                val normalizedPath = sftp.realpath(resolvedRequest)
                 val entries = sftp.ls(normalizedPath).mapNotNull { item ->
                     val entry = item as? ChannelSftp.LsEntry ?: return@mapNotNull null
                     if (entry.filename == "." || entry.filename == "..") return@mapNotNull null
