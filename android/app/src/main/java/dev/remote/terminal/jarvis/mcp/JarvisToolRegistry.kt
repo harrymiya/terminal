@@ -154,6 +154,8 @@ object JarvisToolRegistry {
     var manageHostHandler: (suspend (action: String, args: JSONObject) -> ToolOpResult)? = null
     var manageAgentHandler: ((action: String, args: JSONObject) -> ToolOpResult)? = null
     var manageWorkspaceHandler: (suspend (action: String, args: JSONObject) -> ToolOpResult)? = null
+    var manageRemoteFilesHandler: (suspend (action: String, args: JSONObject) -> ToolOpResult)? = null
+    var sendWechatMessageHandler: (suspend (args: JSONObject) -> ToolOpResult)? = null
     var manageLogsHandler: (suspend (action: String, args: JSONObject) -> ToolOpResult)? = null
     var updateSettingsHandler: (suspend (args: JSONObject) -> ToolOpResult)? = null
     var sessionWindowHandler: ((selector: SessionSelector, action: String, args: JSONObject) -> ToolOpResult)? = null
@@ -1046,6 +1048,56 @@ object JarvisToolRegistry {
             }
         })
 
+        register(object : JarvisMcpTool {
+            override val definition = McpToolDefinition(
+                name = "manage_remote_files",
+                description = "通过当前 SSH 主机的 SFTP 列出远端目录文件、按绝对路径下载到手机，或下载并分享到微信。下载会保存到手机 Download/Remote Dev Terminal；网页、PDF、图片和文本会在应用内预览。",
+                inputSchema = JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject().apply {
+                        put("action", JSONObject().put("type", "string").put("description", "list | download | share"))
+                        put("host_id", JSONObject().put("type", "string").put("description", "可选 SSH 主机 ID；默认当前主机"))
+                        put("host_name", JSONObject().put("type", "string").put("description", "可选 SSH 主机名；默认当前主机"))
+                        put("path", JSONObject().put("type", "string").put("description", "list 时为远端目录路径；download/share 时必须是远端文件绝对路径"))
+                        put("name_filter", JSONObject().put("type", "string").put("description", "list 时按文件名包含关键词筛选"))
+                        put("recipient", JSONObject().put("type", "string").put("description", "share 时希望发送给的微信好友称呼；微信仍需用户选择会话并确认发送"))
+                    })
+                    put("required", JSONArray().put("action"))
+                }
+            )
+            override suspend fun execute(arguments: JSONObject): McpToolResult {
+                val action = arguments.optString("action", "").trim().lowercase()
+                val res = manageRemoteFilesHandler?.invoke(action, arguments)
+                    ?: ToolOpResult(false, "manageRemoteFilesHandler unavailable", "主机文件操作接口不可用。")
+                return McpToolResult(
+                    isError = !res.ok,
+                    content = res.detail,
+                    voiceSummary = res.voiceSummary,
+                    expectsFollowUp = action == "list"
+                )
+            }
+        })
+
+        register(object : JarvisMcpTool {
+            override val definition = McpToolDefinition(
+                name = "send_wechat_message",
+                description = "打开微信并预填一条待发送的纯文本消息。可提供好友称呼作为选择提示；微信不允许第三方应用自动定位或免确认发送给指定好友，用户需在微信中选定会话并点发送。",
+                inputSchema = JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject().apply {
+                        put("recipient", JSONObject().put("type", "string").put("description", "希望发送给的微信好友称呼，仅作为界面提示，仍需用户在微信中选人"))
+                        put("text", JSONObject().put("type", "string").put("description", "待发送文本内容"))
+                    })
+                    put("required", JSONArray().put("text"))
+                }
+            )
+            override suspend fun execute(arguments: JSONObject): McpToolResult {
+                val res = sendWechatMessageHandler?.invoke(arguments)
+                    ?: ToolOpResult(false, "sendWechatMessageHandler unavailable", "微信分享接口不可用。")
+                return McpToolResult(isError = !res.ok, content = res.detail, voiceSummary = res.voiceSummary)
+            }
+        })
+
         // 33. manage_logs
         register(object : JarvisMcpTool {
             override val definition = McpToolDefinition(
@@ -1346,6 +1398,8 @@ object JarvisToolRegistry {
             setOf("get_app_state", "get_task_status", "read_terminal_screen") to "查看实例状态和终端输出",
             setOf("open_terminal", "focus_terminal", "close_terminal", "rename_terminal", "reconnect_terminal") to "打开、接入、关闭、重命名和重连实例",
             setOf("manage_host", "manage_workspace", "manage_agent") to "管理主机、工作区和开发者",
+            setOf("manage_remote_files") to "通过 SFTP 列出、下载主机文件并预览或分享",
+            setOf("send_wechat_message") to "预填微信文字分享并引导用户选择好友确认发送",
             setOf("manage_logs") to "查询历史并恢复会话",
             setOf("navigate_screen", "manage_session_window", "update_settings", "trigger_sync") to "切换页面、调整窗口和设置、同步数据",
             setOf("dispatch_task", "get_task_status") to "选择开发者打开工作区并派发任务、查看进度",
@@ -1385,7 +1439,7 @@ object JarvisToolRegistry {
             }
         }.trim()
 
-        val coreNames = setOf("dispatch_task", "open_terminal", "focus_terminal", "run_in_workspace", "get_task_status", "start_watching_task", "select_agent", "web_search", "manage_memory")
+        val coreNames = setOf("dispatch_task", "open_terminal", "focus_terminal", "run_in_workspace", "get_task_status", "start_watching_task", "select_agent", "web_search", "manage_memory", "manage_remote_files", "send_wechat_message")
         val coreSchemas = JSONArray().apply {
             defs.filter { it.name in coreNames }.forEach { def ->
                 put(JSONObject().apply {

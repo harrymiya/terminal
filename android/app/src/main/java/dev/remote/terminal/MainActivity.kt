@@ -265,6 +265,126 @@ private data class AgentQuotaTarget(
 
 private data class DownloadPreviewFile(val file: java.io.File, val mimeType: String, val displayName: String)
 
+private data class PhoneDownloadedFile(val uri: Uri, val absolutePath: String, val displayName: String)
+
+private suspend fun downloadRemoteFileToPhone(
+    context: Context,
+    host: HostProfile,
+    store: LocalStore,
+    remoteFile: RemoteFileEntry,
+): PhoneDownloadedFile = withContext(Dispatchers.IO) {
+    require(!remoteFile.isDirectory) { "目标路径是目录，请指定一个文件。" }
+    val safeName = remoteFile.name.replace(Regex("[\\u0000-\\u001f/\\\\]"), "_").ifBlank { "download" }
+    val mimeType = android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(safeName.substringAfterLast('.', "").lowercase())
+        ?: "application/octet-stream"
+    val folderName = "Remote Dev Terminal"
+
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        val relativePath = "${android.os.Environment.DIRECTORY_DOWNLOADS}/$folderName/"
+        val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val exists = context.contentResolver.query(
+            collection,
+            arrayOf(android.provider.MediaStore.MediaColumns._ID),
+            "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH}=?",
+            arrayOf(safeName, relativePath),
+            null,
+        )?.use { it.moveToFirst() } ?: false
+        val displayName = if (exists) {
+            val dot = safeName.lastIndexOf('.')
+            val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+            val extension = if (dot > 0) safeName.substring(dot) else ""
+            "$stem-${System.currentTimeMillis()}$extension"
+        } else safeName
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = context.contentResolver.insert(collection, values) ?: error("无法在手机 Download 目录创建文件。")
+        try {
+            val output = context.contentResolver.openOutputStream(uri, "w") ?: error("无法写入手机文件。")
+            val downloadedBytes = output.use { RemoteDirectoryBrowser.downloadFile(host, store, remoteFile.path, it) { _, _ -> } }
+            check(downloadedBytes == remoteFile.size) {
+                "文件传输不完整：远端 ${remoteFile.size} 字节，手机收到 $downloadedBytes 字节。"
+            }
+            context.contentResolver.update(uri, android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            }, null, null)
+            val absolutePath = java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                "$folderName/$displayName",
+            ).absolutePath
+            PhoneDownloadedFile(uri, absolutePath, displayName)
+        } catch (error: Exception) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            throw error
+        }
+    } else {
+        val base = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        val directory = java.io.File(base, folderName).apply { mkdirs() }
+        val destination = java.io.File(directory, safeName)
+        val uniqueDestination = if (destination.exists()) {
+            val dot = safeName.lastIndexOf('.')
+            val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+            val extension = if (dot > 0) safeName.substring(dot) else ""
+            java.io.File(directory, "$stem-${System.currentTimeMillis()}$extension")
+        } else destination
+        try {
+            val downloadedBytes = uniqueDestination.outputStream().use {
+                RemoteDirectoryBrowser.downloadFile(host, store, remoteFile.path, it) { _, _ -> }
+            }
+            check(downloadedBytes == remoteFile.size) {
+                "文件传输不完整：远端 ${remoteFile.size} 字节，手机收到 $downloadedBytes 字节。"
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                uniqueDestination,
+            )
+            PhoneDownloadedFile(uri, uniqueDestination.absolutePath, uniqueDestination.name)
+        } catch (error: Exception) {
+            uniqueDestination.delete()
+            throw error
+        }
+    }
+}
+
+private suspend fun cacheDownloadedFileForPreview(context: Context, downloaded: PhoneDownloadedFile): java.io.File = withContext(Dispatchers.IO) {
+    val directory = java.io.File(context.cacheDir, "remote-file-previews").apply { mkdirs() }
+    val extension = downloaded.displayName.substringAfterLast('.', "").filter { it.isLetterOrDigit() }.take(12)
+    val target = java.io.File.createTempFile("jarvis-preview-", if (extension.isBlank()) ".bin" else ".$extension", directory)
+    try {
+        val input = context.contentResolver.openInputStream(downloaded.uri) ?: error("无法读取刚下载的文件。")
+        input.use { source -> target.outputStream().use { source.copyTo(it) } }
+        target
+    } catch (error: Exception) {
+        target.delete()
+        throw error
+    }
+}
+
+private fun openWechatShare(context: Context, text: String? = null, fileUri: Uri? = null, mimeType: String = "text/plain", recipient: String): Boolean {
+    require(!text.isNullOrBlank() || fileUri != null) { "没有可分享的内容。" }
+    // Use Android's explicit WeChat share handoff. The health app's OpenSDK AppID,
+    // signing identity, and WXEntryActivity belong to a different Android package;
+    // this handoff must be reported as pending user confirmation, never as sent.
+    val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        setPackage("com.tencent.mm")
+        type = mimeType
+        if (!text.isNullOrBlank()) putExtra(android.content.Intent.EXTRA_TEXT, text)
+        if (fileUri != null) {
+            putExtra(android.content.Intent.EXTRA_STREAM, fileUri)
+            clipData = ClipData.newUri(context.contentResolver, "Jarvis 文件", fileUri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+    val chooser = android.content.Intent.createChooser(share, "在微信中选择：$recipient").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(chooser)
+    return true
+}
+
 private fun List<QuotaWindow>?.hourlyQuota(): QuotaWindow? =
     this?.filter { it.minutes < 1440 }?.minByOrNull { it.minutes }
 
@@ -3095,6 +3215,125 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         }
                     }
                     else -> dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Unknown workspace action: $action", "不支持的工作区操作。")
+                }
+            }
+
+            dev.remote.terminal.jarvis.mcp.JarvisToolRegistry.manageRemoteFilesHandler = fileAction@{ action, args ->
+                val hostId = args.optString("host_id", "").trim().takeIf { it.isNotBlank() }
+                val hostName = args.optString("host_name", "").trim().takeIf { it.isNotBlank() }
+                val host = resolveHostBy(hostId, hostName)
+                    ?: return@fileAction dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "No SSH host found", "没有可用的 SSH 主机。")
+                val path = args.optString("path", "").trim()
+                try {
+                    when (action) {
+                        "list" -> {
+                            val listing = withContext(Dispatchers.IO) {
+                                RemoteDirectoryBrowser.listEntries(host, store, path.ifBlank { "~" })
+                            }
+                            val filter = args.optString("name_filter", "").trim()
+                            val matches = listing.entries.filter { filter.isBlank() || it.name.contains(filter, ignoreCase = true) }
+                            val payload = org.json.JSONObject().apply {
+                                put("host", host.name)
+                                put("directory", listing.path)
+                                put("count", matches.size)
+                                put("entries", org.json.JSONArray().apply {
+                                    matches.take(200).forEach { entry ->
+                                        put(org.json.JSONObject().apply {
+                                            put("name", entry.name)
+                                            put("path", entry.path)
+                                            put("type", if (entry.isDirectory) "directory" else "file")
+                                            put("size_bytes", entry.size)
+                                        })
+                                    }
+                                })
+                            }
+                            dev.remote.terminal.jarvis.mcp.ToolOpResult(
+                                true,
+                                payload.toString(),
+                                "${listing.path} 下找到 ${matches.size} 项${if (filter.isNotBlank()) "匹配 $filter" else ""}，已列出名称和路径；可以告诉我需要下载的绝对路径。",
+                                expectsFollowUp = true,
+                            )
+                        }
+                        "download", "share" -> {
+                            if (!path.startsWith("/")) {
+                                return@fileAction dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Remote file path must be absolute", "请提供主机上的文件绝对路径。")
+                            }
+                            val recipient = if (action == "share") args.optString("recipient", "").trim() else ""
+                            if (action == "share" && recipient.isBlank()) {
+                                return@fileAction dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Missing recipient", "请先告诉我这份文件准备发给哪位微信好友。")
+                            }
+                            val remoteFile = withContext(Dispatchers.IO) { RemoteDirectoryBrowser.statEntry(host, store, path) }
+                            if (remoteFile.isDirectory) {
+                                return@fileAction dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Remote path is a directory", "这个路径是目录，请先列出目录并指定一个文件。")
+                            }
+                            val saved = downloadRemoteFileToPhone(appContext, host, store, remoteFile)
+                            val previewMime = previewMimeType(saved.displayName, remoteFile.size)
+                            val json = org.json.JSONObject().apply {
+                                put("host", host.name)
+                                put("remote_path", remoteFile.path)
+                                put("local_path", saved.absolutePath)
+                                put("display_name", saved.displayName)
+                                put("size_bytes", remoteFile.size)
+                                put("preview_available", previewMime != null)
+                            }
+                            if (action == "share") {
+                                withContext(Dispatchers.Main.immediate) {
+                                    openWechatShare(appContext, fileUri = saved.uri, mimeType = previewMime
+                                        ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(saved.displayName.substringAfterLast('.', "").lowercase())
+                                        ?: "application/octet-stream", recipient = recipient)
+                                }
+                                dev.remote.terminal.jarvis.mcp.ToolOpResult(
+                                    true,
+                                    json.put("wechat_share", "handoff_opened").toString(),
+                                    "文件已下载到手机 ${saved.absolutePath}，并已打开微信分享界面。请在微信里选择 $recipient 的会话并点击发送；微信不允许应用绕过用户确认代发。",
+                                )
+                            } else {
+                                if (previewMime != null) {
+                                    val previewCopy = cacheDownloadedFileForPreview(appContext, saved)
+                                    withContext(Dispatchers.Main.immediate) {
+                                        previewingFile?.file?.delete()
+                                        previewingFile = DownloadPreviewFile(previewCopy, previewMime, saved.displayName)
+                                    }
+                                }
+                                dev.remote.terminal.jarvis.mcp.ToolOpResult(
+                                    true,
+                                    json.toString(),
+                                    "已从 ${host.name} 下载 ${saved.displayName} 到手机，路径是 ${saved.absolutePath}。${if (previewMime != null) "我已经在应用内打开预览。" else "此文件类型不支持内置预览。"}",
+                                )
+                            }
+                        }
+                        else -> dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Unknown action: $action", "文件操作仅支持列出目录、下载或分享到微信。")
+                    }
+                } catch (error: Exception) {
+                    dev.remote.terminal.jarvis.mcp.ToolOpResult(
+                        false,
+                        "Remote file operation failed: ${error.message}",
+                        when (error) {
+                            is HostKeyApprovalRequiredException -> "这台主机的 SSH 指纹尚未确认，请先在主机页确认指纹后再试。"
+                            else -> "主机文件操作失败：${error.message ?: "连接异常"}。"
+                        },
+                    )
+                }
+            }
+
+            dev.remote.terminal.jarvis.mcp.JarvisToolRegistry.sendWechatMessageHandler = { args ->
+                val text = args.optString("text", "").trim()
+                val recipient = args.optString("recipient", "").trim()
+                when {
+                    text.isBlank() -> dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Missing text", "请告诉我想发送的文字内容。")
+                    recipient.isBlank() -> dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Missing recipient", "请告诉我这条消息准备发给哪位微信好友。")
+                    else -> runCatching {
+                        withContext(Dispatchers.Main.immediate) {
+                            openWechatShare(appContext, text = text, recipient = recipient)
+                        }
+                        dev.remote.terminal.jarvis.mcp.ToolOpResult(
+                            true,
+                            "WeChat share composer opened for recipient hint '$recipient'; user confirmation is required.",
+                            "已打开微信并预填消息，目标提示是 $recipient。请在微信里选择该好友并点发送；微信不支持应用直接指定好友并免确认发送。",
+                        )
+                    }.getOrElse { error ->
+                        dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Unable to open WeChat share: ${error.message}", "无法打开微信分享界面：${error.message ?: "请确认已安装微信"}。")
+                    }
                 }
             }
 

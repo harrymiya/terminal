@@ -26,6 +26,22 @@ data class RemoteFileListing(val path: String, val entries: List<RemoteFileEntry
 class HostKeyApprovalRequiredException(val address: String, val port: Int, val fingerprint: String) : Exception("需要确认 SSH 主机指纹")
 
 object RemoteDirectoryBrowser {
+    fun statEntry(host: HostProfile, store: LocalStore, requestedPath: String): RemoteFileEntry {
+        require(requestedPath.startsWith("/")) { "请提供远端文件的绝对路径。" }
+        return withSshSession(host, store) { session ->
+            val sftp = session.openChannel("sftp") as ChannelSftp
+            try {
+                sftp.connect(15_000)
+                val normalizedPath = sftp.realpath(requestedPath)
+                val attributes = sftp.stat(normalizedPath)
+                val name = normalizedPath.trimEnd('/').substringAfterLast('/').ifBlank { "/" }
+                RemoteFileEntry(name, normalizedPath, attributes.isDir, attributes.size)
+            } finally {
+                runCatching { sftp.disconnect() }
+            }
+        }
+    }
+
     fun listEntries(host: HostProfile, store: LocalStore, requestedPath: String): RemoteFileListing {
         return withSshSession(host, store) { session ->
             val sftp = session.openChannel("sftp") as ChannelSftp

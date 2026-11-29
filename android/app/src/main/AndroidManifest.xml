@@ -16,6 +16,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
+        <package android:name="com.tencent.mm" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
@@ -47,5 +48,14 @@
             android:name=".ssh.TerminalKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_share_paths" />
+        </provider>
     </application>
 </manifest>
