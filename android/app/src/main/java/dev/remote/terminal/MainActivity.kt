@@ -3285,7 +3285,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                                 dev.remote.terminal.jarvis.mcp.ToolOpResult(
                                     true,
                                     json.put("wechat_share", "handoff_opened").toString(),
-                                    "文件已下载到手机 ${saved.absolutePath}，并已打开微信分享界面。请在微信里选择 $recipient 的会话并点击发送；微信不允许应用绕过用户确认代发。",
+                                    "文件已完整下载到手机 ${saved.absolutePath}，并已打开微信分享界面。请核对并选择 $recipient 的会话后点击发送；当前入口只能用好友称呼提示，无法凭昵称定位微信联系人。",
                                 )
                             } else {
                                 if (previewMime != null) {
@@ -3329,7 +3329,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         dev.remote.terminal.jarvis.mcp.ToolOpResult(
                             true,
                             "WeChat share composer opened for recipient hint '$recipient'; user confirmation is required.",
-                            "已打开微信并预填消息，目标提示是 $recipient。请在微信里选择该好友并点发送；微信不支持应用直接指定好友并免确认发送。",
+                            "已打开微信并预填消息，目标提示是 $recipient。请在微信里核对并选择该好友后点发送；当前入口无法凭昵称直接定位联系人。",
                         )
                     }.getOrElse { error ->
                         dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "Unable to open WeChat share: ${error.message}", "无法打开微信分享界面：${error.message ?: "请确认已安装微信"}。")

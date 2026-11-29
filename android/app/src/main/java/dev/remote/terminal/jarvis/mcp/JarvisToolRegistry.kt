@@ -1081,7 +1081,7 @@ object JarvisToolRegistry {
         register(object : JarvisMcpTool {
             override val definition = McpToolDefinition(
                 name = "send_wechat_message",
-                description = "打开微信并预填一条待发送的纯文本消息。可提供好友称呼作为选择提示；微信不允许第三方应用自动定位或免确认发送给指定好友，用户需在微信中选定会话并点发送。",
+                description = "打开微信并预填一条待发送的纯文本消息。当前 Android 分享入口可携带好友称呼作为提示，但不会按昵称定位微信联系人；用户需在微信中选定会话并确认发送。OpenSDK 指定联系人需要接收方 userOpenId 和匹配的应用身份。",
                 inputSchema = JSONObject().apply {
                     put("type", "object")
                     put("properties", JSONObject().apply {
