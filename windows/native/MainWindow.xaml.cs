@@ -203,7 +203,9 @@ public partial class MainWindow : Window
         Send(new { type = "saved" });
         if (syncServiceChanged || message.TryGetProperty("ssh_password_change", out _)) SendConfig();
         ConfigureSyncTimer();
-        if (StringSet(node["dirty_workspaces"]).Count > 0
+        if ((StringSet(node["dirty_workspaces"]).Count > 0
+                || StringSet(node["dirty_host_profiles"]).Count > 0
+                || Bool(node, "agents_dirty"))
             && Bool(node, "auto_sync_enabled")
             && !Bool(node, "offline_mode")
             && Text(node, "sync_token").Length > 0)
@@ -827,6 +829,7 @@ public partial class MainWindow : Window
         config["sync_username"] = username;
         config["sync_is_admin"] = me.RootElement.TryGetProperty("is_admin", out var isAdmin) && isAdmin.ValueKind == JsonValueKind.True;
         var previousAgents = (config["agents"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Select(Clone).ToList();
+        var initialAgentsJson = (config["agents"] as JsonArray)?.ToJsonString() ?? "[]";
         var syncedAgents = await SyncAgentsAsync(config, url, token, username).ConfigureAwait(false);
         foreach (var host in (config["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
         {
@@ -986,14 +989,19 @@ public partial class MainWindow : Window
                 latestShared[hostId] = merged;
                 finalSynced[hostId] = merged.DeepClone();
             }
+            var latestAgentsJson = (latest["agents"] as JsonArray)?.ToJsonString() ?? "[]";
+            var agentsModifiedInFlight = Bool(latest, "agents_dirty") && latestAgentsJson != initialAgentsJson;
             latest["hosts"] = mergedHosts;
-            latest["agents"] = config["agents"]?.DeepClone();
+            if (!agentsModifiedInFlight)
+            {
+                latest["agents"] = config["agents"]?.DeepClone();
+                latest["agents_dirty"] = config["agents_dirty"]?.DeepClone() ?? JsonValue.Create(false);
+            }
             latest["sync_username"] = username;
             latest["sync_is_admin"] = config["sync_is_admin"]?.DeepClone();
             latest["dirty_host_profiles"] = JsonArrayFrom(dirtyHosts);
             latest["deleted_host_profiles"] = new JsonArray();
             latest["dirty_workspaces"] = JsonArrayFrom(pushedDirtyWorkspaces);
-            latest["agents_dirty"] = config["agents_dirty"]?.DeepClone() ?? JsonValue.Create(false);
             latest["workspace_sync_revisions"] = config["workspace_sync_revisions"]?.DeepClone() ?? new JsonObject();
             latest["agent_sync_revisions"] = config["agent_sync_revisions"]?.DeepClone() ?? new JsonObject();
             latest["pending_session_sync"] = filteredPending;
