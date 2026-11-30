@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 data class WebSearchItem(
@@ -20,7 +21,7 @@ data class WebSearchItem(
  * 低 Token 消耗的互联网检索与网页精准摘要客户端 (Jarvis Web Search Client)。
  *
  * 控 Token 与高效率设计：
- * 1. 零第三方付费 Key 依赖：内置 Bing (CN/Global) -> DuckDuckGo HTML -> Wikipedia REST API 多引擎瀑布流检索；
+ * 1. 零第三方付费 Key 依赖：通用网页检索合并 Bing 与 DuckDuckGo，金融查询优先尝试 Yahoo Finance；
  * 2. 端侧本地降噪裁剪：HTML 标签、脚本、导航栏全在端侧毫秒级剥离，永不向大模型投喂原始网页；
  * 3. 严格 Token 上限控制：搜索仅返回 Top 5 高相关精简摘要（总计 <= 1,400 字符 / ~450 Token）；
  * 4. 网页正文向量重排提取：抓取指定 URL 时基于端侧向量余弦相似度只保留与问题最匹配的 Top 4 段落（<= 1,500 字符）；
@@ -35,6 +36,7 @@ object JarvisWebSearchClient {
     private const val MAX_SEARCH_OUTPUT_CHARS = 1_400
     private const val MAX_PAGE_READ_BYTES = 220 * 1024
     private const val MAX_FETCH_OUTPUT_CHARS = 1_500
+    private const val MIN_RELEVANCE_SCORE = 1
 
     private data class CachedEntry(val text: String, val savedAt: Long)
 
@@ -46,19 +48,35 @@ object JarvisWebSearchClient {
             return@withContext Result.failure(IllegalArgumentException("检索关键词不能为空"))
         }
 
-        val cacheKey = cleanQuery.lowercase()
+        val cacheKey = cleanQuery.lowercase(Locale.ROOT) + ":" + maxResults.coerceIn(1, 5)
+        val cacheTtl = if (isFinanceQuery(cleanQuery) && isFreshnessQuery(cleanQuery)) 30_000L else CACHE_TTL_MS
         val cached = searchCache[cacheKey]
-        if (cached != null && System.currentTimeMillis() - cached.savedAt < CACHE_TTL_MS) {
+        if (cached != null && System.currentTimeMillis() - cached.savedAt < cacheTtl) {
             return@withContext Result.success(cached.text)
         }
 
         val limit = maxResults.coerceIn(1, 5)
-        var items = runCatching { searchBing(cleanQuery, limit) }.getOrDefault(emptyList())
-        if (items.isEmpty()) {
-            items = runCatching { searchDuckDuckGo(cleanQuery, limit) }.getOrDefault(emptyList())
+        val financeIntent = isFinanceQuery(cleanQuery)
+        val queryVariants = buildSearchQueries(cleanQuery)
+        val candidates = mutableListOf<WebSearchItem>()
+
+        // Prefer structured quote data for stock/market questions. The Yahoo Finance
+        // search endpoint is keyless; its timestamp is included to make freshness visible.
+        if (financeIntent) {
+            candidates += runCatching { searchYahooFinance(cleanQuery) }.getOrDefault(emptyList())
         }
-        if (items.isEmpty()) {
+        for ((index, variant) in queryVariants.withIndex()) {
+            candidates += runCatching { searchBing(variant, limit + 2) }.getOrDefault(emptyList())
+            // DDG is an independent source. Run it for the original query and as a
+            // fallback when Bing's original-query results are sparse.
+            if (index == 0 || candidates.size < limit || isDisclosureQuery(cleanQuery)) {
+                candidates += runCatching { searchDuckDuckGo(variant, limit + 2) }.getOrDefault(emptyList())
+            }
+        }
+        var items = rankAndFilter(cleanQuery, candidates, financeIntent).take(limit)
+        if (items.isEmpty() && !isFreshnessQuery(cleanQuery)) {
             items = runCatching { searchWikipedia(cleanQuery) }.getOrDefault(emptyList())
+                .filter { relevanceScore(cleanQuery, it) >= MIN_RELEVANCE_SCORE }
         }
 
         if (items.isEmpty()) {
@@ -73,6 +91,150 @@ object JarvisWebSearchClient {
         searchCache[cacheKey] = CachedEntry(formatted, System.currentTimeMillis())
         Result.success(formatted)
     }
+
+    private fun isFinanceQuery(query: String): Boolean = Regex(
+        "(?i)(股票|股价|现价|行情|证券|市值|涨跌|涨停|跌停|\\b(?:stock|ticker|shares?|quote|price|equity|market cap)\\b)"
+    ).containsMatchIn(query)
+
+    private fun isFreshnessQuery(query: String): Boolean = Regex(
+        "(?i)(最新|今天|今日|实时|当前|刚刚|公告|财报|新闻|\\b(latest|today|current|live|real.?time|announcement|filing|news)\\b)"
+    ).containsMatchIn(query)
+
+    private fun isDisclosureQuery(query: String): Boolean = Regex(
+        "(?i)(公告|财报|披露|定期报告|投资者关系|\\b(filing|announcement|earnings|investor relations)\\b)"
+    ).containsMatchIn(query)
+
+    private fun buildSearchQueries(query: String): List<String> {
+        val variants = linkedSetOf(query)
+        if (isDisclosureQuery(query)) {
+            variants += "$query site:cninfo.com.cn"
+            variants += "$query site:sse.com.cn OR site:szse.cn"
+        } else if (isFinanceQuery(query)) {
+            if (isFreshnessQuery(query)) {
+                variants += "$query 最新公告 官方"
+            }
+        }
+        return variants.take(3)
+    }
+
+    private fun searchYahooFinance(query: String): List<WebSearchItem> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val body = httpGetText("https://query1.finance.yahoo.com/v1/finance/search?q=$encoded&quotesCount=5&newsCount=0", 96 * 1024)
+        val quotes = JSONObject(body).optJSONArray("quotes") ?: return emptyList()
+        return (0 until quotes.length()).mapNotNull { index ->
+            val quote = quotes.optJSONObject(index) ?: return@mapNotNull null
+            val symbol = quote.optString("symbol").trim()
+            val name = quote.optString("longname").ifBlank { quote.optString("shortname") }.trim()
+            if (symbol.isBlank() || name.isBlank()) return@mapNotNull null
+            val exchange = quote.optString("exchDisp").ifBlank { quote.optString("exchange") }
+            val chartUrl = "https://query1.finance.yahoo.com/v8/finance/chart/${URLEncoder.encode(symbol, "UTF-8")}?interval=1m&range=1d"
+            val quoteText = if (index == 0) runCatching { fetchYahooQuote(chartUrl) }.getOrNull() else null
+            val summary = buildString {
+                append("代码 $symbol")
+                if (exchange.isNotBlank()) append(" · $exchange")
+                if (quoteText != null) append(" · $quoteText")
+            }
+            WebSearchItem("$name ($symbol)", "https://finance.yahoo.com/quote/${URLEncoder.encode(symbol, "UTF-8")}/", summary)
+        }
+    }
+
+    private fun fetchYahooQuote(chartUrl: String): String? {
+        val root = JSONObject(httpGetText(chartUrl, 64 * 1024))
+            .optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0) ?: return null
+        val meta = root.optJSONObject("meta") ?: return null
+        val price = meta.optDouble("regularMarketPrice", Double.NaN)
+        if (!price.isFinite()) return null
+        val currency = meta.optString("currency").takeIf { it.isNotBlank() }.orEmpty()
+        val timestamp = meta.optLong("regularMarketTime", 0L)
+        val time = if (timestamp > 0) java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
+            .format(java.util.Date(timestamp * 1000L)) else ""
+        val changePercent = meta.optDouble("regularMarketChangePercent", Double.NaN)
+        return buildString {
+            append("最新价 ").append(price).append(if (currency.isNotBlank()) " $currency" else "")
+            if (changePercent.isFinite()) append("，涨跌 ").append(String.format(Locale.ROOT, "%.2f%%", changePercent))
+            if (time.isNotBlank()) append("，行情时间 ").append(time)
+            append("（Yahoo Finance）")
+        }
+    }
+
+    private fun rankAndFilter(query: String, candidates: List<WebSearchItem>, financeIntent: Boolean): List<WebSearchItem> {
+        val seen = mutableSetOf<String>()
+        return candidates.mapNotNull { item ->
+            val normalizedUrl = normalizeUrl(item.url)
+            if (normalizedUrl.isBlank() || isBlockedResult(item)) return@mapNotNull null
+            val key = normalizedUrl.ifBlank { item.title.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ") }
+            if (!seen.add(key)) return@mapNotNull null
+            val relevance = relevanceScore(query, item)
+            val termCount = searchTerms(query).size
+            val minimumScore = when {
+                termCount <= 1 -> MIN_RELEVANCE_SCORE
+                termCount <= 3 -> 2
+                else -> 3
+            }
+            if (relevance < minimumScore) return@mapNotNull null
+            val score = relevance + sourceQuality(item.url) +
+                if (financeIntent && item.url.contains("finance.yahoo.com")) 3 else 0
+            item to score
+        }.sortedWith(compareByDescending<Pair<WebSearchItem, Int>> { it.second }
+            .thenByDescending { sourceQuality(it.first.url) })
+            .map { it.first }
+    }
+
+    private fun relevanceScore(query: String, item: WebSearchItem): Int {
+        val terms = searchTerms(query)
+        if (terms.isEmpty()) return 0
+        val title = item.title.lowercase(Locale.ROOT)
+        val body = (item.snippet + " " + item.url).lowercase(Locale.ROOT)
+        val matched = terms.count { term -> title.contains(term) || body.contains(term) }
+        val titleMatches = terms.count { title.contains(it) }
+        val phrase = query.lowercase(Locale.ROOT).trim().takeIf { it.length >= 3 }?.let { title.contains(it) || body.contains(it) } == true
+        return matched + titleMatches * 2 + if (phrase) 3 else 0
+    }
+
+    private fun searchTerms(query: String): List<String> {
+        val terms = linkedSetOf<String>()
+        Regex("""[a-zA-Z0-9.\x24_-]{2,}|[\u4e00-\u9fff]{2,}""").findAll(query.lowercase(Locale.ROOT)).forEach { match ->
+            val word = match.value
+            if (word.length <= 6 || word.first().code < 0x4e00) terms += word
+            else word.windowed(2).forEach { terms += it }
+        }
+        return terms.filterNot { it in setOf("最新", "今天", "今日", "实时", "当前", "查询", "帮我", "一下", "股票", "股价", "行情", "公告") }
+    }
+
+    private fun normalizeUrl(rawUrl: String): String = runCatching {
+        val uri = URI(rawUrl.trim())
+        val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return@runCatching ""
+        val path = uri.path.orEmpty().trimEnd('/').ifBlank { "/" }
+        "https://$host$path"
+    }.getOrDefault("")
+
+    private fun isBlockedResult(item: WebSearchItem): Boolean {
+        val host = runCatching { URI(item.url).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+        val text = "${item.title} ${item.snippet} $host".lowercase(Locale.ROOT)
+        return host.isBlank() ||
+            listOf("huangli", "almanac", "calendar", "dictionary", "zidian", "baike", "排行榜", "黄历", "词典", "字典")
+                .any { text.contains(it) }
+    }
+
+    private fun sourceQuality(url: String): Int {
+        val host = runCatching { URI(url).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+        return when {
+            host.endsWith("cninfo.com.cn") || host.endsWith("sse.com.cn") || host.endsWith("szse.cn") || host.endsWith("sec.gov") -> 4
+            host.endsWith("finance.yahoo.com") || host.endsWith("reuters.com") || host.endsWith("bloomberg.com") -> 3
+            host.endsWith(".gov.cn") || host.endsWith("gov.cn") -> 2
+            else -> 0
+        }
+    }
+
+    private fun unwrapSearchUrl(rawUrl: String): String = runCatching {
+        val uri = URI(if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl)
+        if (uri.host?.endsWith("duckduckgo.com") != true) return@runCatching uri.toASCIIString()
+        val target = uri.rawQuery.orEmpty().split('&').firstNotNullOfOrNull { part ->
+            val keyValue = part.split('=', limit = 2)
+            if (keyValue.firstOrNull() == "uddg") keyValue.getOrNull(1) else null
+        } ?: return@runCatching uri.toASCIIString()
+        java.net.URLDecoder.decode(target, "UTF-8")
+    }.getOrDefault(rawUrl)
 
     suspend fun fetchRelevantPassages(rawUrl: String, query: String = ""): Result<String> = withContext(Dispatchers.IO) {
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull()
@@ -126,7 +288,7 @@ object JarvisWebSearchClient {
             val url = decodeHtmlEntities(hrefRegex.find(h2)?.groupValues?.get(1).orEmpty())
             val snippetRaw = pRegex.find(block)?.groupValues?.get(1).orEmpty()
             val snippet = cleanHtmlText(snippetRaw).take(180)
-            if (title.isNotBlank() && snippet.isNotBlank()) {
+            if (title.isNotBlank() && snippet.isNotBlank() && url.startsWith("http")) {
                 results.add(WebSearchItem(title, url, snippet))
                 if (results.size >= limit) break
             }
@@ -144,10 +306,10 @@ object JarvisWebSearchClient {
         val snippets = snippetRegex.findAll(html).toList()
         val results = mutableListOf<WebSearchItem>()
         for (i in links.indices) {
-            val url = decodeHtmlEntities(links[i].groupValues[1])
+            val url = unwrapSearchUrl(decodeHtmlEntities(links[i].groupValues[1]))
             val title = cleanHtmlText(links[i].groupValues[2]).take(80)
             val snippet = cleanHtmlText(snippets.getOrNull(i)?.groupValues?.get(1).orEmpty()).take(180)
-            if (title.isNotBlank() && snippet.isNotBlank()) {
+            if (title.isNotBlank() && snippet.isNotBlank() && url.startsWith("http")) {
                 results.add(WebSearchItem(title, url, snippet))
                 if (results.size >= limit) break
             }
@@ -215,10 +377,11 @@ object JarvisWebSearchClient {
         val withNewlines = noScripts
             .replace(Regex("""</?(p|div|li|h[1-6]|br|tr|article|section)[^>]*>""", RegexOption.IGNORE_CASE), "\n")
         val plain = cleanHtmlTextPreservingNewlines(withNewlines)
+        val boilerplate = listOf("登录", "注册", "联系我们", "联系客服", "网站地图", "隐私政策", "版权声明", "备案号", "返回顶部", "下载客户端")
         return plain.lines()
             .map { it.trim() }
-            .filter { it.length >= 24 }
-            .distinct()
+            .filter { line -> line.length >= 24 && boilerplate.none { line.contains(it) } }
+            .distinctBy { it.lowercase(Locale.ROOT).replace(Regex("[\\s，。！？、；：,.!?;:]"), "") }
             .take(40)
     }
 
