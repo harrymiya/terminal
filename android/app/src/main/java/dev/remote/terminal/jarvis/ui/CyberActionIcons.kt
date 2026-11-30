@@ -2,10 +2,7 @@ package dev.remote.terminal.jarvis.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -141,26 +138,11 @@ fun JarvisQuickToggleButton(
         animationSpec = tween(220),
         label = "jarvisRingColor"
     )
-    val bgColor by animateColorAsState(
-        targetValue = if (enabled) activeAccent.copy(alpha = 0.16f) else Color.Transparent,
-        animationSpec = tween(220),
-        label = "jarvisBgColor"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (enabled) activeAccent.copy(alpha = 0.72f) else Color.Transparent,
-        animationSpec = tween(220),
-        label = "jarvisBorderColor"
-    )
 
     Box(
         modifier = modifier
             .size(buttonSize)
             .clip(CircleShape)
-            .background(bgColor, CircleShape)
-            .then(
-                if (enabled) Modifier.border(BorderStroke(1.dp, borderColor), CircleShape)
-                else Modifier
-            )
             .semantics {
                 contentDescription = if (enabled) "关闭 Jarvis 语音助手" else "开启 Jarvis 语音助手"
             }
