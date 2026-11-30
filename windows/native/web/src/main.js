@@ -1108,15 +1108,37 @@ function editAgent(index=-1) {
 function editWorkspace(index=-1) {
   const host=currentHost(); if(!host)return;
   const old=index>=0?host.directories[index]:null;
+  const hostId = host.id;
+  const originalPath = old?.path;
+  const findHost = () => config.hosts.find(item => item.id === hostId);
+  const findWorkspaceIndex = targetHost => targetHost?.directories?.findIndex(item => item.path === originalPath) ?? -1;
   const controls=showForm(old?'编辑工作区':'添加工作区',[{key:'name',label:'名称',placeholder:'项目名称'},{key:'path',label:'远端绝对路径',placeholder:'/home/user/project'}],old,(v)=>{
     if(!v.name||!v.path.startsWith('/')) return '请填写名称和以 / 开头的远端绝对路径。';
-    if(old)host.directories[index]=v;else host.directories.push(v);
+    // Background synchronization can replace the host and reorder its workspaces while the form is open.
+    const targetHost = findHost();
+    if (!targetHost) return '主机配置已更新，请重新打开工作区表单。';
+    if (old) {
+      const workspaceIndex = findWorkspaceIndex(targetHost);
+      if (workspaceIndex < 0) return '该工作区已被修改或移除，请重新打开表单。';
+      Object.assign(targetHost.directories[workspaceIndex], v);
+    } else {
+      targetHost.directories.push(v);
+    }
     sendConfig();render();return '';
-  },old?()=>deleteWorkspace(index):null);
+  }, old ? () => {
+    const targetHost = findHost();
+    const workspaceIndex = findWorkspaceIndex(targetHost);
+    if (workspaceIndex < 0) showError('该工作区已被修改或移除，请重新打开表单。');
+    else deleteWorkspace(workspaceIndex, targetHost);
+  } : null);
   $('form-browse').hidden=false;
-  $('form-browse').onclick=()=>openDirectoryBrowser(host,controls.path);
+  $('form-browse').onclick = () => {
+    const targetHost = findHost();
+    if (targetHost) openDirectoryBrowser(targetHost, controls);
+    else $('form-error').textContent = '主机配置已更新，请重新打开工作区表单。';
+  };
 }
-function deleteWorkspace(index){const host=currentHost(), item=host?.directories[index];if(!item||!confirm(`删除工作区“${item.name}”？`))return;host.directories.splice(index,1);sendConfig();render();}
+function deleteWorkspace(index, host=currentHost()){const item=host?.directories[index];if(!item||!confirm(`删除工作区“${item.name}”？`))return;host.directories.splice(index,1);sendConfig();render();}
 function moveWorkspace(index,offset){const host=currentHost(),items=host?.directories;if(!items||index<0||index+offset<0||index+offset>=items.length)return;[items[index],items[index+offset]]=[items[index+offset],items[index]];sendConfig();render();}
 function moveWorkspaceToEdge(index,toTop){const host=currentHost(),items=host?.directories;if(!items||index<0||index>=items.length)return;const target=toTop?0:items.length-1;if(index===target)return;const[item]=items.splice(index,1);if(toTop)items.unshift(item);else items.push(item);sendConfig();render();}
 function moveAgentAt(index,offset){const host=currentHost(),items=agentsForHost(host),target=index+offset;if(index<0||target<0||target>=items.length)return;[items[index],items[target]]=[items[target],items[index]];if(host)host.selected_agent=target;sendConfig();render();}
@@ -1433,10 +1455,10 @@ function handleNativeMessage(event) {
 
 function renderAdminUsers(users){const root=$('admin-users-list');root.replaceChildren();for(const user of users){const row=document.createElement('div');row.className='settings-row';const label=document.createElement('span');label.textContent=`${user.username} · ${user.is_admin?'管理员':'普通用户'}`;const actions=document.createElement('span');const edit=document.createElement('button');edit.className='button';edit.type='button';edit.textContent='编辑';edit.addEventListener('click',()=>adminUserForm(user));const del=document.createElement('button');del.className='button';del.type='button';del.textContent='删除';del.addEventListener('click',()=>{if(confirm(`删除账号 ${user.username} 及其同步资料？`))post({action:'admin-user-delete',user_id:user.id});});actions.append(edit,del);row.append(label,actions);root.append(row);}$('admin-users-dialog').showModal();}
 function adminUserForm(user=null){showForm(user?'编辑同步账号':'添加同步账号',[{key:'username',label:'用户名'},{key:'password',label:'密码（编辑时留空以保留）',type:'password'},{key:'is_admin',label:'管理员',type:'checkbox'}],user,(v)=>{if(!/^[a-z0-9_.-]{3,64}$/i.test(v.username))return '用户名需为 3–64 位字母、数字、点、下划线或连字符。';if(!user&&v.password.length<6)return '密码至少 6 个字符。';post({action:'admin-user-save',user_id:user?.id,username:v.username,password:v.password,is_admin:v.is_admin});return '';});}
-function openDirectoryBrowser(host, target) {
-  directoryBrowser = {host, target, current:null, requested:null, requestId:null};
+function openDirectoryBrowser(host, { path, name }) {
+  directoryBrowser = {host, path, name, current:null, requested:null, requestId:null};
   browseDialog.showModal();
-  requestBrowse(target.value);
+  requestBrowse(path.value);
 }
 
 function updateBrowseControls() {
@@ -1605,7 +1627,8 @@ $('browse-up').addEventListener('click',()=>{
 $('browse-select').addEventListener('click',()=>{
   const current = directoryBrowser?.current;
   if (!current || $('browse-path').value !== current) return;
-  directoryBrowser.target.value = current;
+  directoryBrowser.path.value = current;
+  if (!directoryBrowser.name.value.trim()) directoryBrowser.name.value = current.split('/').filter(Boolean).at(-1) || '/';
   browseDialog.close('select');
 });
 browseDialog.addEventListener('close',()=>{
