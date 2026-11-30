@@ -40,6 +40,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
     private const val TAG = "JarvisCoordinator"
     private const val CONVERSATION_IDLE_TIMEOUT_SEC = 20
     private const val CONVERSATION_WINDOW_MS = CONVERSATION_IDLE_TIMEOUT_SEC * 1_000L
+    private const val CONTACT_CHOICE_TIMEOUT_MS = 60_000L
     private val scope = CoroutineScope(Dispatchers.Main)
 
     val config = JarvisConfig()
@@ -56,6 +57,8 @@ object JarvisCoordinator : VoicePerceptorCallback {
     @Volatile var phoneNumberCallPermissionRequester: ((String) -> Unit)? = null
     @Volatile var contactCallConfirmationHandler: ((ContactPhone?) -> Unit)? = null
     @Volatile private var pendingContactCallConfirmation: ContactPhone? = null
+    @Volatile private var pendingContactChoices: List<ContactPhone> = emptyList()
+    @Volatile private var pendingContactChoicesAtMs: Long = 0L
     private var conversationIdleJob: kotlinx.coroutines.Job? = null
     private var chatJob: kotlinx.coroutines.Job? = null
 
@@ -308,7 +311,17 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 return@launch
             }
             if (people.size > 1) {
-                speakWithState("通讯录里有多个匹配项，请说完整姓名。")
+                val choices = people.map { person -> contacts.first { it.contactId == person.contactId } }.take(9)
+                pendingContactChoices = choices
+                pendingContactChoicesAtMs = SystemClock.elapsedRealtime()
+                val duplicateNames = choices.groupingBy { it.displayName }.eachCount()
+                val choiceList = choices.mapIndexed { index, contact ->
+                    val suffix = if ((duplicateNames[contact.displayName] ?: 0) > 1) "，尾号${contact.number.takeLast(4)}" else ""
+                    "第${index + 1}个，${contact.displayName}$suffix"
+                }.joinToString("；")
+                speakWithState("我找到多个相似联系人：$choiceList。请说第几位，例如“第 1 个”或“选 2”。") {
+                    openFollowUpListeningWindow()
+                }
                 return@launch
             }
             val person = people.first()
@@ -356,6 +369,56 @@ object JarvisCoordinator : VoicePerceptorCallback {
             }
         }
         return false
+    }
+
+    private fun handlePendingContactChoice(text: String): Boolean {
+        val choices = pendingContactChoices
+        if (choices.isEmpty()) return false
+        if (SystemClock.elapsedRealtime() - pendingContactChoicesAtMs > CONTACT_CHOICE_TIMEOUT_MS) {
+            pendingContactChoices = emptyList()
+            pendingContactChoicesAtMs = 0L
+            return false
+        }
+        val corrected = dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.correct(text, isFinal = true).correctedText
+        val wakePrefix = Regex("""^(?:${Regex.escape(config.wakeWord)}|贾维斯|老六|jarvis)[，,、\s:：]*""", RegexOption.IGNORE_CASE)
+        val command = corrected.replaceFirst(wakePrefix, "").trim().trimEnd('。', '！', '!', '？', '?', ' ')
+        if (Regex("""^(?:取消|算了|不选|重新说|重来)$""").matches(command)) {
+            pendingContactChoices = emptyList()
+            pendingContactChoicesAtMs = 0L
+            speakWithState("好的，已取消联系人选择。")
+            return true
+        }
+        val selection = Regex("""^(?:(?:我)?(?:选择|选|请选)\s*)?(?:第\s*)?([1-9一二两三四五六七八九])\s*(?:个|位|号|项)?$""")
+            .matchEntire(command)?.groupValues?.get(1)?.let(::spokenOrdinal)
+            ?: return false
+        if (selection !in 1..choices.size) {
+            speakWithState("序号超出范围，请说第 1 个到第 ${choices.size} 个。") {
+                openFollowUpListeningWindow()
+            }
+            return true
+        }
+        val selected = choices[selection - 1]
+        pendingContactChoices = emptyList()
+        pendingContactChoicesAtMs = 0L
+        pendingContactCallConfirmation = selected
+        speakWithState("选中${selected.displayName}，要拨打吗？请说确认或取消。") {
+            contactCallConfirmationHandler?.invoke(selected)
+            openFollowUpListeningWindow()
+        }
+        return true
+    }
+
+    private fun spokenOrdinal(value: String): Int = when (value) {
+        "1", "一" -> 1
+        "2", "二", "两" -> 2
+        "3", "三" -> 3
+        "4", "四" -> 4
+        "5", "五" -> 5
+        "6", "六" -> 6
+        "7", "七" -> 7
+        "8", "八" -> 8
+        "9", "九" -> 9
+        else -> 0
     }
 
     fun confirmContactCall(contact: ContactPhone) {
@@ -638,6 +701,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 earconManager.playWakeChime()
             }
             Log.i(TAG, "Final speech recognized: \"$text\"")
+            if (handlePendingContactChoice(text)) return@launch
             if (handlePendingCallConfirmation(text)) return@launch
             val callPrefix = partialCallIntentText.takeIf {
                 it.isNotBlank() && SystemClock.elapsedRealtime() - partialCallIntentAtMs <= 8_000L
