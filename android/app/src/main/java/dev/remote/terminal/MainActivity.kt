@@ -7235,11 +7235,40 @@ private fun SettingsScreen(
                                     "${dev.remote.terminal.jarvis.meeting.MeetingStore(context).loadRecords().size} 场 · 实时转写与要点纪要",
                                     Icons.Default.History,
                                 ) { selectedSection = SettingsSection.MEETINGS.name }
-                                SettingsLink(
-                                    SettingsSection.OVERSEER,
-                                    if (monitorAutoConfirmEnabled) "卡住提醒 · 自动确认已开" else "卡住提醒 · 需手动确认",
-                                    Icons.Default.Terminal,
-                                ) { selectedSection = SettingsSection.OVERSEER.name }
+                            }
+                            SettingsGroup("Jarvis 监工设置") {
+                                Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("监工模式自动确认", color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                                Text("关闭后，需人工处理的确认会响铃提醒。", color = Muted, fontSize = 11.sp)
+                                            }
+                                            Switch(checked = monitorAutoConfirmEnabled, onCheckedChange = onMonitorAutoConfirmChange)
+                                        }
+                                        Text(
+                                            "卡住提醒铃音：" + (stallRingtoneUri?.let { runCatching { android.media.RingtoneManager.getRingtone(context, Uri.parse(it))?.getTitle(context) }.getOrNull() }
+                                                ?: "系统默认通知铃音"),
+                                            color = Muted, fontSize = 12.sp,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = {
+                                                val intent = android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
+                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择任务卡住提醒铃音")
+                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                                                        stallRingtoneUri?.let(Uri::parse) ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION))
+                                                }
+                                                stallRingtonePicker.launch(intent)
+                                            }) { Text("选择系统铃音") }
+                                            FilledTonalButton(onClick = {
+                                                dev.remote.terminal.ssh.AutoConfirmEngine.previewStallRingtone(context, stallRingtoneUri)
+                                            }) { Text("试听铃音") }
+                                        }
+                                    }
+                                }
                             }
                             SettingsGroup("微信") {
                                 SettingsLink(
@@ -7718,39 +7747,6 @@ private fun SettingsScreen(
                             )
                             Text("倒计时期间手动输入或操作会取消自动回车。", color = Muted, fontSize = 11.sp)
                         }
-                        SettingsSection.OVERSEER -> {
-                            Text("任务监工", color = White, fontWeight = FontWeight.SemiBold)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("监工模式自动确认", color = White, fontSize = 13.sp)
-                                    Text("开启后允许 Jarvis 监工用模型处理确认题；关闭后不代选，只播放铃音并提醒你处理。终端自动回车单独设置。", color = Muted, fontSize = 11.sp)
-                                }
-                                Switch(checked = monitorAutoConfirmEnabled, onCheckedChange = onMonitorAutoConfirmChange)
-                            }
-                            Text("卡住提醒铃音", color = White, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                stallRingtoneUri?.let { runCatching { android.media.RingtoneManager.getRingtone(context, Uri.parse(it))?.getTitle(context) }.getOrNull() }
-                                    ?: "系统默认通知铃音",
-                                color = Muted, fontSize = 12.sp,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    val intent = android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
-                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择任务卡住提醒铃音")
-                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
-                                            stallRingtoneUri?.let(Uri::parse) ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION))
-                                    }
-                                    stallRingtonePicker.launch(intent)
-                                }) { Text("选择系统铃音") }
-                                FilledTonalButton(onClick = {
-                                    dev.remote.terminal.ssh.AutoConfirmEngine.previewStallRingtone(context, stallRingtoneUri)
-                                }) { Text("试听") }
-                            }
-                            Text("只有监工判断任务停在未解决的确认步骤时才播放；任务仍在输出或已经完成时不会响。", color = Muted, fontSize = 11.sp)
-                        }
                         SettingsSection.AUTO_CONFIRM_RECORDS -> AutoConfirmRecordsSettings()
                         SettingsSection.LAYOUT -> {
                             var draftDeviceLayoutMode by remember(deviceLayoutMode) { mutableStateOf(deviceLayoutMode) }
@@ -7836,7 +7832,7 @@ private fun SettingsScreen(
 
 private enum class SettingsSection(val title: String) {
     MODEL("模型接入"), VOICE("语音与播报"), SYNC("账号与同步"), SSH("SSH 密钥"),
-    TERMINAL("终端与额度"), OVERSEER("任务监工"), AUTO_CONFIRM_RECORDS("自动确认记录"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录")
+    TERMINAL("终端与额度"), AUTO_CONFIRM_RECORDS("自动确认记录"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录")
 }
 
 @Composable
