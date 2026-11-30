@@ -12,8 +12,8 @@ android {
         applicationId = "dev.remote.terminal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 175
-        versionName = "1.2.43"
+        versionCode = 176
+        versionName = "1.2.44"
         val updateOssHost = providers.gradleProperty("appUpdateOssHost")
             .orElse("oss-download.ruixinjiankang.com.cn")
             .get()

@@ -7569,40 +7569,7 @@ private fun SettingsScreen(
                 ) {
                     when (section) {
                         null -> {
-                            SettingsGroup("应用更新") {
-                                Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(appUpdateState.offer?.let { "Remote Dev Terminal ${it.versionName}" } ?: "Remote Dev Terminal 更新", color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                                Text(appUpdateState.message.ifBlank { "检查最新版本，下载后校验安装包" }, color = appUpdateState.error?.let { Coral } ?: Muted, fontSize = 12.sp)
-                                            }
-                                            if (appUpdateState.downloading) Text("${appUpdateState.progress}%", color = Mint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                        if (appUpdateState.downloading || appUpdateState.progress > 0) {
-                                            androidx.compose.material3.LinearProgressIndicator(
-                                                progress = { appUpdateState.progress / 100f },
-                                                modifier = Modifier.fillMaxWidth(), color = Mint, trackColor = Edge,
-                                            )
-                                        }
-                                        appUpdateState.offer?.updateLog?.takeIf { it.isNotBlank() }?.let { Text(it, color = Muted, fontSize = 12.sp) }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (appUpdateState.downloading) {
-                                                OutlinedButton(onClick = onCancelAppUpdate) { Text("停止") }
-                                            } else if (appUpdateState.downloadedFile != null) {
-                                                Button(onClick = { onInstallAppUpdate(appUpdateState.downloadedFile) }) { Text("安装更新") }
-                                            } else if (appUpdateState.offer != null) {
-                                                Button(onClick = onStartAppUpdate) { Text(if (appUpdateState.progress > 0) "继续下载" else "下载更新") }
-                                            }
-                                            OutlinedButton(onClick = onCheckAppUpdate, enabled = !appUpdateState.checking && !appUpdateState.downloading) {
-                                                Text(if (appUpdateState.checking) "检查中…" else "检查版本")
-                                            }
-                                        }
-                                        Text("下载支持断点续传；安装由 Android 系统确认。", color = Muted, fontSize = 11.sp)
-                                    }
-                                }
-                            }
-                            SettingsGroup("Jarvis") {
+                            SettingsGroup("Jarvis 与自动化") {
                                 SettingsLink(SettingsSection.MODEL,
                                     when {
                                         !jarvisUsesApi -> "远端 CLI · ${jarvisModel.ifBlank { "默认模型" }}"
@@ -7618,40 +7585,11 @@ private fun SettingsScreen(
                                     "${dev.remote.terminal.jarvis.meeting.MeetingStore(context).loadRecords().size} 场 · 实时转写与要点纪要",
                                     Icons.Default.History,
                                 ) { selectedSection = SettingsSection.MEETINGS.name }
-                            }
-                            SettingsGroup("Jarvis 监工设置") {
-                                Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text("监工模式自动确认", color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                                Text("关闭后，需人工处理的确认会响铃提醒。", color = Muted, fontSize = 11.sp)
-                                            }
-                                            Switch(checked = monitorAutoConfirmEnabled, onCheckedChange = onMonitorAutoConfirmChange)
-                                        }
-                                        Text(
-                                            "卡住提醒铃音：" + (stallRingtoneUri?.let { runCatching { android.media.RingtoneManager.getRingtone(context, Uri.parse(it))?.getTitle(context) }.getOrNull() }
-                                                ?: "系统默认通知铃音"),
-                                            color = Muted, fontSize = 12.sp,
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(onClick = {
-                                                val intent = android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
-                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择任务卡住提醒铃音")
-                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                                                    putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
-                                                        stallRingtoneUri?.let(Uri::parse) ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION))
-                                                }
-                                                stallRingtonePicker.launch(intent)
-                                            }) { Text("选择系统铃音") }
-                                            FilledTonalButton(onClick = {
-                                                dev.remote.terminal.ssh.AutoConfirmEngine.previewStallRingtone(context, stallRingtoneUri)
-                                            }) { Text("试听铃音") }
-                                        }
-                                    }
-                                }
+                                SettingsLink(
+                                    SettingsSection.MONITOR,
+                                    if (monitorAutoConfirmEnabled) "自动确认已开启 · 卡住提醒铃音" else "手动确认 · 卡住提醒铃音",
+                                    Icons.Default.Settings,
+                                ) { selectedSection = SettingsSection.MONITOR.name }
                             }
                             SettingsGroup("微信") {
                                 SettingsLink(
@@ -7677,6 +7615,18 @@ private fun SettingsScreen(
                                     "${dev.remote.terminal.ssh.AutoConfirmEngine.loadDecisionRecords().size} 条记录 · 查看问题和选择",
                                     Icons.Default.History) { selectedSection = SettingsSection.AUTO_CONFIRM_RECORDS.name }
                             }
+                            SettingsGroup("更新") {
+                                SettingsLink(
+                                    SettingsSection.APP_UPDATE,
+                                    when {
+                                        appUpdateState.downloading -> "下载中 ${appUpdateState.progress}%"
+                                        appUpdateState.offer != null -> "发现版本 ${appUpdateState.offer.versionName}"
+                                        appUpdateState.error != null -> "检查失败 · 点击查看"
+                                        else -> appUpdateState.message.ifBlank { "检查版本与下载更新" }
+                                    },
+                                    Icons.Default.Download,
+                                ) { selectedSection = SettingsSection.APP_UPDATE.name }
+                            }
                             SettingsGroup("设备") {
                                 SettingsLink(
                                     SettingsSection.DOWNLOADS,
@@ -7688,6 +7638,73 @@ private fun SettingsScreen(
                                     Icons.Default.GridView) { selectedSection = SettingsSection.LAYOUT.name }
                                 SettingsLink(SettingsSection.BACKGROUND, "熄屏运行与电池优化",
                                     Icons.Default.Settings) { selectedSection = SettingsSection.BACKGROUND.name }
+                            }
+                        }
+                        SettingsSection.APP_UPDATE -> {
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "应用更新",
+                                    description = appUpdateState.message.ifBlank { "检查更新、下载并校验安装包" },
+                                    badge = if (appUpdateState.downloading) "${appUpdateState.progress}%" else appUpdateState.offer?.versionName,
+                                )
+                                if (appUpdateState.downloading || appUpdateState.progress > 0) {
+                                    androidx.compose.material3.LinearProgressIndicator(
+                                        progress = { appUpdateState.progress / 100f },
+                                        modifier = Modifier.fillMaxWidth(), color = Mint, trackColor = Edge,
+                                    )
+                                }
+                                appUpdateState.error?.let { Text(it, color = Coral, fontSize = 12.sp) }
+                                appUpdateState.offer?.updateLog?.takeIf { it.isNotBlank() }?.let { Text(it, color = Muted, fontSize = 12.sp) }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (appUpdateState.downloading) {
+                                        OutlinedButton(onClick = onCancelAppUpdate) { Text("停止下载") }
+                                    } else if (appUpdateState.downloadedFile != null) {
+                                        Button(onClick = { onInstallAppUpdate(appUpdateState.downloadedFile) }) { Text("安装更新") }
+                                    } else if (appUpdateState.offer != null) {
+                                        Button(onClick = onStartAppUpdate) { Text(if (appUpdateState.progress > 0) "继续下载" else "下载更新") }
+                                    }
+                                    OutlinedButton(onClick = onCheckAppUpdate, enabled = !appUpdateState.checking && !appUpdateState.downloading) {
+                                        Text(if (appUpdateState.checking) "检查中…" else "检查版本")
+                                    }
+                                }
+                                Text("下载支持断点续传；安装由 Android 系统确认。", color = Muted, fontSize = 11.sp)
+                            }
+                        }
+                        SettingsSection.MONITOR -> {
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "监工模式",
+                                    description = "管理自动确认和任务卡住时的声音提醒。",
+                                    badge = if (monitorAutoConfirmEnabled) "自动确认" else "手动确认",
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("监工模式自动确认", color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text("关闭后，需人工处理的确认会响铃提醒。", color = Muted, fontSize = 11.sp)
+                                    }
+                                    Switch(checked = monitorAutoConfirmEnabled, onCheckedChange = onMonitorAutoConfirmChange)
+                                }
+                                Text(
+                                    "卡住提醒铃音：" + (stallRingtoneUri?.let { runCatching { android.media.RingtoneManager.getRingtone(context, Uri.parse(it))?.getTitle(context) }.getOrNull() }
+                                        ?: "系统默认通知铃音"),
+                                    color = Muted, fontSize = 12.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        val intent = android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
+                                            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择任务卡住提醒铃音")
+                                            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                                                stallRingtoneUri?.let(Uri::parse) ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION))
+                                        }
+                                        stallRingtonePicker.launch(intent)
+                                    }) { Text("选择系统铃音") }
+                                    FilledTonalButton(onClick = {
+                                        dev.remote.terminal.ssh.AutoConfirmEngine.previewStallRingtone(context, stallRingtoneUri)
+                                    }) { Text("试听铃音") }
+                                }
                             }
                         }
                         SettingsSection.MODEL -> {
@@ -8372,7 +8389,9 @@ private fun SettingsScreen(
 
 private enum class SettingsSection(val title: String) {
     MODEL("模型接入"), VOICE("语音与播报"), SYNC("账号与同步"), SSH("SSH 密钥"),
-    TERMINAL("终端与额度"), AUTO_CONFIRM_RECORDS("自动确认记录"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录")
+    TERMINAL("终端与额度"), AUTO_CONFIRM_RECORDS("自动确认记录"), LAYOUT("界面布局"), BACKGROUND("后台运行"),
+    WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录"),
+    APP_UPDATE("应用更新"), MONITOR("监工模式")
 }
 
 @Composable

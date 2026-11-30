@@ -66,7 +66,7 @@ class AppUpdateReleaseTests(unittest.TestCase):
         self.assertIn("fun cancelDownload()", client)
         self.assertIn("fun cancelDownload()", controller)
         self.assertIn('"继续下载"', activity)
-        self.assertIn('"停止"', activity)
+        self.assertIn('"停止下载"', activity)
         self.assertIn('"检查版本"', activity)
         self.assertIn('name = "manage_app_update"', registry)
         self.assertIn('"progress_percent"', activity)
