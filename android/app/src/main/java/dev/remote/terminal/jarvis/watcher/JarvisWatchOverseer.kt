@@ -6,6 +6,7 @@ import dev.remote.terminal.jarvis.coordinator.JarvisCoordinator
 import dev.remote.terminal.jarvis.mcp.JarvisToolRegistry
 import dev.remote.terminal.jarvis.mcp.SessionSelector
 import dev.remote.terminal.jarvis.mcp.WatchSessionSnapshot
+import dev.remote.terminal.ssh.AutoConfirmEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,6 +53,8 @@ object JarvisWatchOverseer {
     private const val MAX_POLL_INTERVAL_MS = 25_000L
     private const val MAX_WATCH_DURATION_MS = 20 * 60 * 1_000L // 20分钟超时保护
     private const val MAX_AUTO_LLM_CONFIRMS_PER_WATCH = 6
+
+    @Volatile var autoConfirmEnabled: Boolean = true
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var watchJob: Job? = null
@@ -179,7 +182,11 @@ object JarvisWatchOverseer {
                             currentIntervalMs = MIN_POLL_INTERVAL_MS
                         } else if (now - pendingConfirmSinceMs >= 4_000L && !snap.isStreaming) {
                             attemptedConfirmHashes.add(newHash)
-                            if (llmAssistCounter < MAX_AUTO_LLM_CONFIRMS_PER_WATCH) {
+                            if (!autoConfirmEnabled) {
+                                lastStatusDescription = "等待用户确认"
+                                AutoConfirmEngine.playStallRingtone()
+                                JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 卡在确认步骤，请您处理一下。")
+                            } else if (llmAssistCounter < MAX_AUTO_LLM_CONFIRMS_PER_WATCH) {
                                 llmAssistCounter++
                                 lastStatusDescription = "正在请求大模型理解并处理确认…"
                                 val outcome = JarvisCoordinator.resolveWatchConfirmationWithModel(
@@ -197,16 +204,19 @@ object JarvisWatchOverseer {
                                     }
                                     JarvisCoordinator.WatchConfirmOutcome.ASKED_USER -> {
                                         lastStatusDescription = "已语音请示用户确认"
+                                        AutoConfirmEngine.playStallRingtone()
                                     }
                                     JarvisCoordinator.WatchConfirmOutcome.WAIT -> {
                                         lastStatusDescription = "开发者仍在输出中"
                                     }
                                     JarvisCoordinator.WatchConfirmOutcome.UNAVAILABLE -> {
                                         Log.i(TAG, "Milestone fallback: Confirmation required in $effectiveWs")
+                                        AutoConfirmEngine.playStallRingtone()
                                         JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 正在等待确认操作。")
                                     }
                                 }
                             } else {
+                                AutoConfirmEngine.playStallRingtone()
                                 JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 多次需要确认，请亲自查看一下。")
                             }
                         }

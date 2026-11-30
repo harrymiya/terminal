@@ -663,6 +663,21 @@ class LocalStore(context: Context) {
         preferences.edit().putInt("auto_enter_delay_seconds", seconds.coerceIn(1, 30)).apply()
     }
 
+    fun loadJarvisStallRingtoneUri(): String? = preferences.getString("jarvis_stall_ringtone_uri", null)
+
+    fun saveJarvisStallRingtoneUri(uri: String?) {
+        val editor = preferences.edit()
+        if (uri.isNullOrBlank()) editor.remove("jarvis_stall_ringtone_uri")
+        else editor.putString("jarvis_stall_ringtone_uri", uri)
+        editor.apply()
+    }
+
+    fun loadJarvisWatchAutoConfirmEnabled(): Boolean = preferences.getBoolean("jarvis_watch_auto_confirm_enabled", true)
+
+    fun saveJarvisWatchAutoConfirmEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("jarvis_watch_auto_confirm_enabled", enabled).apply()
+    }
+
     fun loadQuotaIntervalSeconds(): Int = preferences.getInt("agent_quota_interval_seconds", 60).coerceIn(15, 300)
 
     fun saveQuotaIntervalSeconds(seconds: Int) {

@@ -474,7 +474,6 @@ private class TerminalSessionState(
     var status by mutableStateOf("等待连接")
     var unread by mutableStateOf(false)
     var needsAction by mutableStateOf(false)
-    var confirmationAlerted = false
     var autoEnterEligible by mutableStateOf(false)
     var autoEnterPromptSignature by mutableStateOf<String?>(null)
     var handledPromptSignature by mutableStateOf<String?>(null)
@@ -520,14 +519,10 @@ private class TerminalSessionState(
     }
 
     override fun onNeedsActionChanged(needsAction: Boolean) {
-        if (needsAction && !this.needsAction && !confirmationAlerted) {
-            confirmationAlerted = true
-            alertConfirmation(appContext)
-        } else if (!needsAction) {
-            confirmationAlerted = false
-        }
         this.needsAction = needsAction
     }
+
+    override fun getTaskName(): String = task.displayName.ifBlank { task.directory.name }
 
     fun cancelAutoEnter() {
         AutoConfirmEngine.cancel(task.id)
@@ -664,6 +659,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
         }
         var autoEnterEnabled by remember { mutableStateOf(store.loadAutoEnterEnabled()) }
         var autoEnterDelaySeconds by remember { mutableIntStateOf(store.loadAutoEnterDelaySeconds()) }
+        var jarvisWatchAutoConfirmEnabled by remember { mutableStateOf(store.loadJarvisWatchAutoConfirmEnabled()) }
         var quotaIntervalSeconds by remember { mutableIntStateOf(store.loadQuotaIntervalSeconds()) }
         var deviceLayoutMode by remember { mutableStateOf(store.loadDeviceLayoutMode()) }
         var tiledMode by remember { mutableStateOf(store.loadTiledMode()) }
@@ -677,6 +673,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
         AutoConfirmEngine.init(appContext)
         AutoConfirmEngine.globalEnabled = autoEnterEnabled
         AutoConfirmEngine.globalDelaySeconds = autoEnterDelaySeconds
+        dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.autoConfirmEnabled = jarvisWatchAutoConfirmEnabled
 
         val snackbars = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
@@ -3928,6 +3925,12 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         onLogin = { route = AppRoute.LOGIN },
                         enabled = autoEnterEnabled,
                         delaySeconds = autoEnterDelaySeconds,
+                        monitorAutoConfirmEnabled = jarvisWatchAutoConfirmEnabled,
+                        onMonitorAutoConfirmChange = { enabled ->
+                            jarvisWatchAutoConfirmEnabled = enabled
+                            store.saveJarvisWatchAutoConfirmEnabled(enabled)
+                            dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.autoConfirmEnabled = enabled
+                        },
                         quotaIntervalSeconds = quotaIntervalSeconds,
                         onQuotaIntervalChange = { seconds ->
                             quotaIntervalSeconds = seconds
@@ -4008,6 +4011,12 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         onLogin = { route = AppRoute.LOGIN },
                         enabled = autoEnterEnabled,
                         delaySeconds = autoEnterDelaySeconds,
+                        monitorAutoConfirmEnabled = jarvisWatchAutoConfirmEnabled,
+                        onMonitorAutoConfirmChange = { enabled ->
+                            jarvisWatchAutoConfirmEnabled = enabled
+                            store.saveJarvisWatchAutoConfirmEnabled(enabled)
+                            dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.autoConfirmEnabled = enabled
+                        },
                         quotaIntervalSeconds = quotaIntervalSeconds,
                         onQuotaIntervalChange = { seconds ->
                             quotaIntervalSeconds = seconds
@@ -7093,6 +7102,8 @@ private fun SettingsScreen(
     onLogin: () -> Unit,
     enabled: Boolean,
     delaySeconds: Int,
+    monitorAutoConfirmEnabled: Boolean,
+    onMonitorAutoConfirmChange: (Boolean) -> Unit,
     quotaIntervalSeconds: Int,
     onQuotaIntervalChange: (Int) -> Unit,
     onEnabledChange: (Boolean) -> Unit,
@@ -7114,6 +7125,18 @@ private fun SettingsScreen(
     var draftSyncInterval by remember(syncIntervalSeconds) { mutableStateOf(syncIntervalSeconds.toFloat()) }
     var draftDelay by remember(delaySeconds) { mutableStateOf(delaySeconds.toFloat()) }
     var draftQuotaInterval by remember(quotaIntervalSeconds) { mutableStateOf(quotaIntervalSeconds.toFloat()) }
+    var stallRingtoneUri by remember(store) { mutableStateOf(store.loadJarvisStallRingtoneUri()) }
+    val stallRingtonePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val picked = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            result.data?.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            result.data?.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI) as? Uri
+        }
+        stallRingtoneUri = picked?.toString()
+        store.saveJarvisStallRingtoneUri(stallRingtoneUri)
+    }
     var localJarvisEnabled by remember(jarvisEnabled) { mutableStateOf(jarvisEnabled) }
     var jarvisWakeWord by remember { mutableStateOf(store.loadJarvisWakeWord()) }
     var jarvisNotifyFinished by remember { mutableStateOf(store.loadJarvisNotifyFinished()) }
@@ -7188,6 +7211,7 @@ private fun SettingsScreen(
                     SettingsSection.DOWNLOADS,
                     SettingsSection.WECHAT_CONTACTS,
                     SettingsSection.MEETINGS,
+                    SettingsSection.AUTO_CONFIRM_RECORDS,
                 )
                 Column(
                     if (hasInnerScrolling) contentModifier else contentModifier.verticalScroll(scroll),
@@ -7211,6 +7235,11 @@ private fun SettingsScreen(
                                     "${dev.remote.terminal.jarvis.meeting.MeetingStore(context).loadRecords().size} 场 · 实时转写与要点纪要",
                                     Icons.Default.History,
                                 ) { selectedSection = SettingsSection.MEETINGS.name }
+                                SettingsLink(
+                                    SettingsSection.OVERSEER,
+                                    if (monitorAutoConfirmEnabled) "卡住提醒 · 自动确认已开" else "卡住提醒 · 需手动确认",
+                                    Icons.Default.Terminal,
+                                ) { selectedSection = SettingsSection.OVERSEER.name }
                             }
                             SettingsGroup("微信") {
                                 SettingsLink(
@@ -7232,6 +7261,9 @@ private fun SettingsScreen(
                                     Icons.Default.Dns) { selectedSection = SettingsSection.SSH.name }
                                 SettingsLink(SettingsSection.TERMINAL, "自动回车${if (enabled) "已开启" else "已关闭"} · 额度刷新",
                                     Icons.Default.Terminal) { selectedSection = SettingsSection.TERMINAL.name }
+                                SettingsLink(SettingsSection.AUTO_CONFIRM_RECORDS,
+                                    "${dev.remote.terminal.ssh.AutoConfirmEngine.loadDecisionRecords().size} 条记录 · 查看问题和选择",
+                                    Icons.Default.History) { selectedSection = SettingsSection.AUTO_CONFIRM_RECORDS.name }
                             }
                             SettingsGroup("设备") {
                                 SettingsLink(
@@ -7686,6 +7718,40 @@ private fun SettingsScreen(
                             )
                             Text("倒计时期间手动输入或操作会取消自动回车。", color = Muted, fontSize = 11.sp)
                         }
+                        SettingsSection.OVERSEER -> {
+                            Text("任务监工", color = White, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("监工模式自动确认", color = White, fontSize = 13.sp)
+                                    Text("开启后允许 Jarvis 监工用模型处理确认题；关闭后不代选，只播放铃音并提醒你处理。终端自动回车单独设置。", color = Muted, fontSize = 11.sp)
+                                }
+                                Switch(checked = monitorAutoConfirmEnabled, onCheckedChange = onMonitorAutoConfirmChange)
+                            }
+                            Text("卡住提醒铃音", color = White, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                stallRingtoneUri?.let { runCatching { android.media.RingtoneManager.getRingtone(context, Uri.parse(it))?.getTitle(context) }.getOrNull() }
+                                    ?: "系统默认通知铃音",
+                                color = Muted, fontSize = 12.sp,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    val intent = android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
+                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择任务卡住提醒铃音")
+                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                                            stallRingtoneUri?.let(Uri::parse) ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION))
+                                    }
+                                    stallRingtonePicker.launch(intent)
+                                }) { Text("选择系统铃音") }
+                                FilledTonalButton(onClick = {
+                                    dev.remote.terminal.ssh.AutoConfirmEngine.previewStallRingtone(context, stallRingtoneUri)
+                                }) { Text("试听") }
+                            }
+                            Text("只有监工判断任务停在未解决的确认步骤时才播放；任务仍在输出或已经完成时不会响。", color = Muted, fontSize = 11.sp)
+                        }
+                        SettingsSection.AUTO_CONFIRM_RECORDS -> AutoConfirmRecordsSettings()
                         SettingsSection.LAYOUT -> {
                             var draftDeviceLayoutMode by remember(deviceLayoutMode) { mutableStateOf(deviceLayoutMode) }
                             Row(
@@ -7770,7 +7836,43 @@ private fun SettingsScreen(
 
 private enum class SettingsSection(val title: String) {
     MODEL("模型接入"), VOICE("语音与播报"), SYNC("账号与同步"), SSH("SSH 密钥"),
-    TERMINAL("终端与额度"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录")
+    TERMINAL("终端与额度"), OVERSEER("任务监工"), AUTO_CONFIRM_RECORDS("自动确认记录"), LAYOUT("界面布局"), BACKGROUND("后台运行"), WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录")
+}
+
+@Composable
+private fun AutoConfirmRecordsSettings() {
+    var records by remember { mutableStateOf(dev.remote.terminal.ssh.AutoConfirmEngine.loadDecisionRecords()) }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("自动确认的问题与选择，最多保留 200 条。", color = Muted, fontSize = 12.sp)
+            Row {
+                TextButton(onClick = { records = dev.remote.terminal.ssh.AutoConfirmEngine.loadDecisionRecords() }) {
+                    Text("刷新", color = Mint)
+                }
+                TextButton(onClick = { dev.remote.terminal.ssh.AutoConfirmEngine.clearDecisionRecords(); records = emptyList() }) {
+                    Text("清空", color = Coral)
+                }
+            }
+        }
+        if (records.isEmpty()) {
+            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                Text("暂无自动确认记录。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(records, key = { it.id }) { record ->
+                    Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(record.taskName.ifBlank { "未命名任务" }, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${record.promptType} · ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(record.createdAt))}", color = Muted, fontSize = 11.sp)
+                            Text("问题：${record.prompt}", color = White, fontSize = 12.sp)
+                            Text("选择：${record.selection}", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

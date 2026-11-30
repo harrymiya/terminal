@@ -1375,6 +1375,14 @@ object JarvisCoordinator : VoicePerceptorCallback {
                     executedOk = !res.isError
                 }
                 if (executedOk) {
+                    dev.remote.terminal.ssh.AutoConfirmEngine.recordExternalDecision(
+                        taskName = workspaceName,
+                        prompt = screenTail,
+                        selection = when {
+                            decision.keys.isNotEmpty() -> "发送按键：${decision.keys.joinToString(" ")} · ${decision.reason}"
+                            else -> "输入：${decision.text}${if (decision.pressEnter) "（并回车）" else ""} · ${decision.reason}"
+                        },
+                    )
                     val summary = "监工已理解「$workspaceName」确认提示并自动处理：${decision.reason}"
                     Log.i(TAG, summary)
                     recordMemoryTurn("监工处理工作区 $workspaceName 的确认提示", summary)

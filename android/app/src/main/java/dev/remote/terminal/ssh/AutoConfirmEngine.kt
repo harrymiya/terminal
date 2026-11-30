@@ -1,6 +1,8 @@
 package dev.remote.terminal.ssh
 
 import android.content.Context
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -9,6 +11,17 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class AutoConfirmRecord(
+    val id: String,
+    val createdAt: Long,
+    val taskName: String,
+    val prompt: String,
+    val selection: String,
+    val promptType: String,
+)
 
 /**
  * 后台独立的自动确认（Auto-Confirm）引擎。
@@ -31,6 +44,8 @@ object AutoConfirmEngine {
     }
     @Volatile private var appContext: Context? = null
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var stallRingtone: Ringtone? = null
+    private val recordLock = Any()
 
     // 匹配请求提示意图（包含 resume / recover / restore 等会话恢复意图）
     val ActionRequestRegex = Regex(
@@ -70,6 +85,69 @@ object AutoConfirmEngine {
                 wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${ctx.packageName}:auto-confirm-lock").apply {
                     setReferenceCounted(false)
                 }
+            }
+        }
+    }
+
+    fun loadDecisionRecords(): List<AutoConfirmRecord> = runCatching {
+        val prefs = appContext?.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE) ?: return emptyList()
+        val array = JSONArray(prefs.getString("auto_confirm_records", "[]"))
+        (0 until array.length()).mapNotNull { i ->
+            val item = array.optJSONObject(i) ?: return@mapNotNull null
+            AutoConfirmRecord(item.optString("id"), item.optLong("created_at"), item.optString("task_name"),
+                item.optString("prompt"), item.optString("selection"), item.optString("prompt_type"))
+        }.sortedByDescending { it.createdAt }
+    }.getOrDefault(emptyList())
+
+    fun clearDecisionRecords() {
+        appContext?.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE)
+            ?.edit()?.remove("auto_confirm_records")?.apply()
+    }
+
+    private fun recordDecision(taskName: String, prompt: String, selection: String, promptType: String) {
+        val prefs = appContext?.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE) ?: return
+        synchronized(recordLock) {
+            val records = (listOf(AutoConfirmRecord(java.util.UUID.randomUUID().toString(), System.currentTimeMillis(),
+                taskName, prompt.take(5_000), selection.take(500), promptType)) + loadDecisionRecords()).take(200)
+            val json = JSONArray().apply {
+                records.forEach { r -> put(JSONObject().put("id", r.id).put("created_at", r.createdAt)
+                    .put("task_name", r.taskName).put("prompt", r.prompt).put("selection", r.selection)
+                    .put("prompt_type", r.promptType)) }
+            }
+            prefs.edit().putString("auto_confirm_records", json.toString()).apply()
+        }
+    }
+
+    fun recordExternalDecision(taskName: String, prompt: String, selection: String, promptType: String = "监工自动确认") {
+        recordDecision(taskName, prompt, selection, promptType)
+    }
+
+    fun playStallRingtone() {
+        val context = appContext ?: return
+        runCatching {
+            val rawUri = context.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE)
+                .getString("jarvis_stall_ringtone_uri", null)
+            val uri = rawUri?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val ringtone = RingtoneManager.getRingtone(context, uri) ?: return
+            synchronized(this) {
+                stallRingtone?.stop()
+                stallRingtone = ringtone
+                ringtone.play()
+            }
+        }
+    }
+
+    fun previewStallRingtone(context: Context, uriString: String?) {
+        init(context)
+        val uri = uriString?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        runCatching {
+            val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri) ?: return
+            synchronized(this) {
+                stallRingtone?.stop()
+                stallRingtone = ringtone
+                ringtone.play()
             }
         }
     }
@@ -169,6 +247,7 @@ object AutoConfirmEngine {
         fun onAutoEnterCancelled()
         fun onAutoEnterTriggered(promptSignature: String)
         fun onNeedsActionChanged(needsAction: Boolean)
+        fun getTaskName(): String
     }
 
     private class SessionState(
@@ -354,6 +433,8 @@ object AutoConfirmEngine {
                 try {
                     val sent = callback.sendInput("\r")
                     if (sent) {
+                        val decision = describeDecision(detectedSig)
+                        recordDecision(callback.getTaskName(), detectedSig, decision.first, decision.second)
                         state.handledSignature = detectedSig
                         state.awaitingResponse = true
                         state.deadlineUptime = null
@@ -366,6 +447,17 @@ object AutoConfirmEngine {
                 }
             }
         }
+    }
+
+    private fun describeDecision(signature: String): Pair<String, String> {
+        val selected = signature.lines().asReversed().firstNotNullOfOrNull { line ->
+            val match = OptionRegex.find(line) ?: return@firstNotNullOfOrNull null
+            match.groupValues.getOrNull(1)?.trim()?.takeIf { AffirmativeRegex.containsMatchIn(it) }
+        }
+        if (selected != null) return "选择并确认：$selected" to "选择题"
+        if (YesDefaultRegex.containsMatchIn(signature)) return "默认选择：是（回车确认）" to "是否继续"
+        if (EnterPromptRegex.containsMatchIn(signature)) return "按提示回车继续" to "继续确认"
+        return "回车确认默认选项" to "自动确认"
     }
 
     @Synchronized
