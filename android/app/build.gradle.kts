@@ -12,15 +12,13 @@ android {
         applicationId = "dev.remote.terminal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 170
-        versionName = "1.2.38"
-        val updateCdnBase = providers.gradleProperty("appUpdateCdnBase")
-            .orElse("https://download.ruixinjiankang.com.cn")
+        versionCode = 174
+        versionName = "1.2.42"
+        val updateOssHost = providers.gradleProperty("appUpdateOssHost")
+            .orElse("oss-download.ruixinjiankang.com.cn")
             .get()
-            .trimEnd('/')
-        val updateCdnHost = updateCdnBase.substringAfter("://").substringBefore('/').substringBefore(':')
-        buildConfigField("String", "APP_UPDATE_MANIFEST_URL", "\"$updateCdnBase/remote-dev-terminal/android/stable/version.json\"")
-        buildConfigField("String", "APP_UPDATE_CDN_HOST", "\"$updateCdnHost\"")
+        buildConfigField("String", "APP_UPDATE_MANIFEST_URL", "\"https://$updateOssHost/remote-dev-terminal/android/stable/version.json\"")
+        buildConfigField("String", "APP_UPDATE_OSS_HOST", "\"$updateOssHost\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }

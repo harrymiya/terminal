@@ -158,6 +158,7 @@ object JarvisToolRegistry {
     var sendWechatMessageHandler: (suspend (args: JSONObject) -> ToolOpResult)? = null
     var manageLogsHandler: (suspend (action: String, args: JSONObject) -> ToolOpResult)? = null
     var updateSettingsHandler: (suspend (args: JSONObject) -> ToolOpResult)? = null
+    var appUpdateHandler: ((action: String) -> JSONObject)? = null
     var sessionWindowHandler: ((selector: SessionSelector, action: String, args: JSONObject) -> ToolOpResult)? = null
     var memoryHandler: (suspend (action: String, args: JSONObject) -> ToolOpResult)? = null
 
@@ -203,6 +204,36 @@ object JarvisToolRegistry {
                 content = buildMcpToolsSchemaJson().toString(),
                 voiceSummary = buildCapabilitiesSummary()
             )
+        })
+
+        register(object : JarvisMcpTool {
+            override val definition = McpToolDefinition(
+                name = "manage_app_update",
+                description = "检查 Remote Dev Terminal 更新、开始或继续下载、停止下载，或查询当前下载进度。安装包下载完成后可在设置页点击安装；Android 系统仍要求用户确认安装。",
+                inputSchema = JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject().put("action", JSONObject().apply {
+                        put("type", "string")
+                        put("enum", JSONArray(listOf("status", "check", "download", "stop")))
+                        put("description", "status 查询进度，check 检查版本，download 开始/继续下载，stop 暂停并保留断点")
+                    }))
+                    put("required", JSONArray().put("action"))
+                }
+            )
+            override suspend fun execute(arguments: JSONObject): McpToolResult {
+                val action = arguments.optString("action").trim().lowercase()
+                if (action !in setOf("status", "check", "download", "stop")) {
+                    return McpToolResult(isError = true, content = "Unknown action", voiceSummary = "请指定查询、检查、下载或停止。")
+                }
+                val result = appUpdateHandler?.invoke(action)
+                    ?: return McpToolResult(isError = true, content = "App update controller unavailable", voiceSummary = "更新控制暂不可用。")
+                return McpToolResult(
+                    isError = !result.optBoolean("ok", false),
+                    content = result.toString(),
+                    voiceSummary = result.optString("summary"),
+                    expectsFollowUp = true,
+                )
+            }
         })
 
         // 1. run_terminal_command (同步等待执行并返回标准化 stdout / stderr / exit_code / duration_ms / timed_out)

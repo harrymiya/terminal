@@ -17,6 +17,10 @@ class AppUpdateReleaseTests(unittest.TestCase):
     def test_fixed_object_names_are_stable(self):
         self.assertEqual(publisher.APK_OBJECT_NAME, "RemoteDevTerminal.apk")
         self.assertEqual(publisher.MANIFEST_NAME, "version.json")
+        self.assertEqual(
+            publisher.object_url("oss-download.example.com", "remote/stable", publisher.APK_OBJECT_NAME),
+            "https://oss-download.example.com/remote/stable/RemoteDevTerminal.apk",
+        )
 
     def test_oss_signature_matches_wish_admin_v1_signature_shape(self):
         expected_text = "PUT\nabc=\napplication/json\nMon, 30 Nov 2026 00:00:00 GMT\nx-oss-object-acl:private\n/bucket/releases/version.json"
@@ -36,6 +40,33 @@ class AppUpdateReleaseTests(unittest.TestCase):
         self.assertIn("RemoteDevTerminal-update.apk", client)
         self.assertIn("MessageDigest.getInstance(\"SHA-256\")", client)
         self.assertIn("FileProvider.getUriForFile", client)
+        self.assertIn("APP_UPDATE_OSS_HOST", build_file)
+        self.assertIn("APP_UPDATE_OSS_HOST", client)
+        self.assertNotIn("APP_UPDATE_CDN_HOST", build_file + client)
+
+    def test_public_release_acl_is_object_scoped(self):
+        source = MODULE_PATH.read_text()
+        self.assertIn('acl = "public-read"', source)
+        self.assertIn('"x-oss-object-acl": acl', source)
+        self.assertIn('self._request("DELETE", "/?publicAccessBlock"', source)
+        self.assertNotIn("RefreshObjectCaches", source)
+        self.assertIn('"DeleteCdnDomain"', source)
+
+    def test_large_download_resumes_with_settings_controls_and_jarvis(self):
+        client = (ROOT / "android/app/src/main/java/dev/remote/terminal/update/AppUpdateClient.kt").read_text()
+        controller = (ROOT / "android/app/src/main/java/dev/remote/terminal/update/AppUpdateController.kt").read_text()
+        activity = (ROOT / "android/app/src/main/java/dev/remote/terminal/MainActivity.kt").read_text()
+        registry = (ROOT / "android/app/src/main/java/dev/remote/terminal/jarvis/mcp/JarvisToolRegistry.kt").read_text()
+        self.assertIn('"Range", "bytes=$rangeStart-"', client)
+        self.assertIn('FileOutputStream(partial, append)', client)
+        self.assertIn("RemoteDevTerminal-update.meta", client)
+        self.assertIn("fun cancelDownload()", client)
+        self.assertIn("fun cancelDownload()", controller)
+        self.assertIn('"继续下载"', activity)
+        self.assertIn('"停止"', activity)
+        self.assertIn('"检查版本"', activity)
+        self.assertIn('name = "manage_app_update"', registry)
+        self.assertIn('"progress_percent"', activity)
 
 
 if __name__ == "__main__":

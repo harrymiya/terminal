@@ -642,18 +642,44 @@ private fun RemoteTerminalApp(store: LocalStore) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val uiContext = LocalContext.current
     val appContext = uiContext.applicationContext
-    var updateOffer by remember { mutableStateOf<dev.remote.terminal.update.AppUpdate?>(null) }
-    var downloadedUpdate by remember { mutableStateOf<Pair<dev.remote.terminal.update.AppUpdate, java.io.File>?>(null) }
-    var updateProgress by remember { mutableIntStateOf(0) }
-    var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var updateError by remember { mutableStateOf<String?>(null) }
-    val updateScope = rememberCoroutineScope()
+    val updateState by dev.remote.terminal.update.AppUpdateController.state.collectAsState()
+    androidx.compose.runtime.SideEffect {
+        dev.remote.terminal.jarvis.mcp.JarvisToolRegistry.appUpdateHandler = { action ->
+            val current = dev.remote.terminal.update.AppUpdateController.state.value
+            when (action) {
+                "check" -> dev.remote.terminal.update.AppUpdateController.check(appContext)
+                "download" -> dev.remote.terminal.update.AppUpdateController.download(appContext)
+                "stop" -> dev.remote.terminal.update.AppUpdateController.cancelDownload()
+            }
+            val snapshot = dev.remote.terminal.update.AppUpdateController.state.value
+            org.json.JSONObject().apply {
+                put("ok", when (action) {
+                    "download" -> current.offer != null || snapshot.offer != null
+                    "stop" -> current.downloading
+                    else -> true
+                })
+                put("action", action)
+                put("checking", snapshot.checking)
+                put("downloading", snapshot.downloading)
+                put("progress_percent", snapshot.progress)
+                put("available_version", snapshot.offer?.versionName)
+                put("message", snapshot.message)
+                put("error", snapshot.error)
+                put("summary", when {
+                    snapshot.downloading -> "更新包已下载 ${snapshot.progress}%。"
+                    snapshot.downloadedFile != null -> "更新包已下载并校验完成，可在设置页安装。"
+                    snapshot.offer != null -> "发现新版本 ${snapshot.offer.versionName}，可以开始下载。"
+                    else -> snapshot.message
+                })
+            }
+        }
+    }
     val unknownSourcesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val downloaded = downloadedUpdate
+        val downloaded = updateState.downloadedFile
         if (downloaded != null && dev.remote.terminal.update.AppUpdateClient.canInstallPackages(uiContext)) {
             runCatching {
-                uiContext.startActivity(dev.remote.terminal.update.AppUpdateClient.installerIntent(uiContext, downloaded.second))
-            }.onFailure { updateError = it.message ?: "无法打开系统安装界面" }
+                uiContext.startActivity(dev.remote.terminal.update.AppUpdateClient.installerIntent(uiContext, downloaded))
+            }
         }
     }
     MaterialTheme(colorScheme = darkColorScheme(
@@ -661,70 +687,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
         onBackground = White, onSurface = White, error = Coral,
     )) {
         LaunchedEffect(Unit) {
-            dev.remote.terminal.update.AppUpdateClient.checkForUpdate(appContext)
-                .onSuccess { updateOffer = it }
-        }
-        val offer = updateOffer
-        if (offer != null) {
-            AlertDialog(
-                onDismissRequest = { updateOffer = null },
-                title = { Text("发现新版本 ${offer.versionName}") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("版本号 ${offer.versionCode}，安装包约 ${"%.1f".format(offer.size / 1024.0 / 1024.0)} MB")
-                        if (offer.updateLog.isNotBlank()) Text(offer.updateLog)
-                        Text("安装时 Android 会显示系统确认界面。")
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        updateOffer = null
-                        isDownloadingUpdate = true
-                        updateProgress = 0
-                        updateScope.launch {
-                            dev.remote.terminal.update.AppUpdateClient.download(appContext, offer) { updateProgress = it }
-                                .onSuccess { downloadedUpdate = offer to it }
-                                .onFailure { updateError = it.message ?: "更新包下载失败" }
-                            isDownloadingUpdate = false
-                        }
-                    }) { Text("下载并安装") }
-                },
-                dismissButton = { TextButton(onClick = { updateOffer = null }) { Text("稍后") } }
-            )
-        }
-        if (isDownloadingUpdate) {
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text("正在下载更新") },
-                text = { Text("${updateProgress}% · 下载完成后会校验安装包") },
-                confirmButton = {}
-            )
-        }
-        downloadedUpdate?.let { (update, apk) ->
-            AlertDialog(
-                onDismissRequest = { downloadedUpdate = null },
-                title = { Text("更新包已就绪") },
-                text = { Text("${update.versionName} 已下载并通过 SHA-256 校验。现在打开 Android 安装确认界面？") },
-                confirmButton = {
-                    Button(onClick = {
-                        if (dev.remote.terminal.update.AppUpdateClient.canInstallPackages(uiContext)) {
-                            runCatching { uiContext.startActivity(dev.remote.terminal.update.AppUpdateClient.installerIntent(uiContext, apk)) }
-                                .onFailure { updateError = it.message ?: "无法打开系统安装界面" }
-                        } else {
-                            unknownSourcesLauncher.launch(dev.remote.terminal.update.AppUpdateClient.unknownSourcesSettingsIntent(uiContext))
-                        }
-                    }) { Text("安装") }
-                },
-                dismissButton = { TextButton(onClick = { downloadedUpdate = null }) { Text("稍后") } }
-            )
-        }
-        updateError?.let { message ->
-            AlertDialog(
-                onDismissRequest = { updateError = null },
-                title = { Text("更新失败") },
-                text = { Text(message) },
-                confirmButton = { TextButton(onClick = { updateError = null }) { Text("知道了") } }
-            )
+            dev.remote.terminal.update.AppUpdateController.check(appContext)
         }
         val hosts = remember { mutableStateListOf<HostProfile>().apply { addAll(store.loadHosts()) } }
         val agents = remember { mutableStateListOf<AgentPreset>().apply { addAll(store.loadAgents()) } }
@@ -3993,6 +3956,15 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     )
                     AppRoute.SETTINGS -> SettingsScreen(
                         store = store,
+                        appUpdateState = updateState,
+                        onCheckAppUpdate = { dev.remote.terminal.update.AppUpdateController.check(appContext) },
+                        onStartAppUpdate = { dev.remote.terminal.update.AppUpdateController.download(appContext) },
+                        onCancelAppUpdate = { dev.remote.terminal.update.AppUpdateController.cancelDownload() },
+                        onInstallAppUpdate = { file ->
+                            if (dev.remote.terminal.update.AppUpdateClient.canInstallPackages(uiContext)) {
+                                runCatching { uiContext.startActivity(dev.remote.terminal.update.AppUpdateClient.installerIntent(uiContext, file)) }
+                            } else unknownSourcesLauncher.launch(dev.remote.terminal.update.AppUpdateClient.unknownSourcesSettingsIntent(uiContext))
+                        },
                         hosts = hosts,
                         agents = agents,
                         syncUrl = syncUrl,
@@ -4079,6 +4051,15 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 when (route) {
                     AppRoute.SETTINGS -> SettingsScreen(
                         store = store,
+                        appUpdateState = updateState,
+                        onCheckAppUpdate = { dev.remote.terminal.update.AppUpdateController.check(appContext) },
+                        onStartAppUpdate = { dev.remote.terminal.update.AppUpdateController.download(appContext) },
+                        onCancelAppUpdate = { dev.remote.terminal.update.AppUpdateController.cancelDownload() },
+                        onInstallAppUpdate = { file ->
+                            if (dev.remote.terminal.update.AppUpdateClient.canInstallPackages(uiContext)) {
+                                runCatching { uiContext.startActivity(dev.remote.terminal.update.AppUpdateClient.installerIntent(uiContext, file)) }
+                            } else unknownSourcesLauncher.launch(dev.remote.terminal.update.AppUpdateClient.unknownSourcesSettingsIntent(uiContext))
+                        },
                         hosts = hosts,
                         agents = agents,
                         syncUrl = syncUrl,
@@ -7452,6 +7433,11 @@ private fun SettingsSecondaryButton(
 @Composable
 private fun SettingsScreen(
     store: LocalStore,
+    appUpdateState: dev.remote.terminal.update.AppUpdateState,
+    onCheckAppUpdate: () -> Unit,
+    onStartAppUpdate: () -> Unit,
+    onCancelAppUpdate: () -> Unit,
+    onInstallAppUpdate: (java.io.File) -> Unit,
     hosts: List<HostProfile> = emptyList(),
     agents: List<AgentPreset> = emptyList(),
     syncUrl: String,
@@ -7583,6 +7569,39 @@ private fun SettingsScreen(
                 ) {
                     when (section) {
                         null -> {
+                            SettingsGroup("应用更新") {
+                                Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
+                                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(appUpdateState.offer?.let { "Remote Dev Terminal ${it.versionName}" } ?: "Remote Dev Terminal 更新", color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                                Text(appUpdateState.message.ifBlank { "检查最新版本，下载后校验安装包" }, color = appUpdateState.error?.let { Coral } ?: Muted, fontSize = 12.sp)
+                                            }
+                                            if (appUpdateState.downloading) Text("${appUpdateState.progress}%", color = Mint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        if (appUpdateState.downloading || appUpdateState.progress > 0) {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                progress = { appUpdateState.progress / 100f },
+                                                modifier = Modifier.fillMaxWidth(), color = Mint, trackColor = Edge,
+                                            )
+                                        }
+                                        appUpdateState.offer?.updateLog?.takeIf { it.isNotBlank() }?.let { Text(it, color = Muted, fontSize = 12.sp) }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (appUpdateState.downloading) {
+                                                OutlinedButton(onClick = onCancelAppUpdate) { Text("停止") }
+                                            } else if (appUpdateState.downloadedFile != null) {
+                                                Button(onClick = { onInstallAppUpdate(appUpdateState.downloadedFile) }) { Text("安装更新") }
+                                            } else if (appUpdateState.offer != null) {
+                                                Button(onClick = onStartAppUpdate) { Text(if (appUpdateState.progress > 0) "继续下载" else "下载更新") }
+                                            }
+                                            OutlinedButton(onClick = onCheckAppUpdate, enabled = !appUpdateState.checking && !appUpdateState.downloading) {
+                                                Text(if (appUpdateState.checking) "检查中…" else "检查版本")
+                                            }
+                                        }
+                                        Text("下载支持断点续传；安装由 Android 系统确认。", color = Muted, fontSize = 11.sp)
+                                    }
+                                }
+                            }
                             SettingsGroup("Jarvis") {
                                 SettingsLink(SettingsSection.MODEL,
                                     when {
