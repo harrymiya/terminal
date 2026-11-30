@@ -106,7 +106,14 @@ class MeetingStore(context: Context) {
             status = "complete",
         )
         writeMetadata(directory, updated)
-        return loadRecord(id)
+        val persisted = loadRecord(id) ?: return null
+        check(
+            persisted.title == updated.title &&
+                persisted.endedAt == updated.endedAt &&
+                persisted.summary == updated.summary &&
+                persisted.status == updated.status
+        ) { "会议纪要写入后校验失败。" }
+        return persisted
     }
 
     @Synchronized

@@ -305,10 +305,15 @@ class MeetingRecordingService : Service() {
         val provider = store.loadSummaryProvider()
         val summaryResult = JarvisCoordinator.summarizeMeetingTranscript(record.title, record.transcript, provider)
         val parsed = MeetingSummaryParser.parse(summaryResult.getOrNull(), record.transcript)
-        val saved = withContext(Dispatchers.IO) {
-            store.finishMeeting(record.id, parsed.summary, parsed.title)
+        val saveResult = withContext(Dispatchers.IO) {
+            runCatching { store.finishMeeting(record.id, parsed.summary, parsed.title) }
         }
-        val statusMessage = if (summaryResult.isSuccess) "会议纪要已整理完成。" else "整理服务暂不可用，已保存转写并生成基础要点。"
+        val saved = saveResult.getOrNull()
+        val statusMessage = when {
+            saved == null -> "纪要写入失败，转写内容仍已保存在本机。请重试整理。"
+            summaryResult.isSuccess -> "会议纪要已整理并保存。"
+            else -> "整理服务暂不可用，基础要点已保存。"
+        }
         MeetingRecordingRuntime.update(MeetingRecordingUiState(saved, message = statusMessage))
         completeService(statusMessage)
     }

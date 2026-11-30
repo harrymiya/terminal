@@ -8548,6 +8548,9 @@ private fun MeetingRecordsSettings(context: Context) {
         }
         records = meetingStore.loadRecords()
     }
+    LaunchedEffect(runtime.record?.id, runtime.record?.status, runtime.record?.summary, runtime.record?.endedAt) {
+        records = meetingStore.loadRecords()
+    }
 
     val selectedRecord = selectedId?.let(meetingStore::loadRecord)
     if (selectedRecord != null) {
@@ -8670,13 +8673,18 @@ private fun MeetingRecordsSettings(context: Context) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("历史会议", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Box(
-                Modifier
-                    .background(PanelRaised, RoundedCornerShape(6.dp))
-                    .border(BorderStroke(1.dp, Edge), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text("${records.size} 场", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { records = meetingStore.loadRecords(); clock = System.currentTimeMillis() }) {
+                    Text("刷新", color = Mint, fontSize = 12.sp)
+                }
+                Box(
+                    Modifier
+                        .background(PanelRaised, RoundedCornerShape(6.dp))
+                        .border(BorderStroke(1.dp, Edge), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("${records.size} 场", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
 
@@ -8741,13 +8749,7 @@ private fun MeetingRecordsSettings(context: Context) {
                                     MeetingTimeField("时长", dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration(duration), Modifier.weight(.8f))
                                 }
                             }
-                            Text(
-                                record.summary?.topics?.firstOrNull() ?: record.transcript.take(90).ifBlank { "正在等待转写内容…" },
-                                color = Muted,
-                                fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            MeetingListSummary(record)
                         }
                     }
                 }
@@ -8761,6 +8763,63 @@ private fun MeetingTimeField(label: String, value: String, modifier: Modifier = 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, color = Muted, fontSize = 10.sp)
         Text(value, color = White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun MeetingListSummary(record: dev.remote.terminal.jarvis.meeting.MeetingRecord) {
+    val summary = record.summary
+    if (summary == null) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                if (record.status == "summarizing") "纪要整理中" else "暂未生成结构化要点",
+                color = if (record.status == "summarizing") Blue else Muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                record.transcript.take(360).ifBlank { "暂无转写内容。" },
+                color = Muted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("会议要点", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        MeetingListSummaryItems("议题", summary.topics)
+        MeetingListSummaryItems("结论", summary.conclusions)
+        if (summary.todos.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("待办与责任人", color = White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                summary.todos.forEachIndexed { index, todo ->
+                    Text(
+                        "${index + 1}. ${todo.task}（负责人：${todo.owner.ifBlank { "待明确" }}）",
+                        color = Muted,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+            }
+        }
+        if (summary.topics.isEmpty() && summary.conclusions.isEmpty() && summary.todos.isEmpty()) {
+            Text("暂未提取到结构化要点", color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun MeetingListSummaryItems(label: String, items: List<String>) {
+    if (items.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        items.forEachIndexed { index, item ->
+            Text("${index + 1}. $item", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+        }
     }
 }
 
