@@ -1,17 +1,26 @@
 package dev.remote.terminal.jarvis.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,12 +32,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.OffsetMapping
@@ -36,6 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.remote.terminal.data.LocalStore
 import dev.remote.terminal.jarvis.model.ApiChatModel
 import kotlinx.coroutines.CancellationException
@@ -43,6 +55,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+private val Ink = Color(0xFF0A0F15)
+private val Panel = Color(0xFF121923)
+private val PanelRaised = Color(0xFF192331)
+private val Edge = Color(0xFF283646)
+private val White = Color(0xFFEAF0F6)
+private val Muted = Color(0xFF91A0B2)
+private val Mint = Color(0xFF83E2BD)
+private val Coral = Color(0xFFFF8278)
 
 @Composable
 internal fun JarvisModelApiSettings(store: LocalStore, onFormState: (dirty: Boolean, busy: Boolean) -> Unit) {
@@ -118,62 +139,141 @@ internal fun JarvisModelApiSettings(store: LocalStore, onFormState: (dirty: Bool
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("API 模式会把本轮请求、召回的记忆和相关 App 状态发送给所配置的模型服务。")
-        OutlinedTextField(
-            value = url, onValueChange = { url = it; status = "" }, enabled = !busy,
-            label = { Text("API Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-        )
-        OutlinedTextField(
-            value = model, onValueChange = { model = it; status = "" }, enabled = !busy,
-            label = { Text("模型名称") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = keyInput, onValueChange = { keyInput = it; status = "" }, enabled = !busy,
-            label = { Text("API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            visualTransformation = if (reuseSavedKey && keyInput.isEmpty()) SavedKeyMask else ApiKeyPasswordMask,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit(false) }),
-            supportingText = {
-                Text(when {
-                    reuseSavedKey && keyInput.isEmpty() -> "输入新 Key 可替换。"
-                    reuseSavedKey -> "点击保存后替换已保存的 Key。"
-                    hasSavedKey -> "API 地址已更改，请输入新地址对应的 Key。"
-                    else -> "尚未保存 API Key。"
-                })
+    val tfColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Mint,
+        unfocusedBorderColor = Edge,
+        focusedLabelColor = Mint,
+        unfocusedLabelColor = Muted,
+        focusedTextColor = White,
+        unfocusedTextColor = White,
+        cursorColor = Mint
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = Panel,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Edge)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("模型 API 服务接入", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text("API 模式会把本轮请求、召回的记忆与相关状态发送给所配置的服务端点。", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
             }
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { submit(false) }, enabled = !busy) { Text("保存 API 配置") }
-            TextButton(onClick = { submit(true) }, enabled = !busy) { Text("测试连接") }
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it; status = "" },
+                enabled = !busy,
+                label = { Text("API Base URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                colors = tfColors
+            )
+            OutlinedTextField(
+                value = model,
+                onValueChange = { model = it; status = "" },
+                enabled = !busy,
+                label = { Text("模型名称") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = tfColors
+            )
+            OutlinedTextField(
+                value = keyInput,
+                onValueChange = { keyInput = it; status = "" },
+                enabled = !busy,
+                label = { Text("API Key") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                visualTransformation = if (reuseSavedKey && keyInput.isEmpty()) SavedKeyMask else ApiKeyPasswordMask,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit(false) }),
+                supportingText = {
+                    Text(
+                        when {
+                            reuseSavedKey && keyInput.isEmpty() -> "输入新 Key 可替换。"
+                            reuseSavedKey -> "点击保存后替换已保存的 Key。"
+                            hasSavedKey -> "API 地址已更改，请输入新地址对应的 Key。"
+                            else -> "尚未保存 API Key。"
+                        },
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
+                },
+                colors = tfColors
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = { submit(false) },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)
+                ) {
+                    Text("保存 API 配置", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = { submit(true) },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Edge),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = White)
+                ) {
+                    Text("测试连接", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            if (status.isNotBlank()) {
+                val isError = status.contains("失败") || status.contains("无法") || status.contains("请")
+                Text(
+                    status,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = if (isError) Coral else Mint,
+                    fontSize = 12.sp
+                )
+            }
+            if (hasSavedKey) {
+                TextButton(
+                    onClick = {
+                        store.clearJarvisModelApiKey()
+                        hasSavedKey = false
+                        keyInput = ""
+                        status = "本机已保存的 API Key 已清除。"
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("清除已保存的 API Key", color = Coral, fontSize = 12.sp)
+                }
+            }
         }
-        if (status.isNotBlank()) {
-            Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodySmall)
-        }
-        TextButton(
-            onClick = {
-                store.clearJarvisModelApiKey()
-                hasSavedKey = false
-                keyInput = ""
-                status = "本机已保存的 API Key 已清除。"
-            },
-            enabled = !busy && hasSavedKey
-        ) { Text("清除已保存的 Key") }
     }
     testResult?.let { result ->
         AlertDialog(
             onDismissRequest = { if (!result.running) testResult = null },
-            title = { Text(result.title) },
+            containerColor = Panel,
+            title = { Text(result.title, color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (result.running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    if (result.running) CircularProgressIndicator(Modifier.size(20.dp), color = Mint, strokeWidth = 2.dp)
                     Text(result.detail, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodyMedium)
+                        color = Muted, fontSize = 13.sp)
                 }
             },
-            confirmButton = { if (!result.running) TextButton(onClick = { testResult = null }) { Text("知道了") } }
+            confirmButton = {
+                if (!result.running) {
+                    TextButton(onClick = { testResult = null }) {
+                        Text("知道了", color = Mint, fontSize = 13.sp)
+                    }
+                }
+            }
         )
     }
 }
@@ -193,3 +293,4 @@ private val SavedKeyMask = VisualTransformation { text ->
 }
 
 private data class TestResult(val title: String, val detail: String, val running: Boolean = false)
+

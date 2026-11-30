@@ -91,9 +91,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
@@ -134,12 +137,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -7086,6 +7092,283 @@ private fun PadWorkspace(
 }
 
 @Composable
+private fun settingsTextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Mint,
+    unfocusedBorderColor = Edge,
+    focusedLabelColor = Mint,
+    unfocusedLabelColor = Muted,
+    cursorColor = Mint,
+    focusedTextColor = White,
+    unfocusedTextColor = White
+)
+
+@Composable
+private fun settingsSliderColors() = SliderDefaults.colors(
+    thumbColor = Mint,
+    activeTrackColor = Mint,
+    inactiveTrackColor = Edge
+)
+
+@Composable
+private fun settingsSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = Ink,
+    checkedTrackColor = Mint,
+    uncheckedThumbColor = Muted,
+    uncheckedTrackColor = Edge
+)
+
+@Composable
+private fun SettingsCard(
+    modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(14.dp),
+    borderColor: Color = Edge,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = Panel,
+        shape = shape,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun SettingsCardHeader(
+    title: String,
+    description: String? = null,
+    badge: String? = null,
+    badgeContent: @Composable (() -> Unit)? = null
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(title, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (badgeContent != null) {
+                badgeContent()
+            } else if (!badge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .background(PanelRaised, RoundedCornerShape(6.dp))
+                        .border(1.dp, Edge, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(badge, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+        if (!description.isNullOrBlank()) {
+            Text(description, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    description: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            if (!description.isNullOrBlank()) {
+                Text(description, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = settingsSwitchColors()
+        )
+    }
+}
+
+@Composable
+private fun <T> SettingsSegmentedTab(
+    items: List<Pair<T, String>>,
+    selectedItem: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = PanelRaised,
+        border = BorderStroke(1.dp, Edge)
+    ) {
+        Row(
+            modifier = Modifier.padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items.forEach { (key, label) ->
+                val isSelected = key == selectedItem
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (isSelected) Mint.copy(alpha = 0.18f) else Color.Transparent)
+                        .border(1.dp, if (isSelected) Mint else Color.Transparent, RoundedCornerShape(9.dp))
+                        .clickable { onSelect(key) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) Mint else Muted,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsChoicePill(
+    selected: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        color = if (selected) Mint.copy(alpha = 0.18f) else PanelRaised,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (selected) Mint else Edge),
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)
+    ) {
+        Box(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsRadioCard(
+    title: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        color = if (selected) Mint.copy(alpha = 0.08f) else Panel,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (selected) Mint else Edge)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .border(2.dp, if (selected) Mint else Muted.copy(alpha = 0.6f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Mint)
+                    )
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = title,
+                    color = if (selected) White else White.copy(alpha = 0.85f),
+                    fontSize = 14.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                )
+                Text(
+                    text = description,
+                    color = Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    enabled: Boolean = true,
+    coral: Boolean = false,
+    containerColor: Color? = null,
+    textColor: Color? = null,
+) {
+    val bg = containerColor ?: if (coral) Coral else Mint
+    val fg = textColor ?: if (coral || bg == Coral) White else Ink
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(42.dp),
+        shape = RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = bg,
+            contentColor = fg
+        )
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun SettingsSecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    enabled: Boolean = true
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(42.dp),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, Edge),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = White
+        )
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = Mint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
 private fun SettingsScreen(
     store: LocalStore,
     hosts: List<HostProfile> = emptyList(),
@@ -7308,290 +7591,274 @@ private fun SettingsScreen(
                             }
                         }
                         SettingsSection.MODEL -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                androidx.compose.material3.FilterChip(
-                                    selected = !jarvisUsesApi,
-                                    onClick = {
+                            SettingsSegmentedTab(
+                                items = listOf(false to "远端 CLI", true to "模型 API"),
+                                selectedItem = jarvisUsesApi,
+                                onSelect = { isApi ->
+                                    if (isApi) {
+                                        store.saveJarvisUsesModelApi(true)
+                                        jarvisUsesApi = true
+                                    } else {
                                         leaveModelApi {
                                             store.saveJarvisUsesModelApi(false)
                                             jarvisUsesApi = false
                                         }
-                                    },
-                                    label = { Text("远端 CLI") }
-                                )
-                                androidx.compose.material3.FilterChip(
-                                    selected = jarvisUsesApi,
-                                    onClick = { store.saveJarvisUsesModelApi(true); jarvisUsesApi = true },
-                                    label = { Text("模型 API") }
-                                )
-                            }
+                                    }
+                                }
+                            )
                             if (jarvisUsesApi) {
                                 dev.remote.terminal.jarvis.ui.JarvisModelApiSettings(store) { dirty, busy ->
                                     apiDraftDirty = dirty
                                     apiFormBusy = busy
                                 }
-                            }
-                            if (!jarvisUsesApi) {
+                            } else {
                                 val selectedHostLabel = hosts.firstOrNull { it.id == jarvisTargetHostId }?.name ?: "自动/当前主机"
                                 val selectedAgentLabel = agents.firstOrNull { it.command == jarvisTargetAgentCmd }?.name ?: "自动/当前开发者"
-                                Text(
-                                    "选择特定主机下的开发者供贾维斯调用（当前：$selectedHostLabel · $selectedAgentLabel）",
-                                    color = Muted,
-                                    fontSize = 11.sp
-                                )
-                                Text("模型主机", color = Muted, fontSize = 11.sp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    @Composable
-                                    fun ChoicePill(selected: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
-                                        Surface(
-                                            color = if (selected) Mint.copy(alpha = 0.2f) else Panel,
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(1.dp, if (selected) Mint else Edge),
-                                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
-                                        ) {
-                                            Box(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                                content()
-                                            }
-                                        }
-                                    }
-
-                                    val autoSelected = jarvisTargetHostId.isBlank()
-                                    ChoicePill(
-                                        selected = autoSelected,
-                                        onClick = {
-                                            jarvisTargetHostId = ""
-                                            store.saveJarvisTargetHostId("")
-                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetHostId = ""
-                                        }
-                                    ) { Text("自动", color = if (autoSelected) Mint else White, fontSize = 12.sp) }
-                                    hosts.forEach { h ->
-                                        val isSel = jarvisTargetHostId == h.id
-                                        ChoicePill(
-                                            selected = isSel,
+                                SettingsCard {
+                                    SettingsCardHeader(
+                                        title = "模型主机与 CLI 开发者",
+                                        description = "选择特定主机环境下的开发者供贾维斯调用（当前：$selectedHostLabel · $selectedAgentLabel）"
+                                    )
+                                    Text("模型主机", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val autoSelected = jarvisTargetHostId.isBlank()
+                                        SettingsChoicePill(
+                                            selected = autoSelected,
                                             onClick = {
-                                                jarvisTargetHostId = h.id
-                                                store.saveJarvisTargetHostId(h.id)
-                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetHostId = h.id
+                                                jarvisTargetHostId = ""
+                                                store.saveJarvisTargetHostId("")
+                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetHostId = ""
                                             }
-                                        ) { Text("${h.icon} ${h.name}".trim(), color = if (isSel) Mint else White, fontSize = 12.sp) }
-                                    }
-                                }
-                                Text("CLI 入口", color = Muted, fontSize = 11.sp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    @Composable
-                                    fun AgentPill(selected: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
-                                        Surface(
-                                            color = if (selected) Mint.copy(alpha = 0.2f) else Panel,
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(1.dp, if (selected) Mint else Edge),
-                                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
-                                        ) {
-                                            Box(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                                content()
-                                            }
+                                        ) { Text("自动", color = if (autoSelected) Mint else White, fontSize = 12.sp) }
+                                        hosts.forEach { h ->
+                                            val isSel = jarvisTargetHostId == h.id
+                                            SettingsChoicePill(
+                                                selected = isSel,
+                                                onClick = {
+                                                    jarvisTargetHostId = h.id
+                                                    store.saveJarvisTargetHostId(h.id)
+                                                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetHostId = h.id
+                                                }
+                                            ) { Text("${h.icon} ${h.name}".trim(), color = if (isSel) Mint else White, fontSize = 12.sp) }
                                         }
                                     }
-
-                                    val autoAgentSel = jarvisTargetAgentCmd.isBlank()
-                                    AgentPill(
-                                        selected = autoAgentSel,
-                                        onClick = {
-                                            jarvisTargetAgentCmd = ""
-                                            store.saveJarvisTargetAgentCommand("")
-                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetAgentCommand = ""
-                                        }
-                                    ) { Text("自动", color = if (autoAgentSel) Mint else White, fontSize = 12.sp) }
-                                    agents.filter { dev.remote.terminal.jarvis.model.RemoteCliModel.supports(it.command, "") }.forEach { a ->
-                                        val isSel = jarvisTargetAgentCmd == a.command
-                                        AgentPill(
-                                            selected = isSel,
+                                    Text("CLI 入口", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val autoAgentSel = jarvisTargetAgentCmd.isBlank()
+                                        SettingsChoicePill(
+                                            selected = autoAgentSel,
                                             onClick = {
-                                                jarvisTargetAgentCmd = a.command
-                                                store.saveJarvisTargetAgentCommand(a.command)
-                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetAgentCommand = a.command
+                                                jarvisTargetAgentCmd = ""
+                                                store.saveJarvisTargetAgentCommand("")
+                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetAgentCommand = ""
                                             }
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                AgentMark(a.icon, 14.dp)
-                                                Text(a.name, color = if (isSel) Mint else White, fontSize = 12.sp)
+                                        ) { Text("自动", color = if (autoAgentSel) Mint else White, fontSize = 12.sp) }
+                                        agents.filter { dev.remote.terminal.jarvis.model.RemoteCliModel.supports(it.command, "") }.forEach { a ->
+                                            val isSel = jarvisTargetAgentCmd == a.command
+                                            SettingsChoicePill(
+                                                selected = isSel,
+                                                onClick = {
+                                                    jarvisTargetAgentCmd = a.command
+                                                    store.saveJarvisTargetAgentCommand(a.command)
+                                                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetAgentCommand = a.command
+                                                }
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    AgentMark(a.icon, 14.dp)
+                                                    Text(a.name, color = if (isSel) Mint else White, fontSize = 12.sp)
+                                                }
                                             }
                                         }
                                     }
                                 }
 
-                                Text("模型选择", color = Muted, fontSize = 11.sp)
-                                val modelPresets = listOf(
-                                    "" to "默认",
-                                    "Gemini 3.8 Flash" to "Flash 3.8 (极速)",
-                                    "Gemini 4 Hydrogen" to "Hydrogen 4",
-                                    "Gemini 4 Neon" to "Neon 4",
-                                    "Claude Sonnet 5.5" to "Sonnet 5.5",
-                                    "gpt-6-luna" to "Codex 6 Luna",
-                                    "gpt-5.6-luna" to "Codex 5.6 Luna",
-                                    "gpt-5.6-terra" to "Codex 5.6 Terra"
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    modelPresets.forEach { (value, label) ->
-                                        val isSel = jarvisModel == value
-                                        Surface(
-                                            color = if (isSel) Mint.copy(alpha = 0.2f) else Panel,
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(1.dp, if (isSel) Mint else Edge),
-                                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable {
-                                                jarvisModel = value
-                                                store.saveJarvisModel(value)
-                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetModel = value
-                                            }
-                                        ) {
-                                            Box(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                                Text(label, color = if (isSel) Mint else White, fontSize = 12.sp)
-                                            }
+                                SettingsCard {
+                                    SettingsCardHeader(
+                                        title = "模型与思考等级",
+                                        description = "选择预设模型或填入自定义模型名称，并设定推理思考强度。"
+                                    )
+                                    Text("模型预设", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    val modelPresets = listOf(
+                                        "" to "默认",
+                                        "Gemini 3.8 Flash" to "Flash 3.8 (极速)",
+                                        "Gemini 4 Hydrogen" to "Hydrogen 4",
+                                        "Gemini 4 Neon" to "Neon 4",
+                                        "Claude Sonnet 5.5" to "Sonnet 5.5",
+                                        "gpt-6-luna" to "Codex 6 Luna",
+                                        "gpt-5.6-luna" to "Codex 5.6 Luna",
+                                        "gpt-5.6-terra" to "Codex 5.6 Terra"
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        modelPresets.forEach { (value, label) ->
+                                            val isSel = jarvisModel == value
+                                            SettingsChoicePill(
+                                                selected = isSel,
+                                                onClick = {
+                                                    jarvisModel = value
+                                                    store.saveJarvisModel(value)
+                                                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetModel = value
+                                                }
+                                            ) { Text(label, color = if (isSel) Mint else White, fontSize = 12.sp) }
                                         }
                                     }
-                                }
-                                OutlinedTextField(
-                                    value = jarvisModel,
-                                    onValueChange = {
-                                        jarvisModel = it
-                                        store.saveJarvisModel(it)
-                                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetModel = it
-                                    },
-                                    label = { Text("自定义模型名称（留空使用 CLI 默认模型）") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                    OutlinedTextField(
+                                        value = jarvisModel,
+                                        onValueChange = {
+                                            jarvisModel = it
+                                            store.saveJarvisModel(it)
+                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetModel = it
+                                        },
+                                        label = { Text("自定义模型名称（留空使用 CLI 默认模型）") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = settingsTextFieldColors()
+                                    )
 
-                                Text("推理思考等级 (Effort)", color = Muted, fontSize = 11.sp)
-                                val effortPresets = listOf("low" to "低 (极速)", "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "极限", "auto" to "默认")
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    effortPresets.forEach { (value, label) ->
-                                        val isSel = jarvisEffort == value
-                                        Surface(
-                                            color = if (isSel) Mint.copy(alpha = 0.2f) else Panel,
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(1.dp, if (isSel) Mint else Edge),
-                                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable {
-                                                jarvisEffort = value
-                                                store.saveJarvisEffort(value)
-                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetEffort = value
-                                            }
-                                        ) {
-                                            Box(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                                Text(label, color = if (isSel) Mint else White, fontSize = 12.sp)
-                                            }
+                                    Text("推理思考等级 (Effort)", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    val effortPresets = listOf("low" to "低 (极速)", "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "极限", "auto" to "默认")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        effortPresets.forEach { (value, label) ->
+                                            val isSel = jarvisEffort == value
+                                            SettingsChoicePill(
+                                                selected = isSel,
+                                                onClick = {
+                                                    jarvisEffort = value
+                                                    store.saveJarvisEffort(value)
+                                                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.targetEffort = value
+                                                }
+                                            ) { Text(label, color = if (isSel) Mint else White, fontSize = 12.sp) }
                                         }
                                     }
                                 }
                             }
                         }
                         SettingsSection.VOICE -> {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("启用贾维斯语音控制", color = White, fontSize = 13.sp)
-                                    Text("启用麦克风低功耗监听与唤醒词检测，支持放入口袋全盲操", color = Muted, fontSize = 11.sp)
-                                }
-                                val jarvisPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                                    androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-                                ) { permissions ->
-                                    val audioGranted = permissions[android.Manifest.permission.RECORD_AUDIO] == true ||
-                                        androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                    if (audioGranted) {
-                                        localJarvisEnabled = true
-                                        onJarvisEnabledChange?.invoke(true) ?: run {
-                                            store.saveJarvisEnabled(true)
-                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(true)
-                                        }
-                                    } else {
-                                        localJarvisEnabled = false
-                                        onJarvisEnabledChange?.invoke(false) ?: run {
-                                            store.saveJarvisEnabled(false)
-                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(false)
-                                        }
-                                        voiceMessage = "需要麦克风权限才能响应「贾维斯」唤醒"
+                            val jarvisPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                                androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+                            ) { permissions ->
+                                val audioGranted = permissions[android.Manifest.permission.RECORD_AUDIO] == true ||
+                                    androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (audioGranted) {
+                                    localJarvisEnabled = true
+                                    onJarvisEnabledChange?.invoke(true) ?: run {
+                                        store.saveJarvisEnabled(true)
+                                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(true)
                                     }
+                                } else {
+                                    localJarvisEnabled = false
+                                    onJarvisEnabledChange?.invoke(false) ?: run {
+                                        store.saveJarvisEnabled(false)
+                                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(false)
+                                    }
+                                    voiceMessage = "需要麦克风权限才能响应「贾维斯」唤醒"
                                 }
-                                Switch(checked = localJarvisEnabled, onCheckedChange = { wantEnable ->
-                                    voiceMessage = ""
-                                    if (!wantEnable) {
-                                        localJarvisEnabled = false
-                                        onJarvisEnabledChange?.invoke(false) ?: run {
-                                            store.saveJarvisEnabled(false)
-                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(false)
-                                        }
-                                    } else {
-                                        val audioOk = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                        val btOk = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
-                                            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                        if (audioOk && btOk) {
-                                            localJarvisEnabled = true
-                                            onJarvisEnabledChange?.invoke(true) ?: run {
-                                                store.saveJarvisEnabled(true)
-                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(true)
+                            }
+
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "语音交互控制",
+                                    description = "启用麦克风低功耗监听与唤醒词识别，支持放入口袋全盲操。"
+                                )
+                                SettingsSwitchRow(
+                                    title = "启用贾维斯语音控制",
+                                    description = "持续在后台监听唤醒词并在唤醒后执行语音命令",
+                                    checked = localJarvisEnabled,
+                                    onCheckedChange = { wantEnable ->
+                                        voiceMessage = ""
+                                        if (!wantEnable) {
+                                            localJarvisEnabled = false
+                                            onJarvisEnabledChange?.invoke(false) ?: run {
+                                                store.saveJarvisEnabled(false)
+                                                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(false)
                                             }
                                         } else {
-                                            val reqs = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
-                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                                                reqs.add(android.Manifest.permission.BLUETOOTH_CONNECT)
+                                            val audioOk = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            val btOk = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+                                                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            if (audioOk && btOk) {
+                                                localJarvisEnabled = true
+                                                onJarvisEnabledChange?.invoke(true) ?: run {
+                                                    store.saveJarvisEnabled(true)
+                                                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(true)
+                                                }
+                                            } else {
+                                                val reqs = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
+                                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                                    reqs.add(android.Manifest.permission.BLUETOOTH_CONNECT)
+                                                }
+                                                jarvisPermissionLauncher.launch(reqs.toTypedArray())
                                             }
-                                            jarvisPermissionLauncher.launch(reqs.toTypedArray())
                                         }
                                     }
-                                })
-                            }
-                            if (voiceMessage.isNotBlank()) Text(voiceMessage, color = Coral, fontSize = 12.sp)
-                            if (localJarvisEnabled) {
-                                val jarvisDiagStatus by dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.diagnosticStatus.collectAsState()
-                                OutlinedTextField(
-                                    value = jarvisWakeWord,
-                                    onValueChange = {
-                                        jarvisWakeWord = it
-                                        store.saveJarvisWakeWord(it)
-                                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.wakeWord = it
-                                    },
-                                    label = { Text("唤醒词 (默认：贾维斯)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                Text(
-                                    "监听状态：$jarvisDiagStatus",
-                                    color = Mint,
-                                    fontSize = 11.sp
-                                )
-
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("蓝牙耳机 SCO 通话通道", color = White, fontSize = 13.sp)
-                                        Text("仅在拾音时短暂开启蓝牙通道，播报使用高清媒体通道稳定音量", color = Muted, fontSize = 11.sp)
-                                    }
-                                    Switch(checked = jarvisBluetoothSco, onCheckedChange = {
-                                        jarvisBluetoothSco = it
-                                        store.saveJarvisBluetoothSco(it)
-                                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.bluetoothScoEnabled = it
-                                    })
+                                if (voiceMessage.isNotBlank()) {
+                                    Text(voiceMessage, color = Coral, fontSize = 12.sp)
                                 }
-
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("任务完成主动耳语通报", color = White, fontSize = 13.sp)
-                                        Text("开发任务执行完毕退出时，耳机主动汇报完成状态", color = Muted, fontSize = 11.sp)
+                                if (localJarvisEnabled) {
+                                    val jarvisDiagStatus by dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.diagnosticStatus.collectAsState()
+                                    OutlinedTextField(
+                                        value = jarvisWakeWord,
+                                        onValueChange = {
+                                            jarvisWakeWord = it
+                                            store.saveJarvisWakeWord(it)
+                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.wakeWord = it
+                                        },
+                                        label = { Text("唤醒词 (默认：贾维斯)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = settingsTextFieldColors()
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(Mint))
+                                        Text("监听状态：$jarvisDiagStatus", color = Mint, fontSize = 12.sp)
                                     }
-                                    Switch(checked = jarvisNotifyFinished, onCheckedChange = {
-                                        jarvisNotifyFinished = it
-                                        store.saveJarvisNotifyFinished(it)
-                                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.notifyOnTaskFinished = it
-                                    })
+                                    SettingsSecondaryButton(
+                                        text = "测试唤醒与发音",
+                                        onClick = { dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.triggerManualWake(speakTestPhrase = true) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        icon = Icons.Default.Mic
+                                    )
+                                }
+                            }
+
+                            if (localJarvisEnabled) {
+                                SettingsCard {
+                                    SettingsCardHeader(
+                                        title = "音频通道与通报",
+                                        description = "管理耳机蓝牙通话通道与开发任务结束后的主动播报通知。"
+                                    )
+                                    SettingsSwitchRow(
+                                        title = "蓝牙耳机 SCO 通话通道",
+                                        description = "仅在拾音时短暂开启蓝牙 SCO，播报使用高清媒体通道确保清晰稳定音量",
+                                        checked = jarvisBluetoothSco,
+                                        onCheckedChange = {
+                                            jarvisBluetoothSco = it
+                                            store.saveJarvisBluetoothSco(it)
+                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.bluetoothScoEnabled = it
+                                        }
+                                    )
+                                    SettingsSwitchRow(
+                                        title = "任务完成主动耳语通报",
+                                        description = "后台开发任务执行完毕退出时，耳机主动汇报完成状态与执行结果",
+                                        checked = jarvisNotifyFinished,
+                                        onCheckedChange = {
+                                            jarvisNotifyFinished = it
+                                            store.saveJarvisNotifyFinished(it)
+                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.notifyOnTaskFinished = it
+                                        }
+                                    )
                                 }
 
                                 var cloudAsrEnabled by remember(store) { mutableStateOf(store.loadJarvisCloudAsrEnabled()) }
@@ -7601,223 +7868,396 @@ private fun SettingsScreen(
                                 var cloudAsrKeyInput by remember { mutableStateOf("") }
                                 var cloudAsrStatus by remember { mutableStateOf("") }
 
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("混合云端高精度对话识别 (Whisper / SenseVoice)", color = White, fontSize = 13.sp)
-                                        Text("唤醒继续使用端侧极速模型；唤醒后对话优先走云端热词识别，断网自动回退本地", color = Muted, fontSize = 11.sp)
-                                    }
-                                    Switch(checked = cloudAsrEnabled, onCheckedChange = {
-                                        cloudAsrEnabled = it
-                                        store.saveJarvisCloudAsrEnabled(it)
-                                    })
-                                }
-                                if (cloudAsrEnabled) {
-                                    OutlinedTextField(
-                                        value = cloudAsrUrl,
-                                        onValueChange = { cloudAsrUrl = it; cloudAsrStatus = "" },
-                                        label = { Text("ASR API Base URL (如 SiliconFlow / Groq / OpenAI)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
+                                SettingsCard {
+                                    SettingsCardHeader(
+                                        title = "混合云端语音识别 (ASR)",
+                                        description = "唤醒使用端侧模型；唤醒后对话优先走云端热词识别，断网自动回退本地。"
                                     )
-                                    OutlinedTextField(
-                                        value = cloudAsrModel,
-                                        onValueChange = { cloudAsrModel = it; cloudAsrStatus = "" },
-                                        label = { Text("ASR 模型 (如 FunAudioLLM/SenseVoiceSmall / whisper-1)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
+                                    SettingsSwitchRow(
+                                        title = "启用云端高精度识别 (Whisper / SenseVoice)",
+                                        description = "提高复杂指令与英文编程专业词汇的识别精度",
+                                        checked = cloudAsrEnabled,
+                                        onCheckedChange = {
+                                            cloudAsrEnabled = it
+                                            store.saveJarvisCloudAsrEnabled(it)
+                                        }
                                     )
-                                    OutlinedTextField(
-                                        value = cloudAsrKeyInput,
-                                        onValueChange = { cloudAsrKeyInput = it; cloudAsrStatus = "" },
-                                        label = { Text(if (cloudAsrHasKey) "ASR API Key (已加密保存，留空不修改)" else "ASR API Key") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilledTonalButton(onClick = {
-                                            store.saveJarvisCloudAsr(cloudAsrUrl, cloudAsrModel, cloudAsrKeyInput)
-                                            if (cloudAsrKeyInput.isNotBlank()) cloudAsrHasKey = true
-                                            cloudAsrKeyInput = ""
-                                            cloudAsrStatus = "混合云端 ASR 配置已保存"
-                                        }) { Text("保存 ASR 配置") }
-                                        if (cloudAsrHasKey) {
-                                            TextButton(onClick = {
-                                                store.clearJarvisCloudAsrKey()
-                                                cloudAsrHasKey = false
-                                                cloudAsrKeyInput = ""
-                                                cloudAsrStatus = "已清除 ASR API Key"
-                                            }) { Text("清除 Key") }
+                                    if (cloudAsrEnabled) {
+                                        OutlinedTextField(
+                                            value = cloudAsrUrl,
+                                            onValueChange = { cloudAsrUrl = it; cloudAsrStatus = "" },
+                                            label = { Text("ASR API Base URL (如 SiliconFlow / Groq / OpenAI)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = settingsTextFieldColors()
+                                        )
+                                        OutlinedTextField(
+                                            value = cloudAsrModel,
+                                            onValueChange = { cloudAsrModel = it; cloudAsrStatus = "" },
+                                            label = { Text("ASR 模型 (如 FunAudioLLM/SenseVoiceSmall / whisper-1)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = settingsTextFieldColors()
+                                        )
+                                        OutlinedTextField(
+                                            value = cloudAsrKeyInput,
+                                            onValueChange = { cloudAsrKeyInput = it; cloudAsrStatus = "" },
+                                            label = { Text(if (cloudAsrHasKey) "ASR API Key (已加密保存，留空不修改)" else "ASR API Key") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = settingsTextFieldColors()
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            SettingsPrimaryButton(
+                                                text = "保存 ASR 配置",
+                                                onClick = {
+                                                    store.saveJarvisCloudAsr(cloudAsrUrl, cloudAsrModel, cloudAsrKeyInput)
+                                                    if (cloudAsrKeyInput.isNotBlank()) cloudAsrHasKey = true
+                                                    cloudAsrKeyInput = ""
+                                                    cloudAsrStatus = "混合云端 ASR 配置已保存"
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (cloudAsrHasKey) {
+                                                SettingsSecondaryButton(
+                                                    text = "清除 Key",
+                                                    onClick = {
+                                                        store.clearJarvisCloudAsrKey()
+                                                        cloudAsrHasKey = false
+                                                        cloudAsrKeyInput = ""
+                                                        cloudAsrStatus = "已清除 ASR API Key"
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                        if (cloudAsrStatus.isNotBlank()) {
+                                            Text(cloudAsrStatus, color = Mint, fontSize = 12.sp)
                                         }
                                     }
-                                    if (cloudAsrStatus.isNotBlank()) {
-                                        Text(cloudAsrStatus, color = Mint, fontSize = 11.sp)
-                                    }
-                                }
-
-                                FilledTonalButton(
-                                    onClick = {
-                                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.triggerManualWake(speakTestPhrase = true)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("测试唤醒与发音")
                                 }
                             }
                         }
                         SettingsSection.SYNC -> {
-                            OutlinedTextField(draftSyncUrl, { draftSyncUrl = it }, label = { Text("同步服务地址") }, placeholder = { Text("https://地址:端口") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Text(when {
-                                offlineMode -> "离线模式（仅本机独立使用）"
-                                syncUsername.isBlank() -> "未登录"
-                                else -> "当前账号：$syncUsername"
-                            }, color = Muted, fontSize = 12.sp)
-                            FilledTonalButton(onClick = { saveSyncAddress(); onLogin() }, modifier = Modifier.fillMaxWidth()) { Text("登录同步账号") }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("离线模式", color = White, fontSize = 13.sp)
-                                    Text("开启后仅本机独立使用，不进行任何服务器同步。", color = Muted, fontSize = 11.sp)
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "同步服务器地址",
+                                    description = "配置云端多端同步服务器地址并登录账号，支持多端会话与配置实时漫游。"
+                                )
+                                OutlinedTextField(
+                                    value = draftSyncUrl,
+                                    onValueChange = { draftSyncUrl = it },
+                                    label = { Text("同步服务地址") },
+                                    placeholder = { Text("https://地址:端口") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = settingsTextFieldColors()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        when {
+                                            offlineMode -> "离线模式（仅本机独立使用）"
+                                            syncUsername.isBlank() -> "当前未登录同步账号"
+                                            else -> "当前账号：$syncUsername"
+                                        },
+                                        color = if (syncUsername.isNotBlank() && !offlineMode) Mint else Muted,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
-                                Switch(checked = offlineMode, onCheckedChange = onOfflineModeChange)
+                                SettingsPrimaryButton(
+                                    text = "登录同步账号",
+                                    onClick = { saveSyncAddress(); onLogin() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    icon = Icons.Default.Refresh
+                                )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("跨设备自动同步", color = White, fontSize = 13.sp)
-                                    Text("默认关闭，仅控制本机；主机配置手动保存仍会上传。", color = Muted, fontSize = 11.sp)
+
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "同步模式与策略",
+                                    description = "控制数据同步频率与离线状态。"
+                                )
+                                SettingsSwitchRow(
+                                    title = "离线模式",
+                                    description = "开启后仅本机独立使用，不进行任何网络同步",
+                                    checked = offlineMode,
+                                    onCheckedChange = onOfflineModeChange
+                                )
+                                SettingsSwitchRow(
+                                    title = "跨设备自动同步",
+                                    description = "后台定时自动拉取更新；主机配置手动保存仍会上传",
+                                    checked = autoSyncEnabled,
+                                    onCheckedChange = onAutoSyncEnabledChange
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val syncInterval = ((draftSyncInterval / 5f).roundToInt() * 5).coerceIn(5, 300)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("自动同步周期", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Text("${syncInterval} 秒", color = Mint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Slider(
+                                        value = draftSyncInterval,
+                                        onValueChange = { draftSyncInterval = it },
+                                        onValueChangeFinished = { onSyncIntervalSecondsChange(((draftSyncInterval / 5f).roundToInt() * 5).coerceIn(5, 300)) },
+                                        valueRange = 5f..300f,
+                                        steps = 58,
+                                        colors = settingsSliderColors()
+                                    )
                                 }
-                                Switch(checked = autoSyncEnabled, onCheckedChange = onAutoSyncEnabledChange)
                             }
-                            Text("自动同步周期：${((draftSyncInterval / 5f).roundToInt() * 5).coerceIn(5, 300)} 秒", color = White, fontSize = 13.sp)
-                            Slider(
-                                value = draftSyncInterval,
-                                onValueChange = { draftSyncInterval = it },
-                                onValueChangeFinished = { onSyncIntervalSecondsChange(((draftSyncInterval / 5f).roundToInt() * 5).coerceIn(5, 300)) },
-                                valueRange = 5f..300f,
-                                steps = 58,
-                            )
                         }
                         SettingsSection.SSH -> {
-                            Text("生成本机密钥后，将公钥添加到服务器用户的 ~/.ssh/authorized_keys。连接时会优先尝试密钥认证。", color = Muted, fontSize = 12.sp)
-                            if (publicKey == null) {
-                                FilledTonalButton(enabled = !generating, onClick = {
-                                    generating = true
-                                    scope.launch {
-                                        val result = withContext(Dispatchers.IO) { runCatching { store.generateSshKey() } }
-                                        result.onSuccess { publicKey = it; keyMessage = "密钥已生成" }
-                                            .onFailure { keyMessage = "生成失败：${it.localizedMessage ?: "未知错误"}" }
-                                        generating = false
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "本机 SSH 密钥对",
+                                    description = "生成本机密钥后，将公钥添加到服务器用户的 ~/.ssh/authorized_keys。连接时会优先尝试密钥免密认证。"
+                                )
+                                if (publicKey == null) {
+                                    SettingsPrimaryButton(
+                                        text = if (generating) "正在生成密钥…" else "生成本机密钥",
+                                        onClick = {
+                                            generating = true
+                                            scope.launch {
+                                                val result = withContext(Dispatchers.IO) { runCatching { store.generateSshKey() } }
+                                                result.onSuccess { publicKey = it; keyMessage = "密钥已生成" }
+                                                    .onFailure { keyMessage = "生成失败：${it.localizedMessage ?: "未知错误"}" }
+                                                generating = false
+                                            }
+                                        },
+                                        enabled = !generating,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        icon = Icons.Default.Dns
+                                    )
+                                } else {
+                                    Surface(
+                                        color = PanelRaised,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, Edge),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = publicKey.orEmpty(),
+                                            color = White.copy(alpha = 0.9f),
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
                                     }
-                                }) { Text(if (generating) "正在生成…" else "生成本机密钥") }
-                            } else {
-                                Text(publicKey.orEmpty(), color = Muted, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                FilledTonalButton(onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("SSH 公钥", publicKey.orEmpty()))
-                                    keyMessage = "公钥已复制"
-                                }) { Text("复制公钥") }
+                                    SettingsPrimaryButton(
+                                        text = "复制公钥",
+                                        onClick = {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("SSH 公钥", publicKey.orEmpty()))
+                                            keyMessage = "公钥已复制到剪贴板"
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        icon = Icons.Default.ContentCopy
+                                    )
+                                }
+                                if (keyMessage.isNotEmpty()) {
+                                    Text(keyMessage, color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
                             }
-                            if (keyMessage.isNotEmpty()) Text(keyMessage, color = Mint, fontSize = 12.sp)
+
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "配置指引",
+                                    description = "1. 点击「复制公钥」将公钥复制到剪贴板。\n2. 在服务器终端执行：\n   mkdir -p ~/.ssh && chmod 700 ~/.ssh\n   echo '复制的公钥' >> ~/.ssh/authorized_keys\n   chmod 600 ~/.ssh/authorized_keys\n3. 之后新建或连接主机时即可无需密码自动鉴权登录。"
+                                )
+                            }
                         }
                         SettingsSection.TERMINAL -> {
-                            Text("开发者额度", color = White, fontWeight = FontWeight.SemiBold)
-                            val quotaSeconds = ((draftQuotaInterval / 5f).roundToInt() * 5).coerceIn(15, 300)
-                            Text("刷新周期 ${quotaSeconds} 秒", color = White, fontSize = 13.sp)
-                            Slider(
-                                value = draftQuotaInterval,
-                                onValueChange = { draftQuotaInterval = it },
-                                onValueChangeFinished = { onQuotaIntervalChange(((draftQuotaInterval / 5f).roundToInt() * 5).coerceIn(15, 300)) },
-                                valueRange = 15f..300f,
-                                steps = 56,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text("自动回车", color = White, fontWeight = FontWeight.SemiBold)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("对默认“是”或选中允许的确认提示自动回车", color = White, fontSize = 13.sp)
-                                    Text("断线时暂停倒计时，恢复连接后重新等待；[y/N] 等默认否的提示需要手动确认", color = Muted, fontSize = 11.sp)
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "自动回车确认",
+                                    description = "对命令行输出中默认“是”或预选中允许的确认提示自动执行回车确认。"
+                                )
+                                SettingsSwitchRow(
+                                    title = "启用自动回车",
+                                    description = "断线时暂停倒计时，恢复后重新等待；[y/N] 等默认否的提示需手动确认",
+                                    checked = enabled,
+                                    onCheckedChange = onEnabledChange
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val delaySec = draftDelay.roundToInt()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("倒计时延迟", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Text("${delaySec} 秒", color = Mint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Slider(
+                                        value = draftDelay,
+                                        onValueChange = { draftDelay = it },
+                                        onValueChangeFinished = { onDelaySecondsChange(draftDelay.roundToInt().coerceIn(1, 30)) },
+                                        valueRange = 1f..30f,
+                                        steps = 28,
+                                        colors = settingsSliderColors()
+                                    )
                                 }
-                                Switch(checked = enabled, onCheckedChange = onEnabledChange)
+                                Text("倒计时期间在终端中手动输入任何内容将自动取消倒计时。", color = Muted, fontSize = 11.sp)
                             }
-                            Text("延迟 ${draftDelay.roundToInt()} 秒", color = White, fontSize = 13.sp)
-                            Slider(
-                                value = draftDelay,
-                                onValueChange = { draftDelay = it },
-                                onValueChangeFinished = { onDelaySecondsChange(draftDelay.roundToInt().coerceIn(1, 30)) },
-                                valueRange = 1f..30f,
-                                steps = 28,
-                            )
-                            Text("倒计时期间手动输入或操作会取消自动回车。", color = Muted, fontSize = 11.sp)
+
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "开发者额度监控",
+                                    description = "定期读取并统计远程服务器上各 AI 开发者的 Token 额度与可用状态。"
+                                )
+                                val quotaSeconds = ((draftQuotaInterval / 5f).roundToInt() * 5).coerceIn(15, 300)
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("刷新周期", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Text("${quotaSeconds} 秒", color = Mint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Slider(
+                                        value = draftQuotaInterval,
+                                        onValueChange = { draftQuotaInterval = it },
+                                        onValueChangeFinished = { onQuotaIntervalChange(((draftQuotaInterval / 5f).roundToInt() * 5).coerceIn(15, 300)) },
+                                        valueRange = 15f..300f,
+                                        steps = 56,
+                                        colors = settingsSliderColors()
+                                    )
+                                }
+                            }
                         }
                         SettingsSection.AUTO_CONFIRM_RECORDS -> AutoConfirmRecordsSettings()
                         SettingsSection.LAYOUT -> {
                             var draftDeviceLayoutMode by remember(deviceLayoutMode) { mutableStateOf(deviceLayoutMode) }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(Panel)
-                                    .border(1.dp, Edge, RoundedCornerShape(24.dp))
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                val options = listOf(
-                                    "auto" to "自动检测",
-                                    "pad" to "Pad 模式",
-                                    "phone" to "手机模式"
+                            val effectiveIsPad = when (draftDeviceLayoutMode) {
+                                "pad" -> true
+                                "phone" -> false
+                                else -> isTablet
+                            }
+
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "界面布局模式",
+                                    description = "针对当前设备屏幕尺寸与使用习惯，选择最适合的多任务界面呈现方式。"
                                 )
-                                options.forEach { (mode, label) ->
-                                    val selected = draftDeviceLayoutMode == mode
+                            }
+
+                            val layoutOptions = listOf(
+                                Triple(
+                                    "auto",
+                                    "自动检测",
+                                    if (isTablet) "当前检测为平板 / 宽屏设备：自动启用 PC 端双栏与平铺多会话布局。"
+                                    else "当前检测为手机设备：自动启用紧凑单栏与滑动切换模式。"
+                                ),
+                                Triple(
+                                    "pad",
+                                    "Pad 模式 (平板/宽屏)",
+                                    "强制开启 PC 端双栏侧边栏、工作区直连以及平铺/多标签交互体验，充分利用屏幕宽度。"
+                                ),
+                                Triple(
+                                    "phone",
+                                    "手机模式 (紧凑单栏)",
+                                    "强制采用单栏紧凑视图与独立工作区导航，专为单手握持与移动端竖屏操作设计。"
+                                )
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                layoutOptions.forEach { (mode, title, desc) ->
+                                    val isSelected = draftDeviceLayoutMode == mode
+                                    SettingsRadioCard(
+                                        title = title,
+                                        description = desc,
+                                        selected = isSelected,
+                                        onClick = {
+                                            draftDeviceLayoutMode = mode
+                                            onDeviceLayoutModeChange(mode)
+                                        }
+                                    )
+                                }
+                            }
+
+                            SettingsCard {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .background(if (selected) Mint else Color.Transparent)
-                                            .clickable {
-                                                draftDeviceLayoutMode = mode
-                                                onDeviceLayoutModeChange(mode)
-                                            }
-                                            .padding(vertical = 9.dp),
+                                            .size(36.dp)
+                                            .background(Mint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
+                                        Icon(Icons.Default.GridView, contentDescription = null, tint = Mint, modifier = Modifier.size(19.dp))
+                                    }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("当前生效布局", color = Muted, fontSize = 11.sp)
                                         Text(
-                                            text = label,
-                                            color = if (selected) Ink else White,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 12.sp,
-                                            maxLines = 1
+                                            if (effectiveIsPad) "Pad 双栏工作区模式" else "手机紧凑单栏模式",
+                                            color = Mint,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }
                             }
-                            Text(
-                                text = when (draftDeviceLayoutMode) {
-                                    "pad" -> "已强制开启 Pad 模式：启用 PC 端双栏侧边栏、工作区直接连接及平铺/标签交互。"
-                                    "phone" -> "已强制开启手机模式：采用单栏紧凑视图与独立工作区导航。"
-                                    else -> if (isTablet) "当前设备识别为 Pad / 平板设备（宽屏），自动使用 PC 布局与交互。" else "当前设备识别为手机，自动使用单栏模式。"
-                                },
-                                color = Mint,
-                                fontSize = 11.sp
-                            )
                         }
                         SettingsSection.BACKGROUND -> {
                             val isIgnoringBattery = remember { mutableStateOf(TerminalKeepAliveService.isIgnoringBatteryOptimizations(context)) }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("无限制后台运行 / 忽略电池优化", color = White, fontSize = 13.sp)
-                                    Text(
-                                        if (isIgnoringBattery.value) "系统已允许无限制后台运行，熄屏后终端与自动确认持续生效。"
-                                        else "系统可能会在手机熄屏后冻结网络或限制后台定时器，建议开启以保证熄屏自动确认。",
-                                        color = if (isIgnoringBattery.value) Mint else Coral, fontSize = 11.sp
-                                    )
-                                }
-                                if (!isIgnoringBattery.value) {
-                                    FilledTonalButton(onClick = {
-                                        TerminalKeepAliveService.requestIgnoreBatteryOptimizations(context)
-                                    }) {
-                                        Text("去设置")
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "无限制后台运行 / 忽略电池优化",
+                                    description = "保证手机息屏后终端长连接、定时同步与自动确认持续生效，防止系统冻结网络或杀死后台服务。"
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isIgnoringBattery.value) Mint else Coral)
+                                        )
+                                        Text(
+                                            if (isIgnoringBattery.value) "系统已允许无限制后台运行" else "当前受系统电池优化限制",
+                                            color = if (isIgnoringBattery.value) Mint else Coral,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
                                     }
-                                } else {
-                                    Text("已允许", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    if (!isIgnoringBattery.value) {
+                                        SettingsPrimaryButton(
+                                            text = "去设置",
+                                            onClick = { TerminalKeepAliveService.requestIgnoreBatteryOptimizations(context) }
+                                        )
+                                    }
                                 }
+                            }
+
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "系统保活建议",
+                                    description = "部分厂商系统会在手机息屏后冻结第三方后台应用网络或清理后台。如需确保任务夜间或熄屏不中断：\n1. 授予上述「忽略电池优化」权限。\n2. 在手机多任务卡片视图中，将本应用下滑加锁锁定。\n3. 允许应用后台自启动与网络权限。"
+                                )
                             }
                         }
                         SettingsSection.WECHAT_CONTACTS -> WechatFriendOpenIdSettings(store)
@@ -7838,31 +8278,90 @@ private enum class SettingsSection(val title: String) {
 @Composable
 private fun AutoConfirmRecordsSettings() {
     var records by remember { mutableStateOf(dev.remote.terminal.ssh.AutoConfirmEngine.loadDecisionRecords()) }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("自动确认的问题与选择，最多保留 200 条。", color = Muted, fontSize = 12.sp)
-            Row {
-                TextButton(onClick = { records = dev.remote.terminal.ssh.AutoConfirmEngine.loadDecisionRecords() }) {
-                    Text("刷新", color = Mint)
-                }
-                TextButton(onClick = { dev.remote.terminal.ssh.AutoConfirmEngine.clearDecisionRecords(); records = emptyList() }) {
-                    Text("清空", color = Coral)
-                }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SettingsCard {
+            SettingsCardHeader(
+                title = "自动确认决策记录",
+                description = "记录开发会话中已自动确认的高危/操作提示与选择，最多保留 200 条。",
+                badge = "${records.size} 条"
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SettingsSecondaryButton(
+                    text = "刷新",
+                    onClick = { records = dev.remote.terminal.ssh.AutoConfirmEngine.loadDecisionRecords() },
+                    icon = Icons.Default.Refresh,
+                    modifier = Modifier.weight(1f)
+                )
+                SettingsSecondaryButton(
+                    text = "清空记录",
+                    onClick = { dev.remote.terminal.ssh.AutoConfirmEngine.clearDecisionRecords(); records = emptyList() },
+                    icon = Icons.Default.DeleteOutline,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         if (records.isEmpty()) {
-            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                Text("暂无自动确认记录。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 13.sp)
+            SettingsCard {
+                Text("暂无自动确认记录。", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 13.sp)
             }
         } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(records, key = { it.id }) { record ->
-                    Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(record.taskName.ifBlank { "未命名任务" }, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${record.promptType} · ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(record.createdAt))}", color = Muted, fontSize = 11.sp)
-                            Text("问题：${record.prompt}", color = White, fontSize = 12.sp)
-                            Text("选择：${record.selection}", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Surface(
+                        color = Panel,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Edge)
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    record.taskName.ifBlank { "未命名任务" },
+                                    color = White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    Modifier
+                                        .background(Mint.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Text(record.promptType, color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            Text(
+                                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(record.createdAt)),
+                                color = Muted,
+                                fontSize = 11.sp
+                            )
+                            Surface(
+                                color = PanelRaised,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text("问题：${record.prompt}", color = White.copy(alpha = 0.9f), fontSize = 12.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("自动选择：", color = Muted, fontSize = 12.sp)
+                                        Text(record.selection, color = Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -7879,57 +8378,119 @@ private fun DownloadHistorySettings(store: LocalStore) {
     var previewing by remember { mutableStateOf<DownloadPreviewFile?>(null) }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("已下载到本机的文件记录（最多保留 100 条）。可再次预览或通过微信分享面板转发。", color = Muted, fontSize = 12.sp)
+        SettingsCard {
+            SettingsCardHeader(
+                title = "已下载文件",
+                description = "已下载到本机的文件记录（最多保留 100 条）。可直接预览或通过微信分享面板转发给好友。",
+                badge = "${records.size} 个文件"
+            )
+        }
+
         if (records.isEmpty()) {
-            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                Text("还没有下载记录。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 13.sp)
+            SettingsCard {
+                Text("还没有下载记录。", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 13.sp)
             }
         } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(records, key = { it.id }) { record ->
                     Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(record.displayName, color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${record.hostName} · ${formatFileSize(record.sizeBytes)} · ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(record.downloadedAt))}", color = Muted, fontSize = 11.sp)
-                            Text(record.localPath.ifBlank { record.uri }, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Monospace)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = {
-                                    val mime = previewMimeType(record.displayName, record.sizeBytes)
-                                    if (mime != null) {
-                                        scope.launch {
-                                            runCatching {
-                                                val downloaded = PhoneDownloadedFile(Uri.parse(record.uri), record.localPath, record.displayName, record.mimeType, record.sizeBytes)
-                                                val copy = cacheDownloadedFileForPreview(context, downloaded)
-                                                previewing = DownloadPreviewFile(copy, mime, record.displayName, Uri.parse(record.uri), record.localPath)
-                                            }.onFailure { Toast.makeText(context, "无法打开文件：${it.message ?: "文件不可用"}", Toast.LENGTH_LONG).show() }
-                                        }
-                                    } else {
-                                        runCatching {
-                                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                                                setDataAndType(Uri.parse(record.uri), record.mimeType)
-                                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(38.dp)
+                                        .background(Mint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Description, contentDescription = null, tint = Mint, modifier = Modifier.size(20.dp))
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        record.displayName,
+                                        color = White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${record.hostName} · ${formatFileSize(record.sizeBytes)} · ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(record.downloadedAt))}",
+                                        color = Muted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        store.deleteDownloadedFileRecord(record.id)
+                                        records = store.loadDownloadedFileRecords()
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "移除下载记录", tint = Coral, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Surface(
+                                color = PanelRaised,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                            ) {
+                                Text(
+                                    record.localPath.ifBlank { record.uri },
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                    color = Muted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val isPreviewable = previewMimeType(record.displayName, record.sizeBytes) != null
+                                SettingsSecondaryButton(
+                                    text = if (isPreviewable) "预览" else "打开",
+                                    onClick = {
+                                        val mime = previewMimeType(record.displayName, record.sizeBytes)
+                                        if (mime != null) {
+                                            scope.launch {
+                                                runCatching {
+                                                    val downloaded = PhoneDownloadedFile(Uri.parse(record.uri), record.localPath, record.displayName, record.mimeType, record.sizeBytes)
+                                                    val copy = cacheDownloadedFileForPreview(context, downloaded)
+                                                    previewing = DownloadPreviewFile(copy, mime, record.displayName, Uri.parse(record.uri), record.localPath)
+                                                }.onFailure { Toast.makeText(context, "无法打开文件：${it.message ?: "文件不可用"}", Toast.LENGTH_LONG).show() }
                                             }
-                                            context.startActivity(android.content.Intent.createChooser(intent, record.displayName))
-                                        }.onFailure { Toast.makeText(context, "没有可打开此文件的应用。", Toast.LENGTH_LONG).show() }
-                                    }
-                                }) { Text(if (previewMimeType(record.displayName, record.sizeBytes) != null) "预览" else "打开", color = Mint) }
-                                TextButton(onClick = {
-                                    runCatching {
-                                        openWechatShare(context, fileUri = Uri.parse(record.uri), mimeType = record.mimeType, recipient = "选择好友")
-                                    }.onFailure { Toast.makeText(context, "无法打开微信分享：${it.message ?: "请重试"}", Toast.LENGTH_LONG).show() }
-                                }) {
-                                    Text("发送好友", color = Mint)
-                                }
-                                Spacer(Modifier.weight(1f))
-                                IconButton(onClick = {
-                                    store.deleteDownloadedFileRecord(record.id)
-                                    records = store.loadDownloadedFileRecords()
-                                }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "移除下载记录", tint = Muted, modifier = Modifier.size(17.dp))
-                                }
+                                        } else {
+                                            runCatching {
+                                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(Uri.parse(record.uri), record.mimeType)
+                                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(android.content.Intent.createChooser(intent, record.displayName))
+                                            }.onFailure { Toast.makeText(context, "没有可打开此文件的应用。", Toast.LENGTH_LONG).show() }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SettingsSecondaryButton(
+                                    text = "发送好友",
+                                    onClick = {
+                                        runCatching {
+                                            openWechatShare(context, fileUri = Uri.parse(record.uri), mimeType = record.mimeType, recipient = "选择好友")
+                                        }.onFailure { Toast.makeText(context, "无法打开微信分享：${it.message ?: "请重试"}", Toast.LENGTH_LONG).show() }
+                                    },
+                                    icon = Icons.Default.Share,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -8000,91 +8561,131 @@ private fun MeetingRecordsSettings(context: Context) {
     }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(
-            color = Panel,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, if (runtime.isRecording) Mint.copy(alpha = .6f) else Edge),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("可从这里开始，也可说“贾维斯，开始会议记录”；结束时再唤醒贾维斯并说“结束会议记录”。转写阶段不调用模型、不消耗模型 Token，内容分段落盘，异常退出后可恢复。", color = Muted, fontSize = 12.sp)
-                Text("纪要整理方式", color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("cli" to "远端 CLI", "deepseek" to "DeepSeek").forEach { (provider, label) ->
-                        val selected = summaryProvider == provider
-                        Surface(
-                            color = if (selected) Mint.copy(alpha = .18f) else Panel,
-                            shape = RoundedCornerShape(22.dp),
-                            border = BorderStroke(1.dp, if (selected) Mint else Edge),
-                            modifier = Modifier.weight(1f).clickable {
-                                summaryProvider = provider
-                                meetingStore.saveSummaryProvider(provider)
-                            },
-                        ) {
-                            Text(
-                                label,
-                                Modifier.fillMaxWidth().padding(vertical = 9.dp),
-                                color = if (selected) Mint else Muted,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            )
-                        }
-                    }
+        SettingsCard(borderColor = if (runtime.isRecording) Mint.copy(alpha = .6f) else Edge) {
+            SettingsCardHeader(
+                title = "实时会议转写与纪要",
+                description = "可从这里开始，也可语音说“贾维斯，开始会议记录”；结束时说“结束会议记录”。转写阶段不消耗模型 Token，内容分段落盘，异常退出后可恢复。"
+            )
+            Text("纪要整理方式", color = White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            SettingsSegmentedTab(
+                items = listOf("cli" to "远端 CLI", "deepseek" to "DeepSeek"),
+                selectedItem = summaryProvider,
+                onSelect = {
+                    summaryProvider = it
+                    meetingStore.saveSummaryProvider(it)
                 }
-                Text(
-                    if (summaryProvider == "deepseek") {
-                        if (hasDeepSeekKey)
-                            "DeepSeek 使用已保存的 Jarvis API Key；请确认 API 地址为 api.deepseek.com。"
-                        else "请先在设置的 Jarvis 模型 API 中配置 DeepSeek 地址和 Key。"
-                    } else "远端 CLI 使用 Jarvis 当前配置的开发者命令整理纪要。",
-                    color = Muted,
-                    fontSize = 10.sp,
-                )
-                if (runtime.isRecording) {
-                    val record = runtime.record
-                    Text("正在记录 · ${record?.title.orEmpty()}", color = Mint, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    record?.let {
-                        Text("开始 ${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(it.startedAt)} · 已记录 ${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration((clock - it.startedAt).coerceAtLeast(0L))}", color = Muted, fontSize = 11.sp)
-                    }
+            )
+            Text(
+                if (summaryProvider == "deepseek") {
+                    if (hasDeepSeekKey)
+                        "DeepSeek 使用已保存的 Jarvis API Key；请确认 API 地址为 api.deepseek.com。"
+                    else "请先在设置的 Jarvis 模型 API 中配置 DeepSeek 地址和 Key。"
+                } else "远端 CLI 使用 Jarvis 当前配置的开发者命令整理纪要。",
+                color = Muted,
+                fontSize = 11.sp,
+            )
+            if (runtime.isRecording) {
+                val record = runtime.record
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Mint)
+                    )
+                    Text(
+                        "正在记录 · ${record?.title.orEmpty()}",
+                        color = Mint,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                }
+                record?.let {
+                    Text(
+                        "开始 ${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(it.startedAt)} · 已记录 ${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration((clock - it.startedAt).coerceAtLeast(0L))}",
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
+                }
+                if (runtime.message.isNotBlank()) {
                     Text(runtime.message, color = Muted, fontSize = 11.sp, maxLines = 2)
-                    runtime.record?.transcript?.takeLast(260)?.takeIf { it.isNotBlank() }?.let {
-                        Text("“$it”", color = White, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    }
-                    Button(
-                        onClick = { dev.remote.terminal.jarvis.meeting.MeetingRecordingService.stop(context) },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Coral),
-                    ) { Text("结束会议并生成要点") }
-                } else if (runtime.isSummarizing) {
-                    Text("正在整理会议要点…", color = Mint, fontWeight = FontWeight.SemiBold)
-                } else {
-                    Button(
-                        onClick = {
-                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context)
-                            } else microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.Mic, contentDescription = null)
-                        Spacer(Modifier.width(7.dp))
-                        Text("开始记录会议")
-                    }
-                    Text("会议记录会保存到本机；不会保存原始录音。", color = Muted, fontSize = 10.sp)
                 }
+                runtime.record?.transcript?.takeLast(260)?.takeIf { it.isNotBlank() }?.let {
+                    Surface(
+                        color = PanelRaised,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            "“$it”",
+                            Modifier.fillMaxWidth().padding(10.dp),
+                            color = White,
+                            fontSize = 12.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                SettingsPrimaryButton(
+                    text = "结束会议并生成要点",
+                    onClick = { dev.remote.terminal.jarvis.meeting.MeetingRecordingService.stop(context) },
+                    containerColor = Coral,
+                    textColor = White
+                )
+            } else if (runtime.isSummarizing) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Mint
+                    )
+                    Text("正在整理会议要点…", color = Mint, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            } else {
+                SettingsPrimaryButton(
+                    text = "开始记录会议",
+                    icon = Icons.Default.Mic,
+                    onClick = {
+                        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context)
+                        } else microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                )
+                Text("会议记录会保存到本机；不会保存原始录音。", color = Muted, fontSize = 11.sp)
             }
         }
 
-        Text("历史会议 · ${records.size} 场", color = White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("历史会议", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Box(
+                Modifier
+                    .background(PanelRaised, RoundedCornerShape(6.dp))
+                    .border(BorderStroke(1.dp, Edge), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text("${records.size} 场", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
         if (records.isEmpty()) {
-            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                Text("暂无会议记录。开始一场会议后，转写和纪要会保存在这里。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 12.sp)
+            SettingsCard {
+                Text("暂无会议记录。开始一场会议后，转写和纪要会保存在这里。", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 13.sp)
             }
         } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(records, key = { it.id }) { record ->
                     Surface(
                         onClick = { selectedId = record.id },
@@ -8092,19 +8693,61 @@ private fun MeetingRecordsSettings(context: Context) {
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, if (record.status == "recording") Mint.copy(alpha = .55f) else Edge),
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(record.title, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                if (record.status == "recording") Text("记录中", color = Mint, fontSize = 10.sp)
-                                else if (record.status == "summarizing") Text("整理中", color = Blue, fontSize = 10.sp)
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    record.title,
+                                    color = White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (record.status == "recording") {
+                                    Box(
+                                        Modifier
+                                            .background(Mint.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text("记录中", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                } else if (record.status == "summarizing") {
+                                    Box(
+                                        Modifier
+                                            .background(Blue.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text("整理中", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                MeetingTimeField("开始", dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(record.startedAt), Modifier.weight(1.25f))
-                                MeetingTimeField("结束", if (record.endedAt > 0) dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(record.endedAt) else "进行中", Modifier.weight(1.25f))
-                                val duration = if (record.status == "recording") (clock - record.startedAt).coerceAtLeast(0L) else record.durationMillis
-                                MeetingTimeField("时长", dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration(duration), Modifier.weight(.8f))
+                            Surface(
+                                color = PanelRaised,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    MeetingTimeField("开始", dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(record.startedAt), Modifier.weight(1.25f))
+                                    MeetingTimeField("结束", if (record.endedAt > 0) dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(record.endedAt) else "进行中", Modifier.weight(1.25f))
+                                    val duration = if (record.status == "recording") (clock - record.startedAt).coerceAtLeast(0L) else record.durationMillis
+                                    MeetingTimeField("时长", dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration(duration), Modifier.weight(.8f))
+                                }
                             }
-                            Text(record.summary?.topics?.firstOrNull() ?: record.transcript.take(90).ifBlank { "正在等待转写内容…" }, color = Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                record.summary?.topics?.firstOrNull() ?: record.transcript.take(90).ifBlank { "正在等待转写内容…" },
+                                color = Muted,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -8115,9 +8758,9 @@ private fun MeetingRecordsSettings(context: Context) {
 
 @Composable
 private fun MeetingTimeField(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, color = Muted, fontSize = 9.sp)
-        Text(value, color = White, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = Muted, fontSize = 10.sp)
+        Text(value, color = White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -8134,73 +8777,141 @@ private fun MeetingRecordDetail(
     var deleting by remember(record.id) { mutableStateOf(false) }
     val latest = remember(record.id, record.title, record.transcript, record.summary) { record }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = Mint); Spacer(Modifier.width(3.dp)); Text("会议列表", color = Mint) }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { editingTitle = true }) { Icon(Icons.Default.Edit, contentDescription = null, tint = Mint); Text("重命名", color = Mint) }
-            IconButton(onClick = { deleting = true }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除会议", tint = Coral) }
-        }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            Text(latest.title, color = White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Surface(color = Panel, shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, Edge)) {
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("开始：${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(latest.startedAt)}", color = Muted, fontSize = 11.sp)
-                    Text("结束：${if (latest.endedAt > 0) dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(latest.endedAt) else "进行中"}", color = Muted, fontSize = 11.sp)
-                    Text("时长：${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration(latest.durationMillis)}", color = Muted, fontSize = 11.sp)
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SettingsSecondaryButton(
+                text = "会议列表",
+                icon = Icons.Default.ArrowBack,
+                onClick = onBack
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SettingsSecondaryButton(
+                    text = "重命名",
+                    icon = Icons.Default.Edit,
+                    onClick = { editingTitle = true }
+                )
+                IconButton(onClick = { deleting = true }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "删除会议", tint = Coral, modifier = Modifier.size(20.dp))
                 }
             }
+        }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(latest.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+
+            SettingsCard {
+                SettingsCardHeader(title = "会议信息")
+                Surface(
+                    color = PanelRaised,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("开始：${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(latest.startedAt)}", color = Muted, fontSize = 12.sp)
+                        Text("结束：${if (latest.endedAt > 0) dev.remote.terminal.jarvis.meeting.MeetingStore.formatDateTime(latest.endedAt) else "进行中"}", color = Muted, fontSize = 12.sp)
+                        Text("时长：${dev.remote.terminal.jarvis.meeting.MeetingStore.formatDuration(latest.durationMillis)}", color = Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+
             latest.summary?.let { summary ->
                 MeetingSummarySection("议题", summary.topics)
                 MeetingSummarySection("结论", summary.conclusions)
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("待办事项与责任人", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    if (summary.todos.isEmpty()) Text("没有明确的待办事项。", color = Muted, fontSize = 12.sp)
-                    summary.todos.forEachIndexed { index, todo ->
-                        Surface(color = Panel, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Edge)) {
-                            Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("${index + 1}.", color = Mint, fontSize = 12.sp)
-                                Column {
-                                    Text(todo.task, color = White, fontSize = 12.sp)
-                                    Text("负责人：${todo.owner.ifBlank { "待明确" }}", color = Muted, fontSize = 10.sp)
+                SettingsCard {
+                    SettingsCardHeader(title = "待办事项与责任人", badge = "${summary.todos.size} 项")
+                    if (summary.todos.isEmpty()) {
+                        Text("没有明确的待办事项。", color = Muted, fontSize = 12.sp)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            summary.todos.forEachIndexed { index, todo ->
+                                Surface(
+                                    color = PanelRaised,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("${index + 1}.", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(todo.task, color = White, fontSize = 12.sp)
+                                            Text("负责人：${todo.owner.ifBlank { "待明确" }}", color = Muted, fontSize = 11.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            } ?: Text(if (latest.status == "summarizing") "会议要点正在生成…" else "会议结束后会自动生成要点纪要。", color = Muted, fontSize = 12.sp)
-            Text("完整转写", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Surface(color = Panel, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Edge)) {
-                Text(latest.transcript.ifBlank { "暂无转写内容。" }, Modifier.fillMaxWidth().padding(12.dp), color = Muted, fontSize = 12.sp)
+            } ?: SettingsCard {
+                Text(
+                    if (latest.status == "summarizing") "会议要点正在生成…" else "会议结束后会自动生成要点纪要。",
+                    color = Muted,
+                    fontSize = 12.sp
+                )
+            }
+
+            SettingsCard {
+                SettingsCardHeader(title = "完整转写")
+                Surface(
+                    color = PanelRaised,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        latest.transcript.ifBlank { "暂无转写内容。" },
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        color = Muted,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onExport(latest) }, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Download, contentDescription = null); Spacer(Modifier.width(5.dp)); Text("导出")
-            }
-            Button(onClick = {
-                runCatching {
-                    val shareDirectory = java.io.File(context.cacheDir, "meeting-shares").apply { mkdirs() }
-                    val safeTitle = latest.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(48).ifBlank { "会议纪要" }
-                    val markdownFile = java.io.File(shareDirectory, "$safeTitle-${latest.id.take(8)}.md")
-                    markdownFile.writeText(store.exportMarkdown(latest), Charsets.UTF_8)
-                    val uri = androidx.core.content.FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        markdownFile,
-                    )
-                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                        type = "text/markdown"
-                        putExtra(android.content.Intent.EXTRA_SUBJECT, latest.title)
-                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                        clipData = android.content.ClipData.newUri(context.contentResolver, latest.title, uri)
-                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(android.content.Intent.createChooser(send, "选择微信等应用转发纪要文件"))
-                }.onFailure { Toast.makeText(context, "无法打开分享面板。", Toast.LENGTH_LONG).show() }
-            }, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Share, contentDescription = null); Spacer(Modifier.width(5.dp)); Text("转发 .md 文件")
-            }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingsSecondaryButton(
+                text = "导出 .md",
+                icon = Icons.Default.Download,
+                onClick = { onExport(latest) },
+                modifier = Modifier.weight(1f)
+            )
+            SettingsPrimaryButton(
+                text = "转发好友",
+                icon = Icons.Default.Share,
+                onClick = {
+                    runCatching {
+                        val shareDirectory = java.io.File(context.cacheDir, "meeting-shares").apply { mkdirs() }
+                        val safeTitle = latest.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(48).ifBlank { "会议纪要" }
+                        val markdownFile = java.io.File(shareDirectory, "$safeTitle-${latest.id.take(8)}.md")
+                        markdownFile.writeText(store.exportMarkdown(latest), Charsets.UTF_8)
+                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            markdownFile,
+                        )
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/markdown"
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, latest.title)
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            clipData = android.content.ClipData.newUri(context.contentResolver, latest.title, uri)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(send, "选择微信等应用转发纪要文件"))
+                    }.onFailure { Toast.makeText(context, "无法打开分享面板。", Toast.LENGTH_LONG).show() }
+                },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 
@@ -8208,15 +8919,23 @@ private fun MeetingRecordDetail(
         AlertDialog(
             onDismissRequest = { editingTitle = false },
             containerColor = Panel,
-            title = { Text("修改会议标题", color = White) },
-            text = { OutlinedTextField(titleDraft, { titleDraft = it.take(60) }, label = { Text("标题") }, singleLine = true) },
+            title = { Text("修改会议标题", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = { titleDraft = it.take(60) },
+                    label = { Text("标题") },
+                    singleLine = true,
+                    colors = settingsTextFieldColors()
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     runCatching { store.rename(latest.id, titleDraft) }
                         .onFailure { Toast.makeText(context, it.message ?: "修改失败。", Toast.LENGTH_SHORT).show() }
                     editingTitle = false
                     onBack()
-                }) { Text("保存", color = Mint) }
+                }) { Text("保存", color = Mint, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = { TextButton(onClick = { editingTitle = false }) { Text("取消", color = Muted) } },
         )
@@ -8233,12 +8952,21 @@ private fun MeetingRecordDetail(
 
 @Composable
 private fun MeetingSummarySection(title: String, lines: List<String>) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        if (lines.isEmpty()) Text("暂无明确内容。", color = Muted, fontSize = 12.sp)
-        lines.forEach { line ->
-            Surface(color = Panel, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Edge)) {
-                Text(line, Modifier.fillMaxWidth().padding(10.dp), color = Muted, fontSize = 12.sp)
+    SettingsCard {
+        SettingsCardHeader(title = title, badge = if (lines.isNotEmpty()) "${lines.size} 条" else null)
+        if (lines.isEmpty()) {
+            Text("暂无明确内容。", color = Muted, fontSize = 12.sp)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                lines.forEach { line ->
+                    Surface(
+                        color = PanelRaised,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, Edge.copy(alpha = 0.5f))
+                    ) {
+                        Text(line, Modifier.fillMaxWidth().padding(10.dp), color = White.copy(alpha = 0.9f), fontSize = 12.sp)
+                    }
+                }
             }
         }
     }
@@ -8253,42 +8981,58 @@ private fun WechatFriendOpenIdSettings(store: LocalStore) {
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            "维护好友昵称与微信 OpenID 的本机映射，供后续定向发送功能查询。数据加密保存在此设备；本页不发送微信消息或文件。",
-            color = Muted,
-            fontSize = 13.sp,
-        )
-        Button(onClick = { adding = true; error = null }) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("添加好友映射")
+        SettingsCard {
+            SettingsCardHeader(
+                title = "微信好友 OpenID 映射",
+                description = "维护好友昵称与微信 OpenID 的本机映射，供后续定向发送功能查询。数据加密保存在此设备；本页不发送微信消息或文件。",
+                badge = "${mappings.size} 人"
+            )
+            SettingsPrimaryButton(
+                text = "添加好友映射",
+                icon = Icons.Default.Add,
+                onClick = { adding = true; error = null }
+            )
+            error?.let { Text(it, color = Coral, fontSize = 12.sp) }
         }
-        error?.let { Text(it, color = Coral, fontSize = 12.sp) }
+
         if (mappings.isEmpty()) {
-            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
-                Text("还没有保存好友映射。", Modifier.fillMaxWidth().padding(16.dp), color = Muted, fontSize = 13.sp)
+            SettingsCard {
+                Text("还没有保存好友映射。", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 13.sp)
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(mappings, key = { it.id }) { mapping ->
                     Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Edge)) {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 14.dp, top = 11.dp, bottom = 11.dp, end = 6.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(mapping.nickname, color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text(mapping.openId, color = Muted, fontSize = 12.sp, style = TextStyle(fontFamily = FontFamily.Monospace))
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .background(Mint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    mapping.nickname.take(1).uppercase(),
+                                    color = Mint,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                            IconButton(onClick = { editing = mapping; error = null }) {
-                                Icon(Icons.Default.Edit, contentDescription = "编辑 ${mapping.nickname}", tint = Mint)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(mapping.nickname, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(mapping.openId, color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            IconButton(onClick = { deleting = mapping }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除 ${mapping.nickname}", tint = Coral)
+                            IconButton(onClick = { editing = mapping; error = null }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = "编辑 ${mapping.nickname}", tint = Mint, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { deleting = mapping }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除 ${mapping.nickname}", tint = Coral, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -8360,6 +9104,7 @@ private fun WechatFriendOpenIdEditorDialog(
             label = { Text("好友昵称") },
             placeholder = { Text("用于本机查找的备注名") },
             singleLine = true,
+            colors = settingsTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -8369,6 +9114,7 @@ private fun WechatFriendOpenIdEditorDialog(
             placeholder = { Text("输入已获得的 OpenID") },
             singleLine = true,
             textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+            colors = settingsTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         error?.let { Text(it, color = Coral, fontSize = 12.sp) }
