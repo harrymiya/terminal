@@ -90,6 +90,9 @@ object JarvisWatchOverseer {
     private val CONFIRMATION_BLOCKED_REGEX = Regex(
         """(?i)(?:\[y/N\]|\[Y/n\]|\(y/n\)|\(yes/no\)|\[yes/no\]|Are you sure|Press\s+(?:y|enter|return|any key)\s+to|Type\s+['"]?yes['"]?|Enter\s+(?:your\s+)?(?:choice|selection)|Choose\s+an\s+option|Select\s+(?:an\s+option|one)|Do you want to|Would you like|Allow\s+(?:once|always)|Approve|Waiting for confirmation|password for|请选择|请输入|是否(?:继续|允许|确认|批准|覆盖|执行))"""
     )
+    private val MANUAL_INPUT_REGEX = Regex(
+        """(?i)(?:\b(?:password|passphrase)\s*(?:for\s+[^:\n]+)?\s*:|\benter\s+(?:your\s+)?(?:password|passphrase|api\s+key|token|secret|verification\s+code)\b|\b(?:api\s+key|access\s+token|verification\s+code)\s*:|请输入.{0,16}(?:密码|密钥|key|token|验证码|代码|内容|路径|名称|手机号|电话号码)|请填写.{0,16}(?:密码|密钥|key|token|验证码|代码|内容))"""
+    )
     private val NUMBERED_MENU_REGEX = Regex("""(?m)^\s*(?:[›❯>➜●◉]\s*)?(?:1[.)]|\[1\])\s+.+""")
 
     fun isWatching(): Boolean = _isWatchingFlow.value
@@ -182,7 +185,11 @@ object JarvisWatchOverseer {
                             currentIntervalMs = MIN_POLL_INTERVAL_MS
                         } else if (now - pendingConfirmSinceMs >= 4_000L && !snap.isStreaming) {
                             attemptedConfirmHashes.add(newHash)
-                            if (!autoConfirmEnabled) {
+                            if (MANUAL_INPUT_REGEX.containsMatchIn(tailSnippet)) {
+                                lastStatusDescription = "需要用户输入"
+                                AutoConfirmEngine.playStallRingtone()
+                                JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 需要您手动输入内容，请您处理一下。")
+                            } else if (!autoConfirmEnabled) {
                                 lastStatusDescription = "等待用户确认"
                                 AutoConfirmEngine.playStallRingtone()
                                 JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 卡在确认步骤，请您处理一下。")
