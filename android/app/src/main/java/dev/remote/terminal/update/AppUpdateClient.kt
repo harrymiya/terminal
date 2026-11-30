@@ -48,7 +48,10 @@ object AppUpdateClient {
                 return@withContext Result.success(null)
             }
             runCatching {
-                val connection = openGet(BuildConfig.APP_UPDATE_MANIFEST_URL)
+                val connection = openGet(
+                    BuildConfig.APP_UPDATE_MANIFEST_URL,
+                    allowedHost = BuildConfig.APP_UPDATE_MANIFEST_HOST,
+                )
                 val manifest = try {
                     if (connection.responseCode !in 200..299) error("版本检查失败（HTTP ${connection.responseCode}）")
                     JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -204,15 +207,21 @@ object AppUpdateClient {
     fun canInstallPackages(context: Context): Boolean =
         android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
 
-    private fun isAllowedOssUrl(raw: String): Boolean = runCatching {
+    private fun isAllowedHttpsUrl(raw: String, allowedHost: String): Boolean = runCatching {
         val uri = URI(raw)
         uri.scheme.equals("https", ignoreCase = true) &&
-            uri.host.equals(BuildConfig.APP_UPDATE_OSS_HOST, ignoreCase = true) &&
+            uri.host.equals(allowedHost, ignoreCase = true) &&
             uri.userInfo == null && uri.port in listOf(-1, 443)
     }.getOrDefault(false)
 
-    private fun openGet(rawUrl: String, rangeStart: Long? = null): HttpURLConnection {
-        require(isAllowedOssUrl(rawUrl)) { "仅允许从配置的 HTTPS OSS 地址获取更新" }
+    private fun isAllowedOssUrl(raw: String): Boolean = isAllowedHttpsUrl(raw, BuildConfig.APP_UPDATE_OSS_HOST)
+
+    private fun openGet(
+        rawUrl: String,
+        rangeStart: Long? = null,
+        allowedHost: String = BuildConfig.APP_UPDATE_OSS_HOST,
+    ): HttpURLConnection {
+        require(isAllowedHttpsUrl(rawUrl, allowedHost)) { "仅允许从配置的 HTTPS OSS 地址获取更新" }
         return (URL(rawUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false

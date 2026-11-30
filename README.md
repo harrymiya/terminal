@@ -30,7 +30,7 @@ Copy `config/app-update-oss.env.example` to the ignored `config/app-update-oss.e
 
 Alibaba Cloud rejects APK downloads through the default bucket endpoint. The release uses an OSS custom domain, `APK_OSS_DOWNLOAD_HOST`, mapped by CNAME directly to the regional bucket endpoint; no CDN is in the download path. `bash scripts/configure-oss-download-host.sh` creates that DNS mapping and OSS CNAME binding, removes the previous app-only CDN route, and allows object-level public ACLs. Bind a valid HTTPS certificate to the custom domain in OSS before devices download. The bucket's Block Public Access setting must permit per-object public-read ACLs; the publisher removes the bucket-level block while keeping the bucket ACL private.
 
-The fixed direct OSS URLs are `https://oss-download.ruixinjiankang.com.cn/remote-dev-terminal/android/stable/RemoteDevTerminal.apk` and `https://oss-download.ruixinjiankang.com.cn/remote-dev-terminal/android/stable/version.json`.
+APK bytes download from `https://oss-download.ruixinjiankang.com.cn/remote-dev-terminal/android/stable/RemoteDevTerminal.apk`. Version checks use the bucket's official HTTPS endpoint (`https://<bucket>.<region-endpoint>/remote-dev-terminal/android/stable/version.json`) so manifest checks have a valid OSS certificate; APK downloads still require a valid certificate bound to the custom OSS CNAME.
 
 ## Included
 

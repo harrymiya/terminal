@@ -42,6 +42,9 @@ class AppUpdateReleaseTests(unittest.TestCase):
         self.assertIn("FileProvider.getUriForFile", client)
         self.assertIn("APP_UPDATE_OSS_HOST", build_file)
         self.assertIn("APP_UPDATE_OSS_HOST", client)
+        self.assertIn("APP_UPDATE_MANIFEST_HOST", build_file)
+        self.assertIn("APP_UPDATE_MANIFEST_HOST", client)
+        self.assertIn("appUpdateManifestHost=$UPDATE_OSS_BUCKET.$UPDATE_OSS_ENDPOINT", (ROOT / "scripts/build-apk.sh").read_text())
         self.assertNotIn("APP_UPDATE_CDN_HOST", build_file + client)
 
     def test_public_release_acl_is_object_scoped(self):

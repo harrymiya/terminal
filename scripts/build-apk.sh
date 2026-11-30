@@ -24,9 +24,15 @@ VERSION_NAME="$(awk -F'"' '/^[[:space:]]*versionName[[:space:]]*=/ { print $2; e
 
 cd "$PROJECT_ROOT/android"
 if [[ "${APK_BUILD_OFFLINE:-true}" == "true" ]]; then
-  ./gradlew --offline "-PappUpdateOssHost=$UPDATE_OSS_HOST" :app:assembleDebug
+  ./gradlew --offline "-PappUpdateOssHost=$UPDATE_OSS_HOST" \
+    "-PappUpdateOssBucket=$UPDATE_OSS_BUCKET" \
+    "-PappUpdateOssEndpoint=$UPDATE_OSS_ENDPOINT" \
+    "-PappUpdateManifestHost=$UPDATE_OSS_BUCKET.$UPDATE_OSS_ENDPOINT" :app:assembleDebug
 else
-  ./gradlew "-PappUpdateOssHost=$UPDATE_OSS_HOST" :app:assembleDebug
+  ./gradlew "-PappUpdateOssHost=$UPDATE_OSS_HOST" \
+    "-PappUpdateOssBucket=$UPDATE_OSS_BUCKET" \
+    "-PappUpdateOssEndpoint=$UPDATE_OSS_ENDPOINT" \
+    "-PappUpdateManifestHost=$UPDATE_OSS_BUCKET.$UPDATE_OSS_ENDPOINT" :app:assembleDebug
 fi
 
 SOURCE_APK="$PROJECT_ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
