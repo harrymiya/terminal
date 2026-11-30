@@ -11,10 +11,6 @@ if [[ -f "$UPDATE_CONFIG" ]]; then
   # shellcheck disable=SC1090
   source "$UPDATE_CONFIG"
 fi
-UPDATE_OSS_BUCKET="${APK_OSS_BUCKET:-ruixinjiankang-remote-dev-terminal}"
-UPDATE_OSS_ENDPOINT="${APK_OSS_ENDPOINT:-oss-cn-wulanchabu.aliyuncs.com}"
-[[ "$UPDATE_OSS_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || { printf '[terminal-apk] ERROR: invalid APK_OSS_BUCKET\n' >&2; exit 1; }
-[[ "$UPDATE_OSS_ENDPOINT" =~ ^oss-[a-z0-9-]+\.aliyuncs\.com$ ]] || { printf '[terminal-apk] ERROR: invalid APK_OSS_ENDPOINT\n' >&2; exit 1; }
 UPDATE_DOWNLOAD_HOST="${APK_WISH_DOWNLOAD_HOST:-rxapp.ruixinjiankang.com.cn}"
 [[ "$UPDATE_DOWNLOAD_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { printf '[terminal-apk] ERROR: invalid APK_WISH_DOWNLOAD_HOST\n' >&2; exit 1; }
 
@@ -24,15 +20,9 @@ VERSION_NAME="$(awk -F'"' '/^[[:space:]]*versionName[[:space:]]*=/ { print $2; e
 
 cd "$PROJECT_ROOT/android"
 if [[ "${APK_BUILD_OFFLINE:-true}" == "true" ]]; then
-  ./gradlew --offline "-PappUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST" \
-    "-PappUpdateOssBucket=$UPDATE_OSS_BUCKET" \
-    "-PappUpdateOssEndpoint=$UPDATE_OSS_ENDPOINT" \
-    "-PappUpdateManifestHost=$UPDATE_OSS_BUCKET.$UPDATE_OSS_ENDPOINT" :app:assembleDebug
+  ./gradlew --offline "-PappUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST" :app:assembleDebug
 else
-  ./gradlew "-PappUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST" \
-    "-PappUpdateOssBucket=$UPDATE_OSS_BUCKET" \
-    "-PappUpdateOssEndpoint=$UPDATE_OSS_ENDPOINT" \
-    "-PappUpdateManifestHost=$UPDATE_OSS_BUCKET.$UPDATE_OSS_ENDPOINT" :app:assembleDebug
+  ./gradlew "-PappUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST" :app:assembleDebug
 fi
 
 SOURCE_APK="$PROJECT_ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
