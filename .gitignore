@@ -7,6 +7,7 @@ local.properties
 **/local.properties
 dist/*.apk
 config/app-release-upload.token
+config/app-update-oss.env
 __pycache__/
 nohup.out
 *.tar.gz
