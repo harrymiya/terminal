@@ -41,17 +41,23 @@ class JarvisIntentRouter(
             """(?i)^\s*(?:取消|停止|中止|算了|别动|停|住手|别执行|别跑了|停下来|cancel|stop|abort|no|quit)\s*[:?？!！.。]*$"""
         )
         private val StartMeetingRecordingRegex = Regex("(?:(?:开始|开启|启动|启用|记录)(?:一下)?(?:会议记录|会议转写|会议纪要|会议)(?:记录|转写|纪要)?)|(?:(?:会议记录|会议转写|会议纪要)\\s*(?:开始|开启|启动|启用))")
-        private val StopMeetingRecordingRegex = Regex("(?:结束|停止|关闭|暂停)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
+        private val StopMeetingRecordingRegex = Regex("(?:结束|停止|关闭|暂停|退出)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
         private val CallContactRegex = listOf(
-            Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:拨打电话给|拨电话给|打电话给|打给|给)\s*(.+?)\s*(?:拨打电话|打电话|打个电话|拨电话)?[。！!]*$"""),
+            Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:拨打电话给|拨电话给|打电话给|电话给|打给|拨给|给)\s*(.+?)\s*(?:拨打电话|打电话|打个电话|拨电话)?[吧啊呢吗？?。！!]*$"""),
             Regex("""^\s*(?:(?:我想|我要|我想要|现在)?\s*)?(?:请|帮我|麻烦)?\s*(?:给|替|帮我给)\s*(.+?)\s*(?:打|拨)(?:个)?电话(?:给他|给她|给对方)?[吧啊呢吗？?。！!]*$"""),
             Regex("""^\s*(?:(?:我想|我要|我想要|现在)?\s*)?(?:请|帮我|麻烦)?\s*(?:打|拨)(?:个)?电话\s*(?:给|联系|拨给)\s*(.+?)[吧啊呢吗？?。！!]*$"""),
             Regex("""^\s*(?:我想|我要|请|帮我|麻烦)?\s*(?:呼叫|拨打|拨通|联系)\s*(?:(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?|联系人(?:里的|中的|里|中|里面)?)?\s*(?:一下)?\s*(.+?)\s*(?:打(?:个)?电话|拨(?:个)?电话)?[吧啊呢吗？?。！!]*$"""),
             Regex("""^\s*(?:请|帮我|麻烦)?\s*(?:呼叫|拨打|拨通|联系)\s*(?:(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?|联系人(?:里的|中的|里|中|里面)?)?\s*(?:一下)?\s*(.+?)\s*[。！!]*$"""),
         )
+        private val CallPhoneNumberRegex = listOf(
+            Regex("""^\s*(?:请|帮我|麻烦|我想|我要|我想要|现在)?\s*(?:打|拨)(?:个)?电话(?:给|拨给|到|打到)?\s*(.+?)[吧啊呢吗？?。！!]*$"""),
+            Regex("""^\s*(?:请|帮我|麻烦|我想|我要|我想要|现在)?\s*电话(?:给|拨给|到)?\s*(.+?)[吧啊呢吗？?。！!]*$"""),
+            Regex("""^\s*(?:请|帮我|麻烦|我想|我要|我想要)?\s*(?:拨打|呼叫)\s*(.+?)[吧啊呢吗？?。！!]*$"""),
+        )
         private val CallRequestRegex = Regex("""(?:打(?:个)?电话|拨(?:个)?电话|打给|拨给|呼叫|拨打|拨通)(?:给谁|谁|电话)?""")
         private val CallNameNoiseRegex = Regex("""^(?:电话|个电话|一下|一下电话|通讯录|联系人|谁|谁啊|可以吗|行吗|吗)$""")
         private val CallPolitePrefixRegex = Regex("""^(?:(?:请问|你能不能|你可不可以|你可以|能不能|可不可以|能否|能|会不会|我想要|我想|我要|我需要|帮我|麻烦|请|现在)\s*)+""")
+        private val CallPhoneDigits = mapOf('零' to '0', '〇' to '0', '洞' to '0', '幺' to '1', '一' to '1', '二' to '2', '两' to '2', '三' to '3', '四' to '4', '五' to '5', '六' to '6', '七' to '7', '八' to '8', '九' to '9')
 
         private val SwitchWorkspaceRegex = Regex(
             """(?i)^\s*(?:请|帮我|麻烦)?\s*(?:切换到|切到|换到|打开|进入|进一下|看下|看看)\s*(?:工作区\s*)?([a-zA-Z0-9_\u4e00-\u9fa5\-\.\s]+?)(?:\s*工作区)?(?:\s*一下|\s*吧)?\s*[。！!]*$"""
@@ -358,6 +364,13 @@ class JarvisIntentRouter(
             return@withContext JarvisAction.ExecuteTool("stop_meeting_recording")
         }
         val callText = cleanText.replaceFirst(CallPolitePrefixRegex, "").trim()
+        val spokenPhoneNumber = CallPhoneNumberRegex.firstNotNullOfOrNull { pattern ->
+            pattern.matchEntire(callText)?.groupValues?.get(1)?.trim()?.let(::normalizeSpokenPhoneNumber)
+        }
+        if (spokenPhoneNumber != null) {
+            Log.i(TAG, "Matched local call_phone_number intent")
+            return@withContext JarvisAction.ExecuteTool("call_phone_number", JSONObject().put("phone_number", spokenPhoneNumber))
+        }
         val contactName = CallContactRegex.firstNotNullOfOrNull { pattern ->
             pattern.matchEntire(callText)?.groupValues?.get(1)?.trim()
                 ?.replaceFirst(Regex("^(?:我的)?(?:通讯|通信)(?:录)?(?:里的|中的|里|中|里面)?"), "")
@@ -368,9 +381,11 @@ class JarvisIntentRouter(
                 ?.takeIf { it.isNotBlank() && it.length <= 40 && !CallNameNoiseRegex.matches(it) }
         }
         if (contactName != null) {
+            Log.i(TAG, "Matched local call_contact intent")
             return@withContext JarvisAction.ExecuteTool("call_contact", JSONObject().put("contact_name", contactName))
         }
-        if (CallRequestRegex.containsMatchIn(callText)) {
+        if (CallRequestRegex.containsMatchIn(callText) || Regex("""电话\s*(?:给|拨给|联系)""").containsMatchIn(callText)) {
+            Log.i(TAG, "Matched local call request without a clear contact name")
             return@withContext JarvisAction.DirectReply("我可以帮您呼叫通讯录里的联系人。请直接告诉我对方姓名，比如：给张三打电话。")
         }
 
@@ -799,5 +814,24 @@ class JarvisIntentRouter(
         }
 
         JarvisAction.AskAgent(cleanText)
+    }
+
+    private fun normalizeSpokenPhoneNumber(raw: String): String? {
+        val candidate = raw
+            .replace(Regex("^(?:我的)?(?:手机号码|电话号码|手机号|号码)(?:是|叫)?"), "")
+            .replace(Regex("(?i)^a\\s*"), "")
+            .trim(' ', '，', ',', '。', '！', '!', '？', '?', '“', '”', '"', '：', ':')
+        if (candidate.isBlank() || !Regex("""^[+()（）\d\s\-—,，.。零〇洞幺一二两三四五六七八九]+$""").matches(candidate)) return null
+        val normalized = buildString {
+            candidate.forEach { char ->
+                when {
+                    char in '0'..'9' -> append(char)
+                    char in CallPhoneDigits -> append(CallPhoneDigits.getValue(char))
+                    char == '+' && isEmpty() -> append(char)
+                }
+            }
+        }
+        val digitCount = normalized.count(Char::isDigit)
+        return normalized.takeIf { digitCount in 5..15 }
     }
 }

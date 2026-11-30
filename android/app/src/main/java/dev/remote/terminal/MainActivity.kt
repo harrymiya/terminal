@@ -683,12 +683,15 @@ private fun RemoteTerminalApp(store: LocalStore) {
         var jarvisEnabled by remember { mutableStateOf(store.loadJarvisEnabled()) }
         val jarvisState by dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.state.collectAsState()
         var pendingContactCallName by remember { mutableStateOf("") }
+        var pendingDirectCallNumber by remember { mutableStateOf("") }
         var contactToConfirm by remember { mutableStateOf<dev.remote.terminal.jarvis.call.ContactPhone?>(null) }
         val contactCallPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
             androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
         ) { _ ->
             val name = pendingContactCallName
+            val number = pendingDirectCallNumber
             pendingContactCallName = ""
+            pendingDirectCallNumber = ""
             val contactsGranted = androidx.core.content.ContextCompat.checkSelfPermission(
                 appContext, android.Manifest.permission.READ_CONTACTS,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -701,6 +704,12 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 } else {
                     dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.speakWithState("要直接呼叫联系人，需要允许读取通讯录和拨打电话权限。")
                 }
+            } else if (number.isNotBlank()) {
+                if (callGranted) {
+                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.callPhoneNumberFromVoice(number)
+                } else {
+                    dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.speakWithState("要拨打这个号码，需要允许拨打电话权限。")
+                }
             }
         }
         val requestContactCall = androidx.compose.runtime.rememberUpdatedState<(String) -> Unit> { name ->
@@ -712,6 +721,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.callContactFromVoice(name)
             } else {
                 pendingContactCallName = name
+                pendingDirectCallNumber = ""
                 runCatching { contactCallPermissionLauncher.launch(missing.toTypedArray()) }
                     .onFailure {
                         pendingContactCallName = ""
@@ -719,15 +729,33 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     }
             }
         }
+        val requestDirectCall = androidx.compose.runtime.rememberUpdatedState<(String) -> Unit> { number ->
+            val callPermission = android.Manifest.permission.CALL_PHONE
+            if (androidx.core.content.ContextCompat.checkSelfPermission(appContext, callPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.callPhoneNumberFromVoice(number)
+            } else {
+                pendingContactCallName = ""
+                pendingDirectCallNumber = number
+                runCatching { contactCallPermissionLauncher.launch(arrayOf(callPermission)) }
+                    .onFailure {
+                        pendingDirectCallNumber = ""
+                        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.speakWithState("请允许拨打电话权限后再试。")
+                    }
+            }
+        }
         androidx.compose.runtime.DisposableEffect(Unit) {
             dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallPermissionRequester = { name ->
                 requestContactCall.value(name)
+            }
+            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.phoneNumberCallPermissionRequester = { number ->
+                requestDirectCall.value(number)
             }
             dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallConfirmationHandler = { contact ->
                 contactToConfirm = contact
             }
             onDispose {
                 dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallPermissionRequester = null
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.phoneNumberCallPermissionRequester = null
                 dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.contactCallConfirmationHandler = null
             }
         }
@@ -4141,6 +4169,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(contact.displayName, color = White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Text(contact.number, color = Muted, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                        Text("也可以直接对 Jarvis 说“确认”或“取消”。", color = Muted, fontSize = 12.sp)
                     }
                 },
                 confirmButton = {

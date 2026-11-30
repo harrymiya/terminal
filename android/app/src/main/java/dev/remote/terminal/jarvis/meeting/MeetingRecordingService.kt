@@ -68,6 +68,7 @@ class MeetingRecordingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var partialSave: Runnable? = null
     private var restartTask: Runnable? = null
+    private var maxDurationTask: Runnable? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -125,9 +126,21 @@ class MeetingRecordingService : Service() {
         stopping = false
         finalizing = false
         jarvisMicPaused = JarvisCoordinator.pauseMicrophoneForMeeting()
+        scheduleMaximumDuration(record.startedAt)
         acquireWakeLock()
-        MeetingRecordingRuntime.update(MeetingRecordingUiState(record, isRecording = true, message = "实时转写已开启；只在会议结束时整理纪要，不消耗模型 Token。"))
+        MeetingRecordingRuntime.update(MeetingRecordingUiState(record, isRecording = true, message = "实时转写已开启；Jarvis 已退出唤醒态，最长记录 2 小时。"))
         startRecognition()
+    }
+
+    private fun scheduleMaximumDuration(startedAt: Long) {
+        maxDurationTask?.let(mainHandler::removeCallbacks)
+        val remainingMs = (startedAt + MAX_MEETING_DURATION_MS - System.currentTimeMillis()).coerceAtLeast(0L)
+        val task = Runnable {
+            Log.i(logTag, "Maximum meeting recording duration reached; finalizing meeting")
+            finishRecording()
+        }
+        maxDurationTask = task
+        mainHandler.postDelayed(task, remainingMs)
     }
 
     private fun startRecognition() {
@@ -248,6 +261,8 @@ class MeetingRecordingService : Service() {
         stopping = true
         listening = false
         restartTask?.let(mainHandler::removeCallbacks)
+        maxDurationTask?.let(mainHandler::removeCallbacks)
+        maxDurationTask = null
         partialSave?.let(mainHandler::removeCallbacks)
         val id = activeId ?: return
         runCatching { recognizer?.stopListening() }
@@ -360,7 +375,7 @@ class MeetingRecordingService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_terminal_notification)
             .setContentTitle("会议正在记录")
-            .setContentText("转写内容已分段保存在本机")
+            .setContentText("转写已分段保存，最长 2 小时；唤醒老六并说“退出会议记录”可结束")
             .setContentIntent(openApp)
             .addAction(0, "结束会议", stop)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -384,6 +399,8 @@ class MeetingRecordingService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        maxDurationTask?.let(mainHandler::removeCallbacks)
+        maxDurationTask = null
         restartTask?.let(mainHandler::removeCallbacks)
         partialSave?.let(mainHandler::removeCallbacks)
         runCatching { recognizer?.cancel() }
@@ -406,8 +423,9 @@ class MeetingRecordingService : Service() {
         private const val ACTION_SUMMARIZE = "dev.remote.terminal.action.SUMMARIZE_MEETING"
         private const val EXTRA_MEETING_ID = "meeting_id"
         private const val PARTIAL_SAVE_INTERVAL_MS = 700L
+        private const val MAX_MEETING_DURATION_MS = 2L * 60L * 60L * 1000L
         private const val WAKE_TO_STOP_WINDOW_MS = 20_000L
-        private val STOP_MEETING_COMMAND = Regex("(?:结束|停止|关闭|暂停)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
+        private val STOP_MEETING_COMMAND = Regex("(?:结束|停止|关闭|暂停|退出)(?:一下|掉)?(?:当前)?(?:的)?(?:会议记录|会议转写|会议纪要|会议|录音)")
 
         fun start(context: Context, meetingId: String? = null) {
             val isSummarizing = meetingId?.let { MeetingStore(context).loadRecord(it)?.status == "summarizing" } == true

@@ -53,7 +53,9 @@ object JarvisCoordinator : VoicePerceptorCallback {
     private var perceptor: VoicePerceptor? = null
     @Volatile private var microphonePausedForMeeting = false
     @Volatile var contactCallPermissionRequester: ((String) -> Unit)? = null
-    @Volatile var contactCallConfirmationHandler: ((ContactPhone) -> Unit)? = null
+    @Volatile var phoneNumberCallPermissionRequester: ((String) -> Unit)? = null
+    @Volatile var contactCallConfirmationHandler: ((ContactPhone?) -> Unit)? = null
+    @Volatile private var pendingContactCallConfirmation: ContactPhone? = null
     private var conversationIdleJob: kotlinx.coroutines.Job? = null
     private var chatJob: kotlinx.coroutines.Job? = null
 
@@ -68,6 +70,9 @@ object JarvisCoordinator : VoicePerceptorCallback {
 
     @Volatile
     private var lastUserUtterance: String = ""
+    private var partialCallIntentText: String = ""
+    private var partialCallIntentAtMs: Long = 0L
+    private val partialCallIntentRegex = Regex("""(?:打(?:个)?电话|拨(?:个)?电话|电话(?:给)?|呼叫|拨打)""")
 
     private data class WorkingFocus(
         val workspace: String = "",
@@ -309,15 +314,52 @@ object JarvisCoordinator : VoicePerceptorCallback {
             val person = people.first()
             val phone = contacts.first { it.contactId == person.contactId }
             val confirm = contactCallConfirmationHandler
-            if (confirm == null) {
-                speakWithState("请在应用前台确认后，我再拨打${person.displayName}。")
-                return@launch
+            pendingContactCallConfirmation = phone
+            speakWithState("找到${person.displayName}，要拨打吗？请说确认或取消。") {
+                confirm?.invoke(phone)
+                openFollowUpListeningWindow()
             }
-            speakWithState("找到${person.displayName}，请确认是否拨打。") { confirm(phone) }
         }
     }
 
+    fun callPhoneNumberFromVoice(number: String) {
+        val normalized = number.trim().replace(Regex("[\\s()（）-]"), "")
+        if (!normalized.matches(Regex("\\+?[0-9]{5,15}"))) {
+            speakWithState("这个电话号码没听清，请再说一遍。")
+            return
+        }
+        val contact = ContactPhone(-1L, normalized, normalized)
+        pendingContactCallConfirmation = contact
+        speakWithState("要拨打号码${normalized}吗？请说确认或取消。") {
+            contactCallConfirmationHandler?.invoke(contact)
+            openFollowUpListeningWindow()
+        }
+    }
+
+    private fun handlePendingCallConfirmation(text: String): Boolean {
+        val contact = pendingContactCallConfirmation ?: return false
+        val corrected = dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.correct(text, isFinal = true).correctedText
+        val wakePrefix = Regex("""^(?:${Regex.escape(config.wakeWord)}|贾维斯|老六|jarvis)[，,、\s:：]*""", RegexOption.IGNORE_CASE)
+        val command = corrected.replaceFirst(wakePrefix, "").trim().trimEnd('。', '！', '!', '？', '?', ' ')
+        when {
+            Regex("""^(?:确认|确认拨打|确认呼叫|拨打吧|打吧|现在拨|好的|好|可以|行|对|是的)$""").matches(command) -> {
+                pendingContactCallConfirmation = null
+                contactCallConfirmationHandler?.invoke(null)
+                confirmContactCall(contact)
+                return true
+            }
+            Regex("""^(?:取消|取消呼叫|不要拨|先不打|别打|不打了|算了|停止)$""").matches(command) -> {
+                pendingContactCallConfirmation = null
+                contactCallConfirmationHandler?.invoke(null)
+                cancelContactCall()
+                return true
+            }
+        }
+        return false
+    }
+
     fun confirmContactCall(contact: ContactPhone) {
+        pendingContactCallConfirmation = null
         val context = appContext ?: return
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CALL_PHONE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             speakWithState("还没有拨号权限，已取消呼叫。")
@@ -340,6 +382,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
     }
 
     fun cancelContactCall() {
+        pendingContactCallConfirmation = null
         speakWithState("好的，已取消呼叫。")
     }
 
@@ -562,6 +605,10 @@ object JarvisCoordinator : VoicePerceptorCallback {
             if (!isFinal) {
                 Log.d(TAG, "Partial speech: \"$text\" (hasWake=$hasWake, inWindow=$inWindow)")
                 if (hasWake || inWindow) {
+                    if (partialCallIntentRegex.containsMatchIn(text)) {
+                        partialCallIntentText = text
+                        partialCallIntentAtMs = SystemClock.elapsedRealtime()
+                    }
                     if (!_conversationActive.value) {
                         enterConversationMode()
                     }
@@ -591,6 +638,16 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 earconManager.playWakeChime()
             }
             Log.i(TAG, "Final speech recognized: \"$text\"")
+            if (handlePendingCallConfirmation(text)) return@launch
+            val callPrefix = partialCallIntentText.takeIf {
+                it.isNotBlank() && SystemClock.elapsedRealtime() - partialCallIntentAtMs <= 8_000L
+            }
+            partialCallIntentText = ""
+            partialCallIntentAtMs = 0L
+            val routedText = if (callPrefix != null && !partialCallIntentRegex.containsMatchIn(text)) {
+                Log.i(TAG, "Restoring call intent dropped by final speech recognition")
+                "$callPrefix $text"
+            } else text
             lastUserUtterance = text
             lastMatchedHabitThisTurn = false
             _subtitle.value = text
@@ -614,7 +671,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 }
             }
 
-            val action = intentRouter?.resolveIntent(text, context) ?: JarvisAction.None
+            val action = intentRouter?.resolveIntent(routedText, context) ?: JarvisAction.None
             if (action !is JarvisAction.DirectReply && action != JarvisAction.None) {
                 earconManager.playThinkingChime()
             }
@@ -646,6 +703,18 @@ object JarvisCoordinator : VoicePerceptorCallback {
                         }
                         return@launch
                     }
+                    if (action.toolName == "call_phone_number") {
+                        val number = action.arguments.optString("phone_number").trim()
+                        val request = phoneNumberCallPermissionRequester
+                        if (number.isBlank()) {
+                            speakWithState("请告诉我要拨打的电话号码。")
+                        } else if (request == null) {
+                            speakWithState("请回到应用前台后再拨打这个号码。")
+                        } else {
+                            request.invoke(number)
+                        }
+                        return@launch
+                    }
                     if (action.toolName == "start_meeting_recording" || action.toolName == "stop_meeting_recording") {
                         val context = appContext
                         if (context == null) {
@@ -654,23 +723,18 @@ object JarvisCoordinator : VoicePerceptorCallback {
                         }
                         if (action.toolName == "start_meeting_recording") {
                             if (dev.remote.terminal.jarvis.meeting.MeetingRecordingRuntime.state.value.isRecording) {
-                                speakWithState("会议记录已经开始了。需要结束时说，贾维斯，结束会议记录。")
+                                Log.i(TAG, "Meeting recording is already active; keep Jarvis silent")
                                 return@launch
                             }
                             if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                                 speakWithState("需要先允许麦克风权限，才能记录会议。")
                                 return@launch
                             }
-                            speakWithState("好的，我开始记录会议。需要结束时说，贾维斯，结束会议记录。") {
-                                runCatching {
-                                    dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context)
-                                    _conversationActive.value = false
-                                    conversationIdleJob?.cancel()
-                                }.onFailure {
+                            runCatching { dev.remote.terminal.jarvis.meeting.MeetingRecordingService.start(context) }
+                                .onFailure {
                                     Log.e(TAG, "Could not start meeting recording", it)
                                     speakWithState("会议记录没有启动成功，请在设置页重试。")
                                 }
-                            }
                         } else {
                             dev.remote.terminal.jarvis.meeting.MeetingRecordingService.stop(context)
                             speakWithState("好的，我结束会议记录并整理纪要。")
