@@ -40,12 +40,19 @@ class AppUpdateReleaseTests(unittest.TestCase):
         self.assertIn("RemoteDevTerminal-update.apk", client)
         self.assertIn("MessageDigest.getInstance(\"SHA-256\")", client)
         self.assertIn("FileProvider.getUriForFile", client)
-        self.assertIn("APP_UPDATE_OSS_HOST", build_file)
-        self.assertIn("APP_UPDATE_OSS_HOST", client)
+        self.assertIn("APP_UPDATE_DOWNLOAD_HOST", build_file)
+        self.assertIn("APP_UPDATE_DOWNLOAD_HOST", client)
         self.assertIn("APP_UPDATE_MANIFEST_HOST", build_file)
         self.assertIn("APP_UPDATE_MANIFEST_HOST", client)
-        self.assertIn("appUpdateManifestHost=$UPDATE_OSS_BUCKET.$UPDATE_OSS_ENDPOINT", (ROOT / "scripts/build-apk.sh").read_text())
         self.assertNotIn("APP_UPDATE_CDN_HOST", build_file + client)
+        build_script = (ROOT / "scripts/build-apk.sh").read_text()
+        self.assertIn("appUpdateManifestHost=$UPDATE_OSS_BUCKET.$UPDATE_OSS_ENDPOINT", build_script)
+        self.assertIn("appUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST", build_script)
+
+    def test_manifest_apk_uses_fixed_wish_https_download_url(self):
+        source = (ROOT / "scripts/publish-apk-oss.py").read_text()
+        self.assertIn('"apkUrl": apk_url', source)
+        self.assertIn("https://rxapp.ruixinjiankang.com.cn/downloads/remote-dev-terminal/RemoteDevTerminal.apk", source)
 
     def test_public_release_acl_is_object_scoped(self):
         source = MODULE_PATH.read_text()

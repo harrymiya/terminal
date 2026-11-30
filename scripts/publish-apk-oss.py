@@ -336,6 +336,10 @@ def main() -> int:
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--region", required=True)
     parser.add_argument("--download-host", default="oss-download.ruixinjiankang.com.cn")
+    parser.add_argument(
+        "--apk-url",
+        default="https://rxapp.ruixinjiankang.com.cn/downloads/remote-dev-terminal/RemoteDevTerminal.apk",
+    )
     parser.add_argument("--version-code", type=int)
     parser.add_argument("--version-name")
     parser.add_argument("--update-log", default="")
@@ -366,10 +370,10 @@ def main() -> int:
     size = args.apk.stat().st_size
     checksum = _sha256(args.apk)
     prefix = args.prefix.strip("/")
-    if not args.download_host or any(character in args.download_host for character in "/:@"):
-        raise SystemExit("Invalid OSS download host")
-    apk_url = object_url(args.download_host, prefix, APK_OBJECT_NAME)
-    manifest_url = object_url(args.download_host, prefix, MANIFEST_NAME)
+    if args.apk_url != "https://rxapp.ruixinjiankang.com.cn/downloads/remote-dev-terminal/RemoteDevTerminal.apk":
+        raise SystemExit("Invalid Wish HTTPS download URL")
+    apk_url = args.apk_url
+    manifest_url = object_url(f"{args.bucket}.{args.endpoint}", prefix, MANIFEST_NAME)
     manifest = {
         "packageName": "dev.remote.terminal",
         "versionCode": args.version_code,
@@ -381,7 +385,6 @@ def main() -> int:
         "publishedAt": datetime.now(timezone.utc).isoformat(),
     }
     created = publisher.ensure_bucket() if args.create_bucket else False
-    publisher.configure_download_domain(args.download_host)
     publisher.allow_public_objects()
     root = prefix
     publisher.put_file(root + "/" + APK_OBJECT_NAME, args.apk,
@@ -397,7 +400,7 @@ def main() -> int:
     print(f"OSS bucket {'created' if created else 'verified'}: {args.bucket} ({args.region})")
     print(f"APK OSS key: {prefix}/{APK_OBJECT_NAME}")
     print(f"Manifest OSS key: {prefix}/{MANIFEST_NAME}")
-    print(f"APK OSS URL: {apk_url}")
+    print(f"APK download URL: {apk_url}")
     print(f"Manifest OSS URL: {manifest_url}")
     print(f"Version: {args.version_name} ({args.version_code}); size={size}; sha256={checksum}")
     return 0

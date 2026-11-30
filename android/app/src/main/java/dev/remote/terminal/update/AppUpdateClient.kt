@@ -26,7 +26,7 @@ data class AppUpdate(
     val updateLog: String
 )
 
-/** Downloads only the fixed release OSS host and verifies the complete APK before install. */
+/** Downloads only the fixed Wish HTTPS host and verifies the complete APK before install. */
 object AppUpdateClient {
     private const val PREFS = "app_update"
     private const val CHECKED_AT = "checked_at"
@@ -70,7 +70,7 @@ object AppUpdateClient {
                 require(versionName.isNotBlank()) { "更新清单缺少版本名称" }
                 require(sha256.matches(Regex("[a-f0-9]{64}"))) { "更新清单中的 SHA-256 无效" }
                 require(size in 1..MAX_APK_BYTES) { "更新包大小无效" }
-                require(isAllowedOssUrl(apkUrl)) { "更新下载地址不属于配置的 OSS" }
+                require(isAllowedDownloadUrl(apkUrl)) { "更新下载地址不属于配置的 Wish HTTPS 服务" }
                 AppUpdate(versionCode, versionName, apkUrl, sha256, size, manifest.optString("updateLog", manifest.optString("update_log")).trim())
             }
         }
@@ -78,7 +78,7 @@ object AppUpdateClient {
     suspend fun download(context: Context, update: AppUpdate, onProgress: (Int) -> Unit = {}): Result<File> =
         withContext(Dispatchers.IO) {
             runCatching {
-                require(isAllowedOssUrl(update.apkUrl)) { "更新下载地址不属于配置的 OSS" }
+                require(isAllowedDownloadUrl(update.apkUrl)) { "更新下载地址不属于配置的 Wish HTTPS 服务" }
                 val directory = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Remote Dev Terminal/updates")
                 check(directory.exists() || directory.mkdirs()) { "无法创建更新下载目录" }
                 val destination = File(directory, "RemoteDevTerminal-update.apk")
@@ -133,7 +133,7 @@ object AppUpdateClient {
                                 "服务器返回的续传位置不匹配"
                             }
                         } else if (requestedOffset != null) {
-                            // The OSS CNAME may ignore Range; restart from the full response body.
+                            // The Wish download proxy may ignore Range; restart from the full response body.
                             received = 0L
                             retryWithoutResume = false
                         }
@@ -214,14 +214,15 @@ object AppUpdateClient {
             uri.userInfo == null && uri.port in listOf(-1, 443)
     }.getOrDefault(false)
 
-    private fun isAllowedOssUrl(raw: String): Boolean = isAllowedHttpsUrl(raw, BuildConfig.APP_UPDATE_OSS_HOST)
+    private fun isAllowedDownloadUrl(raw: String): Boolean =
+        isAllowedHttpsUrl(raw, BuildConfig.APP_UPDATE_DOWNLOAD_HOST)
 
     private fun openGet(
         rawUrl: String,
         rangeStart: Long? = null,
-        allowedHost: String = BuildConfig.APP_UPDATE_OSS_HOST,
+        allowedHost: String = BuildConfig.APP_UPDATE_DOWNLOAD_HOST,
     ): HttpURLConnection {
-        require(isAllowedHttpsUrl(rawUrl, allowedHost)) { "仅允许从配置的 HTTPS OSS 地址获取更新" }
+        require(isAllowedHttpsUrl(rawUrl, allowedHost)) { "仅允许从配置的 Wish HTTPS 地址获取更新" }
         return (URL(rawUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false
