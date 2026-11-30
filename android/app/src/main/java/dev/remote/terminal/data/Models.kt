@@ -412,7 +412,7 @@ class LocalStore(context: Context) {
         preferences.edit().putString("sync_url", url.trim()).putString("sync_token", vault.encrypt(token)).apply()
     }
 
-    fun loadAutoSyncEnabled(): Boolean = preferences.getBoolean("auto_sync_enabled", false)
+    fun loadAutoSyncEnabled(): Boolean = preferences.getBoolean("auto_sync_enabled", true)
     fun saveAutoSyncEnabled(enabled: Boolean) {
         preferences.edit().putBoolean("auto_sync_enabled", enabled).apply()
     }

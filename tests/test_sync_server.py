@@ -95,6 +95,53 @@ class SyncServerTest(unittest.TestCase):
         core.sync_request(receiver, "DELETE", item["id"], host=receiver)
         self.assertEqual(core.sync_request(creator, "GET", host=creator)["sessions"], [])
 
+    def test_android_pc_workspace_and_shared_task_contract_converges(self):
+        """Android and Windows use the same workspace and per-host/user session endpoints."""
+        host_id = "mobile-pc-host"
+        workspace_path = "/srv/projects/mobile-pc-sync"
+        workspace_endpoint = f"/v1/workspaces/{host_id}"
+        initial_workspaces = [{"id": "ignored-client-id", "name": "Remote workspace", "path": workspace_path, "icon": "📁"}]
+
+        status, written = self.request("PUT", workspace_endpoint, {"workspaces": initial_workspaces, "base_revision": 0})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("GET", workspace_endpoint)[1]["workspaces"], written["workspaces"])
+
+        updated_workspaces = [{**written["workspaces"][0], "name": "Renamed from PC"}]
+        status, written = self.request("PUT", workspace_endpoint, {
+            "workspaces": updated_workspaces,
+            "base_revision": written["revision"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("GET", workspace_endpoint)[1]["workspaces"][0]["name"], "Renamed from PC")
+
+        session_id = "e" * 32
+        sessions_endpoint = f"/v1/hosts/{host_id}/users/dev/sessions"
+        session = {
+            "id": session_id,
+            "directory_path": workspace_path,
+            "directory_name": "Renamed from PC",
+            "agent_name": "Codex",
+            "agent_command": "codex",
+            "display_name": "Remote workspace · Codex",
+            "title_source": "default",
+        }
+        status, _ = self.request("PUT", sessions_endpoint + "/" + session_id, session)
+        self.assertEqual(status, 200)
+        # The client-side shared-task list is derived from this per-host/user session list.
+        self.assertEqual(self.request("GET", sessions_endpoint)[1]["sessions"], [session])
+        self.assertEqual(self.request("GET", f"/v1/hosts/{host_id}/users/other/sessions")[1]["sessions"], [])
+
+        renamed_session = {**session, "display_name": "Task renamed on Android", "title_source": "manual"}
+        status, _ = self.request("PUT", sessions_endpoint + "/" + session_id, renamed_session)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("GET", sessions_endpoint)[1]["sessions"][0]["display_name"], "Task renamed on Android")
+
+        status, _ = self.request("PUT", workspace_endpoint, {"workspaces": [], "base_revision": written["revision"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("GET", workspace_endpoint)[1]["workspaces"], [])
+        self.assertEqual(self.request("DELETE", sessions_endpoint + "/" + session_id)[0], 200)
+        self.assertEqual(self.request("GET", sessions_endpoint)[1]["sessions"], [])
+
     def test_jarvis_short_and_long_memory_sync_and_async_consolidation(self):
         mem0_called = threading.Event()
         namespaces = []

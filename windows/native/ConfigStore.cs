@@ -34,7 +34,7 @@ internal static class ConfigStore
         config["sync_token"] ??= "";
         config["sync_username"] ??= "";
         config["offline_mode"] ??= false;
-        config["auto_sync_enabled"] ??= false;
+        config["auto_sync_enabled"] ??= true;
         config["sync_interval_seconds"] ??= 5;
         config["auto_enter"] ??= false;
         config["auto_enter_delay"] ??= 1000;
