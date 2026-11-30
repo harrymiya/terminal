@@ -1460,7 +1460,7 @@ function requestBrowse(path) {
   $('browse-list').replaceChildren();
   setBrowseStatus('正在读取远端目录…');
   updateBrowseControls();
-  post({action:'browse-directories',request_id:requestId,host:directoryBrowser.host,path:requested});
+  post({action:'browse-directories',request_id:requestId,host:directoryBrowser.host,path:requested,confirm_host_key:true});
 }
 
 function renderBrowse(msg) {

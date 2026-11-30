@@ -1655,6 +1655,7 @@ public partial class MainWindow : Window
     {
         var requestId = Text(message, "request_id");
         var requested = Text(message, "path");
+        var confirmHostKey = message.TryGetProperty("confirm_host_key", out var confirm) && confirm.ValueKind == JsonValueKind.True;
         if (requested.Length == 0) requested = "~";
         object reply;
         try
@@ -1680,12 +1681,17 @@ public partial class MainWindow : Window
                 done
                 """;
             var remote = "sh -c " + QuoteShell(listingScript.Replace("\r\n", "\n")) + " rdt-browse " + QuoteShell(requested);
-            var result = await Task.Run(() => RunSshCommandAsync(host, remote, null, 25_000)).ConfigureAwait(false);
+            var result = await Task.Run(() => RunSshCommandAsync(
+                host, remote, null, confirmHostKey ? 120_000 : 25_000, confirmHostKey)).ConfigureAwait(false);
             if (result.ExitCode != 0)
             {
                 var error = result.Error.Trim();
-                if (error.IndexOf("Host key verification failed", StringComparison.OrdinalIgnoreCase) >= 0)
-                    error = "SSH 主机指纹未确认或已变更。请先核对主机指纹，再浏览远端目录。";
+                if (error.IndexOf("REMOTE HOST IDENTIFICATION HAS CHANGED", StringComparison.OrdinalIgnoreCase) >= 0)
+                    error = "SSH 主机指纹与已信任的记录不一致，连接已停止。请通过服务器控制台核对指纹，再更新本机的 SSH 信任记录。";
+                else if (error.IndexOf("Host key verification failed", StringComparison.OrdinalIgnoreCase) >= 0)
+                    error = "SSH 主机指纹尚未确认。请在客户端浏览远端目录时核对并确认后重试。";
+                else if (result.ExitCode == 255 && error.IndexOf("Permission denied (", StringComparison.OrdinalIgnoreCase) >= 0)
+                    error = "SSH 主机指纹校验已通过，但服务器拒绝登录。请检查主机配置中的用户名、密码或该地址对应的 SSH 私钥设置。";
                 throw new InvalidOperationException(error.Length > 0 ? error : "读取远端目录失败。");
             }
 
@@ -1711,9 +1717,10 @@ public partial class MainWindow : Window
         await Dispatcher.InvokeAsync(() => Send(reply)).Task.ConfigureAwait(false);
     }
 
-    private async Task<(int ExitCode, string Output, string Error)> RunSshCommandAsync(JsonObject host, string remote, byte[]? input, int timeoutMs)
+    private async Task<(int ExitCode, string Output, string Error)> RunSshCommandAsync(
+        JsonObject host, string remote, byte[]? input, int timeoutMs, bool confirmHostKey = false)
     {
-        var start = CreateSshStartInfo(host, remote);
+        var start = CreateSshStartInfo(host, remote, confirmHostKey);
         using var process = new Process { StartInfo = start };
         if (!process.Start()) throw new InvalidOperationException("无法启动 Windows OpenSSH。");
         var outputTask = process.StandardOutput.ReadToEndAsync(); var errorTask = process.StandardError.ReadToEndAsync();
@@ -1727,24 +1734,27 @@ public partial class MainWindow : Window
         return (process.ExitCode, await outputTask.ConfigureAwait(false), await errorTask.ConfigureAwait(false));
     }
 
-    private ProcessStartInfo CreateSshStartInfo(JsonObject host, string remote)
+    private ProcessStartInfo CreateSshStartInfo(JsonObject host, string remote, bool confirmHostKey = false)
     {
         using var document = JsonDocument.Parse(host.ToJsonString());
         var (address, port) = ResolveSshEndpoint(document.RootElement);
         var username = Text(host, "username");
         var password = ReadHostPassword(Text(host, "credential_id"), username);
+        var useAskpass = password.Length > 0 || confirmHostKey;
+        var hostKeyOptions = confirmHostKey ? "ask -o UpdateHostKeys=no" : "yes";
         var start = new ProcessStartInfo(SshExecutable())
         {
-            Arguments = "-T -o " + (password.Length > 0 ? "BatchMode=no" : "BatchMode=yes") + " -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=1 -o ConnectTimeout=8 -p " + port + " -l " + QuoteArgument(username) + " -- " + QuoteArgument(address) + " " + QuoteArgument(remote),
+            Arguments = "-T -o " + (useAskpass ? "BatchMode=no" : "BatchMode=yes") + " -o StrictHostKeyChecking=" + hostKeyOptions + " -o NumberOfPasswordPrompts=1 -o ConnectTimeout=8 -p " + port + " -l " + QuoteArgument(username) + " -- " + QuoteArgument(address) + " " + QuoteArgument(remote),
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
-        if (password.Length > 0)
+        if (useAskpass)
         {
             start.EnvironmentVariables["SSH_ASKPASS"] = Process.GetCurrentProcess().MainModule?.FileName ?? SshExecutable();
             start.EnvironmentVariables["SSH_ASKPASS_REQUIRE"] = "force";
             start.EnvironmentVariables["DISPLAY"] = "rdt";
-            start.EnvironmentVariables["RDT_ASKPASS_PASSWORD"] = password;
+            if (password.Length > 0) start.EnvironmentVariables["RDT_ASKPASS_PASSWORD"] = password;
+            if (confirmHostKey) start.EnvironmentVariables["RDT_ASKPASS_ALLOW_CONFIRM"] = "1";
         }
         return start;
     }
