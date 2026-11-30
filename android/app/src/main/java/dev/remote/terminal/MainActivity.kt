@@ -7619,10 +7619,13 @@ private fun SettingsScreen(
                                 SettingsLink(
                                     SettingsSection.APP_UPDATE,
                                     when {
-                                        appUpdateState.downloading -> "下载中 ${appUpdateState.progress}%"
-                                        appUpdateState.offer != null -> "发现版本 ${appUpdateState.offer.versionName}"
-                                        appUpdateState.error != null -> "检查失败 · 点击查看"
-                                        else -> appUpdateState.message.ifBlank { "检查版本与下载更新" }
+                                        appUpdateState.downloading && appUpdateState.offer != null ->
+                                            "v${BuildConfig.VERSION_NAME} → v${appUpdateState.offer.versionName} · ${appUpdateState.progress}%"
+                                        appUpdateState.offer != null ->
+                                            "当前 v${BuildConfig.VERSION_NAME} · 可更新 v${appUpdateState.offer.versionName}"
+                                        appUpdateState.checking -> "当前 v${BuildConfig.VERSION_NAME} · 正在检查"
+                                        appUpdateState.error != null -> "当前 v${BuildConfig.VERSION_NAME} · 检查失败"
+                                        else -> "当前 v${BuildConfig.VERSION_NAME} · 点击检查版本"
                                     },
                                     Icons.Default.Download,
                                 ) { selectedSection = SettingsSection.APP_UPDATE.name }
@@ -7647,6 +7650,10 @@ private fun SettingsScreen(
                                     description = appUpdateState.message.ifBlank { "检查更新、下载并校验安装包" },
                                     badge = if (appUpdateState.downloading) "${appUpdateState.progress}%" else appUpdateState.offer?.versionName,
                                 )
+                                Text("当前版本：v${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 12.sp)
+                                appUpdateState.offer?.let { update ->
+                                    Text("可更新版本：v${update.versionName}", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
                                 if (appUpdateState.downloading || appUpdateState.progress > 0) {
                                     androidx.compose.material3.LinearProgressIndicator(
                                         progress = { appUpdateState.progress / 100f },
