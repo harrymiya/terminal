@@ -25,7 +25,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, SshTerminalSession> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject> _sessionHosts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _mcpCalls = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<(string Address, int Port)>> _sshEndpointCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<(string Address, int Port, DateTime ExpiresAt)>> _sshEndpointCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _announcedSshEndpoints = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private McpServer? _mcpServer;
@@ -445,25 +445,24 @@ public partial class MainWindow : Window
             var token = syncToken = Text(config, "sync_token");
             if (url.Length == 0 || token.Length == 0) throw new InvalidOperationException("请先填写同步服务地址并登录账号。");
             var syncResult = await SynchronizeAccountAsync(config, url, token).ConfigureAwait(false);
+            var remoteTheme = "";
             try
             {
                 var pref = ParseObject(await SyncRequestAsync(url + "/v1/preferences", "GET", token, null).ConfigureAwait(false));
-                var remoteTheme = Text(pref, "theme");
-                if (remoteTheme.Length > 0)
-                {
-                    var latest = ConfigStore.Load();
-                    if (Text(latest, "theme") != remoteTheme)
-                    {
-                        latest["theme"] = remoteTheme;
-                        ConfigStore.Save(latest);
-                    }
-                }
+                remoteTheme = Text(pref, "theme");
             }
             catch { }
             if (_disposed || Dispatcher.HasShutdownStarted) return;
             await Dispatcher.InvokeAsync(() =>
             {
                 if (_disposed) return;
+                var latest = ConfigStore.Load();
+                if (Bool(latest, "offline_mode") || SyncServiceUrl(latest) != url || Text(latest, "sync_token") != token) return;
+                if (remoteTheme.Length > 0 && Text(latest, "theme") != remoteTheme)
+                {
+                    latest["theme"] = remoteTheme;
+                    ConfigStore.Save(latest);
+                }
                 if (manual) Send(new { type = "sync-auth-result", success = true, manual = true, message = "主机、Agent、工作区和共享会话已同步。" });
                 SendConfig();
                 Send(new { type = "sync-sessions", hosts = syncResult.SyncedSessions, remapped_hosts = syncResult.RemappedHostIds });
@@ -863,6 +862,7 @@ public partial class MainWindow : Window
 
     private async Task<(JsonObject SyncedSessions, JsonObject RemappedHostIds)> SynchronizeAccountAsync(JsonObject config, string url, string token)
     {
+        var initialHostSettings = HostSettingsSnapshot(config);
         using var me = JsonDocument.Parse(await SyncRequestAsync(url + "/v1/auth/me", "GET", token, null).ConfigureAwait(false));
         var username = Text(me.RootElement, "username");
         var account = username.Trim().ToLowerInvariant();
@@ -939,7 +939,7 @@ public partial class MainWindow : Window
                             config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
                         }
                     }
-                    if (profileById.TryGetValue(newId, out var canonicalProfile)) remote = canonicalProfile;
+                    remote = JsonNode.Parse(canonical.GetRawText()) as JsonObject;
                     dirtyHosts.Remove(id);
                 }
             }
@@ -993,6 +993,10 @@ public partial class MainWindow : Window
         {
             if (_disposed) return;
             var latest = ConfigStore.Load();
+            if (Bool(latest, "offline_mode") || SyncServiceUrl(latest) != url || Text(latest, "sync_token") != token)
+                throw new InvalidOperationException("同步账号已更改，请重新同步。");
+            if (initialHostSettings != HostSettingsSnapshot(latest))
+                throw new InvalidOperationException("本次同步期间主机设置已更改，已保留本机设置。");
             var localHosts = (latest["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
             var latestDirtyWorkspaces = StringSet(latest["dirty_workspaces"]);
             var pushedDirtyWorkspaces = StringSet(config["dirty_workspaces"]);
@@ -1357,19 +1361,32 @@ public partial class MainWindow : Window
         host["selected_agent"] = index >= 0 ? index : Math.Max(0, Math.Min(Int(host["selected_agent"], 0), Math.Max(0, agents.Count - 1)));
     }
 
+    private static string HostSettingsSnapshot(JsonObject config)
+    {
+        var hosts = (config["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>();
+        var keys = new[] { "id", "name", "username", "lan_address", "lan_port", "external_address",
+            "external_port", "external_only", "address", "port", "sync_id", "icon", "selected_agent" };
+        return JsonSerializer.Serialize(new
+        {
+            Hosts = hosts.Select(host => keys.Select(key => host[key]?.ToString() ?? "").ToArray()).ToArray(),
+            Dirty = StringSet(config["dirty_host_profiles"]).OrderBy(id => id, StringComparer.Ordinal).ToArray(),
+            Deleted = StringSet(config["deleted_host_profiles"]).OrderBy(id => id, StringComparer.Ordinal).ToArray()
+        });
+    }
+
     private static JsonObject BuildHostProfile(JsonObject host, JsonObject config)
     {
         var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
         var selected = Math.Max(0, Math.Min(Int(host["selected_agent"], 0), Math.Max(0, agents.Count - 1)));
         var command = agents.Count > 0 ? Text(agents[selected] as JsonObject ?? new JsonObject(), "command") : "";
-        var lan = Text(host, "lan_address");
-        var external = Text(host, "external_address");
-        if (lan.Length == 0 && external.Length == 0) external = Text(host, "address");
-        var port = Int(host["port"], 22);
-        var lanPort = Int(host["lan_port"], port);
-        var externalPort = Int(host["external_port"], port);
-        if (port is < 1 or > 65535 || lanPort is < 1 or > 65535 || externalPort is < 1 or > 65535)
+        var legacyPort = ParsePort(Text(host, "port"), 22);
+        var (lan, lanPort) = SplitSshAddress(Text(host, "lan_address"), ParsePort(Text(host, "lan_port"), legacyPort));
+        var externalAddress = Text(host, "external_address").Trim();
+        if (lan.Length == 0 && externalAddress.Length == 0) externalAddress = Text(host, "address");
+        var (external, externalPort) = SplitSshAddress(externalAddress, ParsePort(Text(host, "external_port"), legacyPort));
+        if (lanPort == 0 || externalPort == 0)
             throw new InvalidDataException("主机端口必须在 1 到 65535 之间，无法同步此主机。");
+        var port = lan.Length > 0 ? lanPort : externalPort;
         var keys = new JsonArray();
         var syncId = Text(host, "sync_id");
         if (syncId.Length > 0) keys.Add(Hash("manual:" + syncId));
@@ -1963,25 +1980,55 @@ public partial class MainWindow : Window
     private static string SshExecutable() => SshTerminalSession.ResolveSshExecutable();
     private (string Address, int Port) ResolveSshEndpoint(JsonElement host, bool forceReprobe = false)
     {
-        var lan = Text(host, "lan_address");
-        var external = Text(host, "external_address");
-        if (lan.Length == 0 && external.Length == 0) external = Text(host, "address");
-        var lanPort = ParsePort(Text(host, "lan_port"), ParsePort(Text(host, "port"), 22));
-        var externalPort = ParsePort(Text(host, "external_port"), ParsePort(Text(host, "port"), 22));
+        var legacyPort = ParsePort(Text(host, "port"), 22);
+        var (lan, lanPort) = SplitSshAddress(Text(host, "lan_address"), ParsePort(Text(host, "lan_port"), legacyPort));
+        var externalAddress = Text(host, "external_address").Trim();
+        if (lan.Length == 0 && externalAddress.Length == 0) externalAddress = Text(host, "address");
+        var (external, externalPort) = SplitSshAddress(externalAddress, ParsePort(Text(host, "external_port"), legacyPort));
+        var externalOnly = host.TryGetProperty("external_only", out var preference) && preference.ValueKind == JsonValueKind.True;
+        if (externalOnly && external.Length == 0)
+            throw new ArgumentException("当前主机仅用外网连接，请填写外网 IP 或域名。");
+        if (lanPort == 0 || externalPort == 0)
+            throw new ArgumentException("主机端口必须在 1 到 65535 之间。");
+
         var candidates = new List<(string Address, int Port)>();
-        if (lan.Length > 0) candidates.Add((lan, lanPort));
-        if (external.Length > 0 && (external != lan || externalPort != lanPort)) candidates.Add((external, externalPort));
+        if (!externalOnly && lan.Length > 0) candidates.Add((lan, lanPort));
+        if (external.Length > 0 && (externalOnly || external != lan || externalPort != lanPort)) candidates.Add((external, externalPort));
         if (candidates.Count == 0) throw new ArgumentException("请填写主机 SSH 地址。");
 
-        var key = string.Join("\u001f", Text(host, "id"), Text(host, "username"), lan, lanPort.ToString(CultureInfo.InvariantCulture), external, externalPort.ToString(CultureInfo.InvariantCulture));
+        var key = string.Join("\u001f", Text(host, "id"), Text(host, "username"), lan, lanPort.ToString(CultureInfo.InvariantCulture),
+            external, externalPort.ToString(CultureInfo.InvariantCulture), externalOnly ? "external" : "auto");
+        if (candidates.Count == 1)
+        {
+            AnnounceSshEndpoint(host, key, candidates[0]);
+            return candidates[0];
+        }
+
         if (forceReprobe) _sshEndpointCache.TryRemove(key, out _);
-        var resolution = _sshEndpointCache.GetOrAdd(key, _ => new Lazy<(string Address, int Port)>(
-            () => ProbeSshEndpoint(candidates), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-        // The lazy entry is shared by startup probing, terminal connects, and other SSH operations,
-        // so a host's address is probed only once for this application launch.
-        var remembered = resolution;
-        AnnounceSshEndpoint(host, key, remembered);
-        return remembered;
+        Lazy<(string Address, int Port, DateTime ExpiresAt)> NewProbe() =>
+            new(() => ProbeSshEndpoint(candidates), LazyThreadSafetyMode.ExecutionAndPublication);
+        var probe = _sshEndpointCache.GetOrAdd(key, _ => NewProbe());
+        var resolution = probe.Value;
+        if (resolution.ExpiresAt <= DateTime.UtcNow)
+        {
+            var refreshed = NewProbe();
+            if (!_sshEndpointCache.TryUpdate(key, refreshed, probe))
+                refreshed = _sshEndpointCache.GetOrAdd(key, _ => refreshed);
+            resolution = refreshed.Value;
+        }
+        var endpoint = (resolution.Address, resolution.Port);
+        AnnounceSshEndpoint(host, key, endpoint);
+        return endpoint;
+    }
+
+    private static (string Address, int Port) SplitSshAddress(string value, int port)
+    {
+        var address = value.Trim();
+        var inline = Regex.Match(address, @"^(?:\[([^\]]+)\](?::(\d+))?|([^:\s/]+):(\d+))$");
+        if (!inline.Success) return (address, port);
+        var bracketed = inline.Groups[1].Success;
+        var inlinePort = inline.Groups[bracketed ? 2 : 4].Value;
+        return (inline.Groups[bracketed ? 1 : 3].Value, inlinePort.Length > 0 ? ParsePort(inlinePort, 0) : port);
     }
 
     private void AnnounceSshEndpoint(JsonElement host, string signature, (string Address, int Port) endpoint)
@@ -2005,7 +2052,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private static (string Address, int Port) ProbeSshEndpoint(List<(string Address, int Port)> candidates)
+    private static (string Address, int Port, DateTime ExpiresAt) ProbeSshEndpoint(List<(string Address, int Port)> candidates)
     {
         // Prefer an endpoint already in known_hosts when both routes are available.
         // OpenSSH still verifies the server's actual key on every connection.
@@ -2013,8 +2060,10 @@ public partial class MainWindow : Window
             ? candidates.OrderByDescending(candidate => HasKnownHostEntry(candidate.Address, candidate.Port))
             : (IEnumerable<(string Address, int Port)>)candidates;
         foreach (var candidate in ordered)
-            if (CanConnect(candidate.Address, candidate.Port)) return candidate;
-        return candidates[candidates.Count - 1];
+            if (CanConnect(candidate.Address, candidate.Port))
+                return (candidate.Address, candidate.Port, DateTime.UtcNow.AddSeconds(30));
+        var fallback = candidates[candidates.Count - 1];
+        return (fallback.Address, fallback.Port, DateTime.UtcNow.AddSeconds(2));
     }
 
     private static bool HasKnownHostEntry(string address, int port)
@@ -2050,12 +2099,15 @@ public partial class MainWindow : Window
         try
         {
             using var client = new TcpClient();
-            if (!client.ConnectAsync(address, port).Wait(TimeSpan.FromMilliseconds(900)) || !client.Connected) return false;
-            client.ReceiveTimeout = 900;
+            if (!client.ConnectAsync(address, port).Wait(TimeSpan.FromMilliseconds(1500)) || !client.Connected) return false;
             using var stream = client.GetStream();
+            var timer = Stopwatch.StartNew();
             var line = new List<byte>(128);
             for (var count = 0; count < 1024; count++)
             {
+                var remaining = 2000 - (int)timer.ElapsedMilliseconds;
+                if (remaining <= 0) return false;
+                stream.ReadTimeout = remaining;
                 var value = stream.ReadByte();
                 if (value < 0) return false;
                 if (value == '\n')

@@ -1,4 +1,5 @@
 import { Terminal } from '@xterm/xterm';
+import { findHostForEdit, hostEndpointFields, hostSshEndpoints, sshEndpointSignature } from './ssh-endpoints.js';
 import { FitAddon } from '@xterm/addon-fit';
 import THEMES from './themes.json';
 import AGENT_ICONS from '../../../../assets/agent-icons/catalog.json';
@@ -88,15 +89,6 @@ function agentsForHost(host) {
 }
 function mutableAgents(host) { return agentsForHost(host); }
 function currentAgent() { const list=agentsForHost(currentHost()); return list[Math.max(0, Number(currentHost()?.selected_agent)||0)] || null; }
-function sshEndpointSignature(host) {
-  const lan=String(host.lan_address||'');
-  let external=String(host.external_address||'');
-  if(!lan&&!external)external=String(host.address||'');
-  const parsePort=(value,fallback)=>{const port=Number(value);return Number.isInteger(port)&&port>=1&&port<=65535?port:fallback;};
-  const lanPort=parsePort(host.lan_port,parsePort(host.port,22));
-  const externalPort=parsePort(host.external_port,parsePort(host.port,22));
-  return [String(host.id||''),String(host.username||''),lan,String(lanPort),external,String(externalPort)].join('\u001f');
-}
 function quotaKey(hostId,command) { return `${hostId||''}\0${command||''}`; }
 function agentExecutable(command) {
   const word = String(command || '').trimStart().match(/^"([^"]+)"|^'([^']+)'|^([^\s"']+)/);
@@ -302,12 +294,15 @@ function normalizeConfig(raw) {
   for (const [i,host] of config.hosts.entries()) {
     host.id ||= makeId();
     host.directories ||= [];
-    if (!host.lan_address && !host.external_address && host.address) host.external_address=host.address;
+    const { lan, external } = hostSshEndpoints(host);
+    host.lan_address = lan.address;
+    host.external_address = external.address;
+    host.lan_port = lan.port;
+    host.external_port = external.port;
     host.selected_agent=Number.isInteger(host.selected_agent) ? host.selected_agent : 0;
     if (!Array.isArray(host.agents)) host.agents=config.agents.map(agent=>({...agent}));
-    host.port=Number(host.port || host.lan_port || host.external_port || 22);
-    host.lan_port=Number(host.lan_port || host.port || 22);
-    host.external_port=Number(host.external_port || host.port || 22);
+    host.port=(lan.address ? lan.port : external.port) || 22;
+    host.external_only = host.external_only === true;
   }
   if (!Array.isArray(config.dirty_agent_hosts)) config.dirty_agent_hosts=[];
   if (!config.agent_sync_revisions || typeof config.agent_sync_revisions !== 'object') config.agent_sync_revisions={};
@@ -403,10 +398,10 @@ function renderHosts() {
     const name=document.createElement('span');name.className='flat-list-name';name.textContent=host.name||host.username||'主机';
     const remembered=host.is_local?null:sshEndpoints.get(host.id);
     const endpoint=remembered?.signature===sshEndpointSignature(host)?remembered:null;
-    const probing=!host.is_local&&!endpoint&&host.lan_address&&host.external_address;
-    const address=host.is_local?'本机终端':endpoint?.address||host.lan_address||host.external_address||host.address||'';
-    const port=host.is_local?0:endpoint?.port||(host.lan_address?host.lan_port||host.port||22:host.external_port||host.port||22);
-    const detail=document.createElement('span');detail.className='flat-list-detail';detail.textContent=host.is_local?'本机终端':probing?`${host.username||''}@正在探测 SSH 地址…`:`${host.username||''}@${address}:${port}`;
+    const { lan, external } = hostSshEndpoints(host);
+    const probing = !host.is_local && !endpoint && !host.external_only && lan.address && external.address;
+    const { address, port } = endpoint || (host.external_only || !lan.address ? external : lan);
+    const detail=document.createElement('span');detail.className='flat-list-detail';detail.textContent=host.is_local?'本机终端':probing?`${host.username||''}@正在探测 SSH 地址…`:`${host.username||''}@${address.includes(':') ? '['+address+']' : address}:${port}${host.external_only?'（外网）':''}`;
     label.append(name,detail);
     identity.append(icon, label);
     const metrics=host.is_local?null:metricsByHost.get(host.id);
@@ -1139,15 +1134,19 @@ function editHost(host=null) {
     {key:'lan_port',label:'内网端口',value:'22'},
     {key:'external_address',label:'外网地址（可选）',placeholder:'dev.example.com'},
     {key:'external_port',label:'外网端口',value:'22'},
+    {key:'external_only',label:'仅用外网地址（仅此电脑）',type:'checkbox'},
     {key:'sync_id',label:'多端同步标识（可选）',placeholder:'同一主机在各设备使用相同标识'},
     {key:'password',label:'SSH 密码',type:'password',placeholder:host?.credential_saved?'已保存，留空保留':'可留空，使用密钥或连接时输入'},
     {key:'save_password',label:'保存 SSH 密码',type:'checkbox',value:true,title:'密码加密保存在本机。取消勾选并保存会清除已保存的密码。'}
   ],{...host,password:'',lan_port:String(host?.lan_port||host?.port||22),external_port:String(host?.external_port||host?.port||22)},(v)=>{
-    if(!v.name || !v.username || (!v.lan_address && !v.external_address)) return '请填写名称、SSH 用户名和至少一个 SSH 地址。';
-    for(const key of ['lan_port','external_port']) if((key==='lan_port'?v.lan_address:v.external_address) && (!/^\d+$/.test(v[key]) || +v[key]<1 || +v[key]>65535)) return '端口必须是 1 到 65535 之间的数字。';
-    const item=host||{id:makeId(),directories:[],selected_agent:0};
+    if (!v.name || !v.username) return '请填写名称和 SSH 用户名。';
+    let endpoints;
+    try { endpoints = hostEndpointFields(v); }
+    catch (error) { return error.message; }
+    const item = host ? findHostForEdit(config.hosts, host.id) : { id:makeId(), directories:[], selected_agent:0 };
+    if (!item) return '同步后主机已变更，请关闭并重新打开编辑。';
     const {password,save_password:savePassword,...profile}=v;
-    Object.assign(item,profile,{lan_port:Number(v.lan_port||22),external_port:Number(v.external_port||22),port:Number(v.lan_port||v.external_port||22),address:v.lan_address||v.external_address});
+    Object.assign(item, profile, endpoints);
     if(!host) config.hosts.push(item);
     activeHost=item.id;
     let change=null;
@@ -1660,7 +1659,7 @@ async function executeMcpTool(name,a){
     const old=name==='edit_host'?resolveMcpHost(a)[1]:null;const v={name:argText(a,'name',old?.name||'').trim(),username:argText(a,'username',old?.username||'').trim(),lan_address:argText(a,'lan_address',old?.lan_address||''),lan_port:Number(a.lan_port??old?.lan_port??22),external_address:argText(a,'external_address',old?.external_address||''),external_port:Number(a.external_port??old?.external_port??22),sync_id:argText(a,'sync_id',old?.sync_id||'')};if(!v.name||!v.username||(!v.lan_address&&!v.external_address))throw new Error('请填写名称、SSH 用户名和至少一个地址');if([v.lan_address,v.external_address].some((address,i)=>address&&!Number.isInteger(i?v.external_port:v.lan_port)))throw new Error('主机端口必须是有效整数');
     if(a.password&&a.clear_password)throw new Error('请输入新密码或选择删除密码，不能同时操作。');
     const host=old||{id:makeId(),directories:[],selected_agent:0};
-    Object.assign(host,v,{port:v.lan_address?v.lan_port:v.external_port,address:v.lan_address||v.external_address});
+    Object.assign(host, v, hostEndpointFields({ ...v, external_only: host.external_only }));
     if(!old)config.hosts.push(host);
     activeHost=host.id;
     sendConfig(a.password||a.clear_password?{host_id:host.id,password:String(a.password||'')}:null);
