@@ -1462,7 +1462,8 @@ class App(Gtk.Window):
         self.quota_timer = GLib.timeout_add_seconds(1, self.refresh_quotas)
         self.metrics_timer = GLib.timeout_add_seconds(1, self.refresh_host_metrics)
         self.connect("destroy", self.stop_quota_refresh)
-        self.connect("destroy", lambda *_: self.persist())
+        self.connect("delete-event", self.prepare_sessions_for_shutdown)
+        self.connect("destroy", self.prepare_sessions_for_shutdown)
         self.refresh()
         self.rebuild_instances_sidebar()
         self.restore_cached_host_sessions()
@@ -1532,6 +1533,28 @@ class App(Gtk.Window):
             if not item.get("directory_path") or not item.get("agent_command"):
                 continue
             self.open_terminal(None, self.local_host, item, activate=False)
+
+    def prepare_sessions_for_shutdown(self, *_):
+        """Persist sessions and prevent shutdown disconnects from killing tmux."""
+        if getattr(self, "_session_shutdown_prepared", False):
+            return False
+        self._session_shutdown_prepared = True
+        for session in self.sessions:
+            state = session.get("state")
+            if isinstance(state, dict):
+                state["closed"] = True
+                for key in ("watchdog_timer", "retry_source"):
+                    source = state.pop(key, None)
+                    if source:
+                        try:
+                            GLib.source_remove(source)
+                        except (TypeError, RuntimeError):
+                            pass
+            watcher = session.get("title_watcher_stop")
+            if watcher is not None:
+                watcher.set()
+        self.persist()
+        return False
 
     def get_selected_terminal(self):
         docked_terms = [
