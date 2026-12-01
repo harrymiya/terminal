@@ -1153,6 +1153,7 @@ class App(Gtk.Window):
         self.sessions = []
         self.active_terminal = None
         self.floating_focus = None
+        self.active_host_id = None
         self.agent_rows = None
         self.agent_list_version = {}
         self.agent_sync_in_flight = set()
@@ -3185,12 +3186,20 @@ class App(Gtk.Window):
 
     def refresh(self):
         selected = self.hosts.get_active()
+        selected_host_id = self.active_host_id
+        if not selected_host_id:
+            selected_host = self.current_host()
+            selected_host_id = selected_host.get("id") if selected_host else None
         self.refreshing = True
         self.hosts.remove_all()
         for host in self.data["hosts"]:
             self.hosts.append_text(host["name"])
         if self.data["hosts"]:
-            self.hosts.set_active(min(max(selected, 0), len(self.data["hosts"]) - 1))
+            selected = next((i for i, host in enumerate(self.data["hosts"])
+                             if selected_host_id and host.get("id") == selected_host_id),
+                            min(max(selected, 0), len(self.data["hosts"]) - 1))
+            self.hosts.set_active(selected)
+            self.active_host_id = self.data["hosts"][selected].get("id")
         self.refreshing = False
         self.refresh_host_content()
         self.recover_host_sessions_from_history(self.current_host())
@@ -3212,6 +3221,8 @@ class App(Gtk.Window):
 
     def host_changed(self, *_):
         if not self.refreshing:
+            host = self.current_host()
+            self.active_host_id = host.get("id") if host else None
             self.refresh_host_content()
             self.rebuild_view()
 

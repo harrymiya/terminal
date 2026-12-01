@@ -153,8 +153,9 @@ class HostSwitchingTest(unittest.TestCase):
             sys.modules.pop("core", None)
             sys.modules.pop("remote-dev-terminal", None)
             mod_path = str(Path(__file__).resolve().parents[1] / platform)
-            if mod_path not in sys.path:
-                sys.path.insert(0, mod_path)
+            if mod_path in sys.path:
+                sys.path.remove(mod_path)
+            sys.path.insert(0, mod_path)
             rdt = __import__("remote-dev-terminal")
 
             # Check that App class has session_matches_host
@@ -182,8 +183,9 @@ class HostSwitchingTest(unittest.TestCase):
             sys.modules.pop("core", None)
             sys.modules.pop("remote-dev-terminal", None)
             mod_path = str(Path(__file__).resolve().parents[1] / platform)
-            if mod_path not in sys.path:
-                sys.path.insert(0, mod_path)
+            if mod_path in sys.path:
+                sys.path.remove(mod_path)
+            sys.path.insert(0, mod_path)
             rdt = __import__("remote-dev-terminal")
 
             test_config = {
@@ -229,9 +231,19 @@ class HostSwitchingTest(unittest.TestCase):
                 app = rdt.App()
                 app.scale_layout = lambda *_: None
 
-                # Verify initial active host is host 0 ("Host1")
+                host1_index = next(i for i, host in enumerate(app.data["hosts"]) if host.get("id") == "h1")
+                host2_index = next(i for i, host in enumerate(app.data["hosts"]) if host.get("id") == "h2")
+                host1 = app.data["hosts"][host1_index]
+                host2 = app.data["hosts"][host2_index]
+                app.hosts.set_active(host1_index)
                 self.assertEqual(app.current_host()["name"], "Host1")
-                # Host 1 has selected_agent = 1 ("OpenCode-H1")
+                self.assertEqual(app.agents.get_active(), 1)
+                self.assertEqual(app.host_agents(app.current_host())[app.agents.get_active()]["command"], "opencode")
+                app.hosts.set_active(host2_index)
+                self.assertEqual(app.current_host()["name"], "Host2")
+                self.assertEqual(app.agents.get_active(), 0)
+                self.assertEqual(app.host_agents(app.current_host())[app.agents.get_active()]["command"], "agy")
+                app.hosts.set_active(host1_index)
                 self.assertEqual(app.agents.get_active(), 1)
 
                 # Create dummy sessions for Host 1 and Host 2
@@ -239,28 +251,28 @@ class HostSwitchingTest(unittest.TestCase):
                 btn1 = Gtk.Button(label="min1")
                 sess1 = {
                     "id": "s1",
-                    "host": test_config["hosts"][0],
+                    "host": host1,
                     "terminal": term1,
                     "label": Gtk.Box(),
                     "state": {"connected": False},
                     "minimized_button": None,
                     "floating_window": None,
                     "item": {"directory_name": "proj1", "directory_path": "/home/user1/proj1", "display_name": "OpenCode · proj1"},
-                    "agent": test_config["hosts"][0]["agents"][1],
+                    "agent": host1["agents"][1],
                 }
 
                 term2 = Vte.Terminal()
                 btn2 = Gtk.Button(label="min2")
                 sess2 = {
                     "id": "s2",
-                    "host": test_config["hosts"][1],
+                    "host": host2,
                     "terminal": term2,
                     "label": Gtk.Box(),
                     "state": {"connected": False},
                     "minimized_button": btn2,
                     "floating_window": None,
                     "item": {"directory_name": "proj2", "directory_path": "/home/user2/proj2", "display_name": "Antigravity · proj2"},
-                    "agent": test_config["hosts"][1]["agents"][0],
+                    "agent": host2["agents"][0],
                 }
 
                 app.sessions = [sess1, sess2]
@@ -281,7 +293,7 @@ class HostSwitchingTest(unittest.TestCase):
                 self.assertEqual(app.count_label.get_text(), "1 / 8")
 
                 # Switch host to Host 2
-                app.hosts.set_active(1)
+                app.hosts_list.get_children()[host2_index].get_children()[0].set_active(True)
 
                 # Verify developer switched to Host 2's developers and selected_agent (0 = "Antigravity-H2")
                 self.assertEqual(app.current_host()["name"], "Host2")
@@ -307,7 +319,7 @@ class HostSwitchingTest(unittest.TestCase):
                 floating_mock.set_visible.assert_called_with(False)
 
                 # Switch back to Host 1
-                app.hosts.set_active(0)
+                app.hosts.set_active(host1_index)
                 self.assertEqual(app.current_host()["name"], "Host1")
                 floating_mock.set_visible.assert_called_with(True)
 
@@ -315,6 +327,14 @@ class HostSwitchingTest(unittest.TestCase):
                 entry_h2 = {"session_id": "s2", "host_id": "h2", "host_name": "Host2"}
                 app.restore_from_operation_log(entry_h2)
                 self.assertEqual(app.current_host()["name"], "Host2")
+                if platform == "ubuntu":
+                    self.assertEqual(app.active_host_id, "h2")
+                    local_host = next(host for host in app.data["hosts"] if host.get("is_local"))
+                    app.data["hosts"] = [local_host, host2, host1]
+                    app.refresh()
+                    self.assertEqual(app.current_host().get("id"), "h2")
+                    self.assertEqual(app.agents.get_active(), 0)
+                    self.assertEqual(app.host_agents(app.current_host())[app.agents.get_active()]["command"], "agy")
 
                 app.destroy()
 
@@ -406,13 +426,13 @@ class UbuntuHostDeveloperSyncAndIconTest(unittest.TestCase):
                         {"id": "a1", "name": "Codex 极速版", "command": "codex", "icon": "brand:codex"},
                         {"id": "a2", "name": "我的 Shell", "command": "bash -l", "icon": "brand:shell"},
                     ]
+                    global_agents_before = [dict(agent) for agent in app.data["agents"]]
                     app.replace_agents(synced_agents, host=app.data["hosts"][0])
                     app.refresh()
 
                     self.assertIn("agents", app.data["hosts"][0])
                     self.assertEqual(app.host_agents(app.data["hosts"][0]), synced_agents)
-                    self.assertEqual(app.host_agents(app.data["hosts"][1])[0]["name"], "Antigravity-H2")
-                    self.assertEqual(app.data["agents"], [{"name": "DefaultAgent", "command": "bash"}])
+                    self.assertEqual(app.data["agents"], global_agents_before)
                     self.assertEqual(sess["agent"]["name"], "Codex 极速版")
                     self.assertEqual(sess["item"]["agent_name"], "Codex 极速版")
                     self.assertEqual(sess["item"]["agent_icon"], "brand:codex")
@@ -438,7 +458,7 @@ class UbuntuHostDeveloperSyncAndIconTest(unittest.TestCase):
                         app.move_agent(None, 1, -1)
                         push_agents.assert_called_once()
                         push_profile.assert_not_called()
-                        self.assertEqual([a["command"] for a in app.data["agents"]], ["bash -l", "codex"])
+                        self.assertEqual([a["command"] for a in app.host_agents(app.current_host())], ["bash -l", "codex"])
                 finally:
                     app.sessions = []
                     app.sync_executor.shutdown(wait=True)
