@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import tempfile
 import time
 import unittest
 
@@ -14,6 +15,27 @@ def load_core(folder):
 
 
 class DesktopQuotaTest(unittest.TestCase):
+    def test_codex_quota_is_read_from_the_local_host_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "codex"
+            executable.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "for line in sys.stdin:\n"
+                " request=json.loads(line)\n"
+                " if request.get('id') == 1: print(json.dumps({'id':1,'result':{}}), flush=True)\n"
+                " if request.get('id') == 2: print(json.dumps({'id':2,'result':{'rateLimits':{'primary':{'windowDurationMins':300,'usedPercent':25},'secondary':{'windowDurationMins':10080,'usedPercent':60}}}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+            for folder in ("ubuntu", "omarchy"):
+                with self.subTest(platform=folder):
+                    core = load_core(folder)
+                    quota = core.read_agent_quota(
+                        {"id": "__local__", "is_local": True}, str(executable), directory,
+                    )
+                    self.assertEqual([item[:2] for item in quota], [(300, 75), (10080, 40)])
+
     def test_agy_and_agy2_quota_agent_and_reset_days(self):
         future_weekly = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * 86400 + 3600))
         future_5h = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
@@ -40,7 +62,7 @@ class DesktopQuotaTest(unittest.TestCase):
             }
         }
         argon_only = {"command": {"data": {"groups": [argon_group]}}}
-        for folder in ("omarchy", "ubuntu", "windows"):
+        for folder in ("omarchy", "ubuntu"):
             core = load_core(folder)
             self.assertEqual(core.quota_agent("agy"), ("agy", "agy"), folder)
             self.assertEqual(core.quota_agent("agy2"), ("agy", "agy2"), folder)

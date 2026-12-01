@@ -122,6 +122,21 @@ public partial class MainWindow : Window
         try
         {
             var config = ConfigStore.Load();
+            if (config["local_host"] is not JsonObject)
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                config["local_host"] = new JsonObject
+                {
+                    ["id"] = "__local__",
+                    ["name"] = "本机",
+                    ["username"] = Environment.UserName,
+                    ["is_local"] = true,
+                    ["selected_agent"] = 0,
+                    ["agents"] = config["agents"]?.DeepClone(),
+                    ["directories"] = new JsonArray(new JsonObject { ["name"] = "用户目录", ["path"] = home }),
+                    ["hidden"] = false
+                };
+            }
             if (config["hosts"] is JsonArray hosts)
             {
                 foreach (var node in hosts.OfType<JsonObject>())
@@ -240,13 +255,14 @@ public partial class MainWindow : Window
         var workspace = message.GetProperty("workspace");
         var agent = message.GetProperty("agent");
         var username = Text(host, "username");
-        var (address, port) = ResolveSshEndpoint(host, forceReprobe);
-        Send(new { type = "endpoint-selected", id, attempt, address, port });
+        var isLocal = host.TryGetProperty("is_local", out var localValue) && localValue.ValueKind == JsonValueKind.True;
+        var (address, port) = isLocal ? ("本机", 0) : ResolveSshEndpoint(host, forceReprobe);
+        if (!isLocal) Send(new { type = "endpoint-selected", id, attempt, address, port });
 
         var session = new SshTerminalSession(id);
         var hostNode = JsonNode.Parse(host.GetRawText()) as JsonObject ?? new JsonObject();
         _sessionHosts[id] = hostNode;
-        var savedPassword = currentHost is not null ? ReadHostPassword(Text(currentHost, "credential_id"), username) : "";
+        var savedPassword = !isLocal && currentHost is not null ? ReadHostPassword(Text(currentHost, "credential_id"), username) : "";
         session.DataReceived += bytes => Dispatcher.BeginInvoke(() =>
         {
             if (_sessions.TryGetValue(id, out var current) && ReferenceEquals(current, session))
@@ -271,8 +287,11 @@ public partial class MainWindow : Window
         _sessions[id] = session;
         try
         {
-            session.Start(username, address, port, Text(workspace, "path"), Text(agent, "command"),
-                Number(message, "cols", 100), Number(message, "rows", 30), savedPassword, restoreOnly);
+            if (isLocal)
+                session.StartLocal(Text(workspace, "path"), Text(agent, "command"), Number(message, "cols", 100), Number(message, "rows", 30));
+            else
+                session.Start(username, address, port, Text(workspace, "path"), Text(agent, "command"),
+                    Number(message, "cols", 100), Number(message, "rows", 30), savedPassword, restoreOnly);
         }
         catch
         {
@@ -303,7 +322,7 @@ public partial class MainWindow : Window
         _sessionHosts.TryGetValue(id, out var host);
         _sessionHosts.Remove(id);
         session.Dispose();
-        if (terminateRemote && host is not null)
+        if (terminateRemote && host is not null && !Bool(host, "is_local"))
         {
             var hostClone = Clone(host);
             var remoteCommand = SshTerminalSession.BuildCloseRemoteSessionCommand(id);
@@ -603,7 +622,12 @@ public partial class MainWindow : Window
         {
             var config = ConfigStore.Load();
             var hostList = config["hosts"] as JsonArray;
-            var host = hostList?.OfType<JsonObject>().FirstOrDefault(item => Text(item, "id") == Text(config, "current_host_id")) ?? hostList?.OfType<JsonObject>().FirstOrDefault();
+            var localHost = config["local_host"] as JsonObject;
+            var host = Text(config, "current_host_id") == Text(localHost ?? new JsonObject(), "id") && localHost is not null
+                ? localHost
+                : hostList?.OfType<JsonObject>().FirstOrDefault(item => Text(item, "id") == Text(config, "current_host_id"))
+                    ?? localHost
+                    ?? hostList?.OfType<JsonObject>().FirstOrDefault();
             if (host is null) return;
             var hostId = Text(host, "id");
             var hostAgents = host["agents"] as JsonArray;
@@ -715,8 +739,9 @@ public partial class MainWindow : Window
 
     private async Task<JsonArray?> ReadCodexQuotaAsync(JsonObject host, string executable)
     {
-        var remote = BuildQuotaCommand(executable, "app-server --listen stdio://");
-        var start = CreateSshStartInfo(host, remote);
+        var start = Bool(host, "is_local")
+            ? CreateLocalAgentCommandStartInfo(executable, "app-server --listen stdio://")
+            : CreateSshStartInfo(host, BuildQuotaCommand(executable, "app-server --listen stdio://"));
         using var process = new Process { StartInfo = start };
         if (!process.Start()) return null;
         _ = process.StandardError.ReadToEndAsync();
@@ -1099,6 +1124,25 @@ public partial class MainWindow : Window
             }
             catch { }
         }
+    }
+
+    private static ProcessStartInfo CreateLocalAgentCommandStartInfo(string executable, string arguments)
+    {
+        var commandProcessor = Environment.GetEnvironmentVariable("ComSpec");
+        if (string.IsNullOrWhiteSpace(commandProcessor)) commandProcessor = "cmd.exe";
+        var executableName = executable.Trim().Trim('"');
+        return new ProcessStartInfo(commandProcessor)
+        {
+            Arguments = "/d /s /c \"\"" + executableName + "\" " + arguments + "\"",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        };
     }
 
     private Task SyncOperationLogsActionAsync()

@@ -5615,9 +5615,15 @@ class App(Gtk.Window):
         self.rebuild_view(selected=terminal if activate else None)
         def spawned(_terminal, pid, error, *_):
             if error:
-                self.message("无法启动 SSH", str(error))
+                self.message("无法启动终端", str(error))
             elif pid and pid > 0:
                 state["pid"] = pid
+                if host.get("is_local"):
+                    state["connected"] = True
+                    state["connected_at"] = time.monotonic()
+                    state["last_output_at"] = time.monotonic()
+                    self.update_quota_displays()
+                    self.refresh_quotas()
         reconnect = Gtk.Button(label="重连")
         reconnect.set_no_show_all(True)
         label.pack_start(reconnect, False, False, 0)

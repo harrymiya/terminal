@@ -852,7 +852,10 @@ def _classic_auto_enter_signature(lines):
             continue
         if not affirmative.match(match.group(1)):
             return None
-        for question_index in range(index - 1, max(-1, index - 150), -1):
+        # Codex can put a very long command or patch preview between its
+        # approval question and the selected answer. Search the full retained
+        # terminal text so the prompt length does not affect detection.
+        for question_index in range(index - 1, -1, -1):
             question = lines[question_index]
             if request.search(question):
                 start = max(0, question_index - 4)
@@ -907,7 +910,7 @@ def _wrapped_approval_signature(lines):
 def confirmation_pending(text):
     """Recognize a visible confirmation even when its current choice is negative."""
     lines = []
-    for raw in text.splitlines()[-45:]:
+    for raw in text.splitlines()[-10000:]:
         line = raw.strip().strip("│┃║| ")
         if line and not all(char in "─━═╭╮╰╯┌┐└┘+ " for char in line) and not re.match(
                 r"^\[(?:rdt_[0-9a-fA-F]+|\d+)\]\s+\d+:\S+", line):
@@ -1040,27 +1043,41 @@ def quota_from_agy(message):
 
 
 def read_agent_quota(host, command, directory=None, control_path=None):
-    """Read the selected remote account's limits over SSH without using its terminal input."""
+    """Read the selected account's limits locally or over SSH without using terminal input."""
     kind, executable = quota_agent(command)
-    address, port = ssh_address(host), ssh_port(host)
-    if not kind or not address or not port:
+    if not kind:
         return []
-    batch = "no" if host.get("credential_id") else "yes"
-    control = ["-S", control_path] if control_path else []
-    base = ["ssh", *control, "-o", f"BatchMode={batch}", "-o", "StrictHostKeyChecking=yes",
-            "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=5",
-            "-p", str(port), "-l", host["username"], "--", address]
-    env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
-    env["RDT_SSH_NONINTERACTIVE"] = "1"
+    local = bool(host.get("is_local"))
+    cwd = directory if local and directory and Path(directory).is_dir() else None
+    if local:
+        base = ["/bin/bash", "-lc"]
+        env = os.environ.copy()
+    else:
+        address, port = ssh_address(host), ssh_port(host)
+        if not address or not port:
+            return []
+        batch = "no" if host.get("credential_id") else "yes"
+        control = ["-S", control_path] if control_path else []
+        base = ["ssh", *control, "-o", f"BatchMode={batch}", "-o", "StrictHostKeyChecking=yes",
+                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=5",
+                "-p", str(port), "-l", host["username"], "--", address]
+        env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
+        env["RDT_SSH_NONINTERACTIVE"] = "1"
     if kind == "agy":
-        remote = quota_remote_command(directory, executable, '-p "/usage" --output-format json')
-        output = subprocess.check_output(base + [remote], stdin=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, env=env, timeout=30)
+        if local:
+            args = base + ["exec " + shlex.join([executable, "-p", "/usage", "--output-format", "json"])]
+        else:
+            args = base + [quota_remote_command(directory, executable, '-p "/usage" --output-format json')]
+        output = subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         env=env, cwd=cwd, timeout=30)
         return quota_from_agy(json.loads(output[output.index(b"{"):]))
 
-    remote = quota_remote_command(directory, executable, "app-server --listen stdio://")
-    with subprocess.Popen(base + [remote], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=env, bufsize=0) as proc:
+    if local:
+        args = base + ["exec " + shlex.join([executable, "app-server", "--listen", "stdio://"])]
+    else:
+        args = base + [quota_remote_command(directory, executable, "app-server --listen stdio://")]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=env, cwd=cwd, bufsize=0) as proc:
         try:
             proc.stdin.write(b'{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal","version":"1.0"}}}\n')
             deadline = time.monotonic() + 15

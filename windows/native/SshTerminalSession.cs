@@ -119,6 +119,80 @@ internal sealed class SshTerminalSession : IDisposable
         }
     }
 
+    public void StartLocal(string directory, string agent, int columns, int rows)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            throw new ArgumentException("本机工作区不存在，请编辑工作区路径后重试。");
+        if (string.IsNullOrWhiteSpace(agent)) throw new ArgumentException("本机开发者命令为空。");
+
+        var executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+        if (!File.Exists(executable)) executable = "powershell.exe";
+        var readyMarker = "RDT-READY-" + Guid.NewGuid().ToString("N") + ":";
+        var escapedDirectory = directory.Replace("'", "''");
+        var escapedAgent = agent.Replace("'", "''");
+        var script = "$ProgressPreference='SilentlyContinue'; Set-Location -LiteralPath '" + escapedDirectory
+            + "'; [Console]::Write('" + readyMarker + "F'); Invoke-Expression '" + escapedAgent + "'";
+        var commandLine = string.Join(" ", new[] { QuoteArgument(executable), "-NoLogo", "-NoExit", "-Command", QuoteArgument(script) });
+
+        SafeFileHandle? childInput = null;
+        SafeFileHandle? childOutput = null;
+        IntPtr attributeList = IntPtr.Zero;
+        try
+        {
+            var security = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), InheritHandle = true };
+            if (!CreatePipe(out childInput, out _input, ref security, 0)) ThrowLastError("创建终端输入通道失败");
+            if (!CreatePipe(out _output, out childOutput, ref security, 0)) ThrowLastError("创建终端输出通道失败");
+            SetHandleInformation(_input, HandleFlagInherit, 0);
+            SetHandleInformation(_output, HandleFlagInherit, 0);
+            var size = new Coord { X = ClampShort(columns, 20), Y = ClampShort(rows, 5) };
+            var hr = CreatePseudoConsole(size, childInput, childOutput, 0, out _pseudoConsole);
+            if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+
+            nuint attributeBytes = 0;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attributeBytes);
+            if (attributeBytes == 0) ThrowLastError("初始化终端进程属性失败");
+            attributeList = Marshal.AllocHGlobal((nint)attributeBytes);
+            if (!InitializeProcThreadAttributeList(attributeList, 1, 0, ref attributeBytes)) ThrowLastError("初始化终端进程属性失败");
+            if (!UpdateProcThreadAttribute(attributeList, 0, (IntPtr)ProcThreadAttributePseudoConsole,
+                    _pseudoConsole, (nuint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+                ThrowLastError("附加 Windows 伪终端失败");
+
+            var startup = new StartupInfoEx
+            {
+                StartupInfo = new StartupInfo { Cb = Marshal.SizeOf<StartupInfoEx>() },
+                AttributeList = attributeList
+            };
+            ProcessInformation processInfo;
+            if (!CreateProcess(executable, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false,
+                    ExtendedStartupInfoPresent, IntPtr.Zero, directory,
+                    ref startup, out processInfo))
+                ThrowLastError("启动本机 PowerShell 失败");
+
+            _process = processInfo.Process;
+            CloseHandle(processInfo.Thread);
+            childInput.Dispose(); childInput = null;
+            childOutput.Dispose(); childOutput = null;
+            _reader = Task.Run(() => ReadLoop(readyMarker));
+            _ = Task.Run(MonitorProcess);
+        }
+        catch
+        {
+            childInput?.Dispose(); childOutput?.Dispose();
+            _input?.Dispose(); _input = null;
+            _output?.Dispose(); _output = null;
+            ClosePseudoConsoleHandle();
+            throw;
+        }
+        finally
+        {
+            if (attributeList != IntPtr.Zero)
+            {
+                DeleteProcThreadAttributeList(attributeList);
+                Marshal.FreeHGlobal(attributeList);
+            }
+        }
+    }
+
     public void Write(string text)
     {
         if (_disposed || _closed || _input is null || _input.IsInvalid) return;
