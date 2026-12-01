@@ -159,6 +159,19 @@ public partial class MainWindow : Window
         var previousConfig = ConfigStore.Load();
         var node = JsonNode.Parse(message.GetProperty("config").GetRawText()) as JsonObject
             ?? throw new InvalidDataException("收到的配置格式无效。");
+        if (Bool(node, "offline_mode") != Bool(previousConfig, "offline_mode"))
+        {
+            if (Bool(node, "offline_mode")) ConfigStore.ActivateOffline();
+            else ConfigStore.ActivateLastAccount();
+            var target = ConfigStore.Load();
+            target["offline_mode"] = Bool(node, "offline_mode");
+            if (Text(target, "sync_url").Length == 0) target["sync_url"] = Text(node, "sync_url");
+            ConfigStore.Save(target);
+            Send(new { type = "saved" });
+            SendConfig();
+            ConfigureSyncTimer();
+            return;
+        }
         if (node["hosts"] is JsonArray hosts)
         {
             var previousHosts = (previousConfig["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
@@ -369,8 +382,10 @@ public partial class MainWindow : Window
                 var root = document.RootElement;
                 var token = Text(root, "access_token");
                 if (token.Length == 0) throw new InvalidDataException("同步服务没有返回登录令牌。");
-                config = ReloadSyncConfig(url);
                 var account = Text(root, "username");
+                ConfigStore.ActivateAccount(account);
+                config = ConfigStore.Load();
+                config["sync_url"] = url;
                 CredentialStore.Write("RemoteDevTerminal:sync:" + account.ToLowerInvariant(), account, password);
                 config["sync_token"] = token;
                 config["sync_username"] = account;

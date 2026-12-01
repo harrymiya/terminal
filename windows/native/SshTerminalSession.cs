@@ -473,7 +473,8 @@ RDT_PY
         var attach = $"tmux set-option -t {session} mouse on && printf '%s\\n' {ShellQuote(readyMarker + "T")} && exec tmux attach-session -t {target}";
         if (restoreOnly)
         {
-            return $"if command -v tmux >/dev/null 2>&1 && tmux has-session -t {target} 2>/dev/null; then {attach}; " +
+            return $"if ! command -v tmux >/dev/null 2>&1; then cd -- {qDirectory} && printf '%s\\n' {ShellQuote(readyMarker + "D")} && printf '%s\\n' RDT_TMUX_MISSING && exec \"${{SHELL:-/bin/bash}}\" -l -i; " +
+                   $"elif tmux has-session -t {target} 2>/dev/null; then {attach}; " +
                    $"else exit {MissingSessionExitCode}; fi";
         }
         var inner = $"\"${{SHELL:-/bin/bash}}\" -l -i -c {qAgent}; code=$?; printf \\\"\\n[命令已退出，状态 %s；Shell 仍然可用]\\n\\\" \\\"$code\\\"; exec \\\"${{SHELL:-/bin/bash}}\\\" -l -i";
@@ -481,7 +482,7 @@ RDT_PY
                $"(tmux has-session -t {target} 2>/dev/null || (cd -- {qDirectory} && tmux new-session -d -s {session} -c {qDirectory} {ShellQuote(inner)}) || tmux has-session -t {target} 2>/dev/null) && " +
                $"{attach}; " +
                $"else cd -- {qDirectory} && printf '%s\\n' {ShellQuote(readyMarker + "D")} && " +
-               $"printf '\\n[提示] 未安装 tmux，断线后无法恢复会话\\n' && exec \"${{SHELL:-/bin/bash}}\" -l -i -c {qAgent}; fi";
+               $"printf '%s\\n' RDT_TMUX_MISSING && exec \"${{SHELL:-/bin/bash}}\" -l -i; fi";
     }
 
     private static string ShellQuote(string value) => "'" + value.Replace("'", "'\"'\"'") + "'";

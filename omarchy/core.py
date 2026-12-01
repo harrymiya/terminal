@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone
 import uuid
 import re
+import shutil
 import subprocess
 import select
 import socket
@@ -98,11 +99,65 @@ def upload_file(host, control_path, file_bytes, filename=""):
 
 
 def config_path():
-    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal" / "config.json"
+    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal"
+    selector = root / "active-profile"
+    try:
+        profile = selector.read_text(encoding="utf-8").strip()
+    except OSError:
+        profile = ""
+    if not profile:
+        return root / "config.json"
+    if profile == "offline":
+        return root / "profiles" / "offline" / "config.json"
+    if profile.startswith("account:") and re.fullmatch(r"account:[0-9a-f]{64}", profile):
+        return root / "profiles" / "accounts" / profile[8:] / "config.json"
+    return root / "config.json"
+
+
+def activate_config_profile(offline=False, username=""):
+    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal"
+    if offline:
+        profile = "offline"
+    else:
+        account = str(username or "").strip().casefold()
+        if not account:
+            try:
+                account = (root / "last-account").read_text(encoding="utf-8").strip()
+            except OSError:
+                account = ""
+        digest = hashlib.sha256(account.encode("utf-8")).hexdigest()
+        profile = "account:" + digest
+        destination = root / "profiles" / "accounts" / digest / "config.json"
+        try:
+            active = (root / "active-profile").read_text(encoding="utf-8").strip()
+        except OSError:
+            active = ""
+        empty_account = hashlib.sha256(b"").hexdigest()
+        source = config_path()
+        if account and not destination.exists() and (active == "account:" + empty_account or (not active and source.name == "config.json" and source.exists())):
+            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+        if account:
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (root / "last-account").write_text(account, encoding="utf-8")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "active-profile.tmp").write_text(profile, encoding="utf-8")
+    os.replace(root / "active-profile.tmp", root / "active-profile")
 
 
 def load_config(path=None):
+    explicit_path = path is not None
     path = path or config_path()
+    legacy = path if not explicit_path and path.name == "config.json" and not (path.parent / "active-profile").exists() else None
+    if legacy is not None and legacy.exists():
+        with legacy.open(encoding="utf-8") as f:
+            initial = json.load(f)
+        if isinstance(initial, dict):
+            activate_config_profile(bool(initial.get("offline_mode")), initial.get("sync_username", ""))
+            target = config_path()
+            if not target.exists():
+                save_config(initial, target)
+            path = target
     if not path.exists():
         return {"hosts": [], "agents": [dict(a) for a in DEFAULT_AGENTS], "sync_url": "", "sync_token": "", "offline_mode": False}
     with path.open(encoding="utf-8") as f:
@@ -830,12 +885,13 @@ def ssh_argv(host, directory, agent, session_id=None, control_path=None, restore
     command = shlex.quote(wrap_agent_command(session_id, agent))
     # tmux receives one shell command; the user's configured command runs in a login shell.
     inner = f'"${{SHELL:-/bin/bash}}" -l -i -c {command}; code=$?; printf "\\n[命令已退出，状态 %s；Shell 仍然可用]\\n" "$code"; exec "${{SHELL:-/bin/bash}}" -l -i'
-    remote = (f"cd -- {directory} && if command -v tmux >/dev/null 2>&1; then "
+    remote = (f"if ! command -v tmux >/dev/null 2>&1; then printf '\\n[RDT_TMUX_MISSING] 未安装 tmux\\n'; exit 43; fi; "
+              f"cd -- {directory} && "
               f"(tmux has-session -t {name} 2>/dev/null || tmux new-session -d -s {name} -c {directory} {shlex.quote(inner)}) && "
-              f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; "
-              f"else printf '\\n[提示] 未安装 tmux，断线后无法恢复会话\\n'; exec \"${{SHELL:-/bin/bash}}\" -l -i -c {command}; fi")
+              f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}")
     if restore_only:
-        remote = (f"if ! cd -- {directory} 2>/dev/null; then printf '\\n[会话已不存在，无法恢复]\\n{REMOTE_SESSION_MISSING_MARKER}\\n'; exit 42; fi; "
+        remote = (f"if ! command -v tmux >/dev/null 2>&1; then printf '\\n[RDT_TMUX_MISSING] 未安装 tmux\\n'; exit 43; fi; "
+                  f"if ! cd -- {directory} 2>/dev/null; then printf '\\n[会话已不存在，无法恢复]\\n{REMOTE_SESSION_MISSING_MARKER}\\n'; exit 42; fi; "
                   f"if command -v tmux >/dev/null 2>&1 && tmux has-session -t {name} 2>/dev/null; then "
                   f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; "
                   f"else printf '\\n[会话已不存在，无法恢复]\\n{REMOTE_SESSION_MISSING_MARKER}\\n'; exit 42; fi")
@@ -847,6 +903,39 @@ def ssh_argv(host, directory, agent, session_id=None, control_path=None, restore
     if not address or not port:
         raise ValueError("请先在主机设置中填写有效的 SSH 地址和端口")
     return ["ssh", "-tt", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=6", *options, "-p", str(port), "-l", host["username"], "--", address, remote], session_id
+
+
+def tmux_install_script():
+    return r'''set -e
+if command -v tmux >/dev/null 2>&1; then echo "tmux 已安装"; exit 0; fi
+if command -v apt-get >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then apt-get update && apt-get install -y tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi
+elif command -v pacman >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then pacman -Sy --noconfirm tmux; else sudo pacman -Sy --noconfirm tmux; fi
+elif command -v dnf >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then dnf install -y tmux; else sudo dnf install -y tmux; fi
+elif command -v yum >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then yum install -y tmux; else sudo yum install -y tmux; fi
+elif command -v apk >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then apk add tmux; else sudo apk add tmux; fi
+elif command -v zypper >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then zypper --non-interactive install tmux; else sudo zypper --non-interactive install tmux; fi
+else
+  echo "未找到受支持的包管理器（apt/pacman/dnf/yum/apk/zypper）" >&2; exit 1
+fi
+command -v tmux'''
+
+
+def tmux_install_argv(host, control_path=None):
+    script = tmux_install_script()
+    if host.get("is_local"):
+        return ["/bin/bash", "-lc", script]
+    address, port = ssh_address(host), ssh_port(host)
+    if not address or not port:
+        raise ValueError("请先在主机设置中填写有效的 SSH 地址和端口")
+    options = ["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", "ControlPath=" + control_path] if control_path else []
+    return ["ssh", "-tt", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=6", *options,
+            "-p", str(port), "-l", host["username"], "--", address, "bash", "-lc", shlex.quote(script)]
 
 
 def close_remote_session_command(session_id):

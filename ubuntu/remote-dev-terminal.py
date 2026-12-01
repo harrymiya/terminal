@@ -21,6 +21,8 @@ gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
 from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, DEFAULT_AGENTS
+from core import tmux_install_argv
+from core import activate_config_profile
 from version import VERSION
 from host_metrics import metrics_key, read_host_metrics
 from mcp_server import EmbeddedMCPServer
@@ -3153,9 +3155,13 @@ class App(Gtk.Window):
             grid.attach(self.manage_sync_users(dialog), 0, 10, 2, 1)
         self.scale_layout(dialog); dialog.show_all()
         if dialog.run() == Gtk.ResponseType.OK:
+            selected_offline = offline_mode.get_active()
+            if selected_offline != self.is_offline_mode():
+                if not self.switch_storage_profile(selected_offline, self.data.get("sync_username", "")):
+                    selected_offline = self.is_offline_mode()
             if self.data.get("sync_url") != url.get_text().strip(): self.data["sync_token"] = ""
             self.data["sync_url"] = url.get_text().strip()
-            self.data["offline_mode"] = offline_mode.get_active()
+            self.data["offline_mode"] = selected_offline
             self.data["auto_sync_enabled"] = auto_sync.get_active()
             self.data["sync_interval_seconds"] = sync_interval.get_value_as_int()
             self.data["agent_quota_interval_seconds"] = quota_interval.get_value_as_int()
@@ -4284,6 +4290,33 @@ class App(Gtk.Window):
     def is_offline_mode(self):
         return bool(self.data.get("offline_mode", False))
 
+    def switch_storage_profile(self, offline, username=""):
+        if self.sessions:
+            self.message("无法切换用户空间", "请先关闭当前打开的终端，再切换离线空间或同步账号。")
+            return False
+        sync_url = self.data.get("sync_url", "")
+        self.persist()
+        activate_config_profile(offline, username)
+        self.data = load_config()
+        if not self.data.get("sync_url"):
+            self.data["sync_url"] = sync_url
+        self.data["offline_mode"] = bool(offline)
+        self.local_host = {"id": "__local__", "name": self.data.get("local_host_name") or "本机",
+                           "username": os.environ.get("USER") or Path.home().name, "is_local": True,
+                           "port": 0, "selected_agent": self.data.get("local_selected_agent", 0),
+                           "hidden": bool(self.data.get("local_host_hidden", False)),
+                           "agents": [dict(agent) for agent in self.data.get("local_agents", self.data.get("agents", DEFAULT_AGENTS))],
+                           "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
+        self.data["hosts"] = with_single_local_host(self.data.get("hosts", []), self.local_host)
+        self.active_host_id = self.data.get("default_host_id")
+        self.dirty_host_profiles = set(self.data.get("dirty_host_profiles", []))
+        self.workspace_dirty = set(self.data.get("dirty_workspaces", []))
+        self.apply_theme()
+        self.refresh()
+        self.persist()
+        self.configure_sync_polling()
+        return True
+
     def refresh_host_shared(self, host):
         if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("auto_sync_enabled", False):
             return
@@ -4898,9 +4931,7 @@ class App(Gtk.Window):
         while True:
             response = dialog.run()
             if response == 1:
-                self.data["offline_mode"] = True
-                self.persist()
-                self.configure_sync_polling()
+                self.switch_storage_profile(True)
                 dialog.destroy()
                 return False
             if response != Gtk.ResponseType.OK:
@@ -4909,6 +4940,9 @@ class App(Gtk.Window):
             account_name, account_password = username.get_text().strip(), password.get_text()
             try:
                 result = sync_auth_request(self.data, "login", account_name, account_password)
+                if not self.switch_storage_profile(False, result["username"]):
+                    status.set_text("请先关闭当前打开的终端，再切换同步账号空间。")
+                    continue
                 self.data["offline_mode"] = False
                 self.data["sync_username"] = result["username"]
                 self.data["sync_token"] = result["access_token"]
@@ -5716,15 +5750,63 @@ class App(Gtk.Window):
             state["generation"] += 1
             auth_env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py")) if host.get("credential_id") else None
             envv = [f"{key}={value}" for key, value in auth_env.items()] if auth_env else None
-            terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, argv, envv, GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, spawned, None)
+            launch_argv = argv
+            if state.pop("force_new_session", False):
+                launch_argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id,
+                                          control_path=socket_path, restore_only=False)
+            terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, launch_argv, envv, GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, spawned, None)
             return False
         reconnect.connect("clicked", start)
+        def install_tmux():
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                       buttons=Gtk.ButtonsType.YES_NO,
+                                       text="此主机未安装 tmux")
+            target = "本机" if host.get("is_local") else f"远程主机「{host.get('name') or ssh_address(host)}」"
+            dialog.format_secondary_text(f"{target}需要 tmux 才能保持和恢复终端会话。现在通过 Bash 调用系统包管理器安装吗？安装可能需要 sudo 权限和网络连接。")
+            accepted = dialog.run() == Gtk.ResponseType.YES
+            dialog.destroy()
+            if not accepted or state["closed"]:
+                reconnect.set_label("重连")
+                reconnect.show()
+                return
+            try:
+                install_argv = tmux_install_argv(host, socket_path)
+            except (OSError, ValueError) as exc:
+                self.message("无法安装 tmux", str(exc))
+                return
+            state["tmux_installing"] = True
+            state["last_output_at"] = time.monotonic()
+            reconnect.hide()
+            auth_env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py")) if not host.get("is_local") else None
+            envv = [f"{key}={value}" for key, value in auth_env.items()] if auth_env else None
+            def installer_spawned(_terminal, pid, error, *_):
+                if error:
+                    state["tmux_installing"] = False
+                    self.message("无法启动 tmux 安装", str(error))
+                elif pid and pid > 0:
+                    state["pid"] = pid
+            terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, install_argv, envv,
+                                 GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, installer_spawned, None)
+
         def child_exited(_terminal, status):
             state["connected"] = False
             auto_confirm.reset()
             if state["closed"]:
                 return
             code = os.waitstatus_to_exitcode(status)
+            if state.pop("tmux_installing", False):
+                if code == 0:
+                    state["retry"] = 0
+                    if restore_only:
+                        state["force_new_session"] = True
+                    start()
+                else:
+                    reconnect.set_label("重试安装 / 重连")
+                    reconnect.show()
+                return
+            if code == 43:
+                install_tmux()
+                return
             if restore_only and code != 255:
                 # Delete server metadata when a reachable host cannot restore it.
                 close.clicked()

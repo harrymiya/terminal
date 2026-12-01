@@ -1233,6 +1233,9 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     attempt: 0,
     retryCount: 0,
     retryTimer: null,
+    tmuxPrompted: false,
+    tmuxInstalling: false,
+    outputProbe: '',
     opened: false,
   };
   session.autoState = createAutoConfirmState();
@@ -1330,7 +1333,7 @@ function connectSession(session, automatic = false) {
   if (sessions.get(session.id) !== session || session.connected || session.connecting) return false;
   clearTimeout(session.retryTimer);
   session.retryTimer = null;
-  if (!automatic) session.retryCount = 0;
+  if (!automatic) { session.retryCount = 0; session.tmuxPrompted = false; session.outputProbe = ''; }
   session.connecting = true;
   session.attempt += 1;
   resetAutoConfirm(session.autoState);
@@ -1353,6 +1356,12 @@ function connectSession(session, automatic = false) {
 }
 
 function onConnectionClosed(session, { code, remote_session_missing }) {
+  if (session.tmuxInstalling) {
+    session.tmuxInstalling = false;
+    session.term.writeln('\r\n\x1b[90m[tmux 安装完成，正在启动终端会话…]\x1b[0m');
+    connectSession(session, true);
+    return;
+  }
   session.connecting = false;
   session.connected = false;
   resetAutoConfirm(session.autoState);
@@ -1525,7 +1534,7 @@ function handleNativeMessage(event) {
   }
   const session=sessions.get(msg.id);
   if (msg.attempt !== undefined && msg.attempt !== session?.attempt) return;
-  if(msg.type==='output'&&session){session.lastOutputAt=performance.now();session.card?.querySelector('.terminal-head')?.classList.add('running');const raw=atob(msg.data);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));session.term.write(bytes,()=>watchAutoEnter(session));}
+  if(msg.type==='output'&&session){session.lastOutputAt=performance.now();session.card?.querySelector('.terminal-head')?.classList.add('running');const raw=atob(msg.data);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));const text=new TextDecoder().decode(bytes);session.outputProbe=(session.outputProbe+text).slice(-512);session.term.write(bytes,()=>watchAutoEnter(session));if(session.outputProbe.includes('RDT_TMUX_INSTALL_FAILED')){session.outputProbe=session.outputProbe.replace('RDT_TMUX_INSTALL_FAILED','').replace('RDT_TMUX_MISSING','');session.tmuxInstalling=false;session.tmuxPrompted=false;session.term.writeln('\r\n\x1b[31m[tmux 安装失败，请检查权限、网络和包管理器输出。]\x1b[0m');}if(!session.host.is_local&&!session.tmuxPrompted&&session.outputProbe.includes('RDT_TMUX_MISSING')){session.tmuxPrompted=true;if(confirm(`远程主机「${session.host.name||session.host.username}」未安装 tmux。现在通过 SSH Bash 和系统包管理器安装吗？安装需要 sudo 权限及网络连接。`)){const script='set -e; if command -v apt-get >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then apt-get update && apt-get install -y tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi; elif command -v pacman >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then pacman -Sy --noconfirm tmux; else sudo pacman -Sy --noconfirm tmux; fi; elif command -v dnf >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then dnf install -y tmux; else sudo dnf install -y tmux; fi; elif command -v yum >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then yum install -y tmux; else sudo yum install -y tmux; fi; elif command -v apk >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then apk add tmux; else sudo apk add tmux; fi; elif command -v zypper >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then zypper --non-interactive install tmux; else sudo zypper --non-interactive install tmux; fi; else echo "未找到受支持的包管理器" >&2; exit 1; fi; command -v tmux';const quoted="'"+script.replaceAll("'","'\"'\"'")+"'";session.tmuxInstalling=true;post({action:'input',id:session.id,data:`bash -lc ${quoted}; install_status=$?; if [ "$install_status" -eq 0 ]; then printf '\\nRDT_TMUX_INSTALLED\\n'; exit; else printf '\\nRDT_TMUX_INSTALL_FAILED\\n'; fi\n`});session.term.writeln('\r\n\x1b[90m[正在安装 tmux…]\x1b[0m');}else{session.term.writeln('\r\n\x1b[90m[已取消 tmux 安装；可在此主机安装后重新连接。]\x1b[0m');}}}
   else if(msg.type==='endpoint-selected'&&session){const address=String(msg.address||'').replace(/[\x00-\x1f\x7f]/g,'');session.term.writeln(`\r\n\x1b[90m连接目标 ${address}:${Number(msg.port)||22} …\x1b[0m`);}
   else if(msg.type==='connected'&&session){session.connecting=false;session.connected=true;session.canResume=Boolean(msg.can_resume);session.retryCount=0;updateConnectionControls(session);}
   else if(msg.type==='closed'&&session){onConnectionClosed(session,msg);}
