@@ -908,11 +908,11 @@ def build_theme_css(theme_name):
         checkbutton check {{ background-image: none; background-color: {t["control_bg"]}; border: 1px solid {t["border"]}; border-radius: 4px; box-shadow: none; min-width: 16px; min-height: 16px; }}
         checkbutton check:checked {{ background-image: none; background-color: {t["accent_bg"]}; border-color: {t["accent"]}; color: {t["accent"]}; }}
         levelbar.quota-battery trough {{ background-image: none; background-color: {t["surface"]}; border: 1px solid {t["subtitle"]}; border-radius: 3px; padding: 1px; min-height: 8px; }}
-        levelbar.quota-battery block {{ border: none; border-radius: 1px; min-height: 6px; }}
-        levelbar.quota-battery block.empty {{ background-color: transparent; }}
-        levelbar.quota-battery.quota-ok block.filled {{ background-color: {t["quota_ok"]}; }}
-        levelbar.quota-battery.quota-warning block.filled {{ background-color: {t["quota_warn"]}; }}
-        levelbar.quota-battery.quota-low block.filled {{ background-color: {t["quota_low"]}; }}
+        levelbar.quota-battery block {{ background-image: none; border: none; border-radius: 1px; min-height: 6px; }}
+        levelbar.quota-battery block.empty {{ background-image: none; background-color: transparent; }}
+        levelbar.quota-battery.quota-ok block.filled {{ background-image: none; background-color: {t["quota_ok"]}; }}
+        levelbar.quota-battery.quota-warning block.filled {{ background-image: none; background-color: {t["quota_warn"]}; }}
+        levelbar.quota-battery.quota-low block.filled {{ background-image: none; background-color: {t["quota_low"]}; }}
         .quota-battery-cap {{ background-color: {t["subtitle"]}; border-radius: 1px; }}
         .quota-value {{ color: {t["fg"]}; font-size: 12px; font-weight: bold; }}
         .quota-value:backdrop {{ color: {t["fg"]}; }}

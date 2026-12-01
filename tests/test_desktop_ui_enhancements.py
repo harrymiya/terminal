@@ -363,6 +363,8 @@ class DesktopThemeBuildTest(unittest.TestCase):
                 self.assertEqual(mod.THEMES["cyberpunk"]["quota_ok"], "#00e676")
                 self.assertEqual(mod.THEMES["light"]["quota_ok"], "#15803d")
                 self.assertIn("background-color: #00e676", cyber_css)
+                self.assertIn("levelbar.quota-battery.quota-ok block.filled", cyber_css)
+                self.assertIn("background-image: none", cyber_css)
             self.assertIn("#00f0ff", cyber_css)
             self.assertIn("#ff2a85", cyber_css)
             self.assertIn("@keyframes neon_breathe", glow_css)
