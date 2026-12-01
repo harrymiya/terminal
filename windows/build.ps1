@@ -1,21 +1,78 @@
 param(
     [switch]$NoRestore,
-    [switch]$SkipPackage
+    [switch]$SkipPackage,
+    [switch]$NoSdkBootstrap,
+    [string]$DotnetChannel = '10.0'
 )
 
 $ErrorActionPreference = 'Stop'
 $nativeRoot = Join-Path $PSScriptRoot 'native'
 $webRoot = Join-Path $nativeRoot 'web'
+$sdkInstallDir = Join-Path $env:LOCALAPPDATA 'RemoteDevTerminal-dotnet-sdk'
+$sdkInstallHint = 'winget install Microsoft.DotNet.SDK.10'
 
-$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-$localSdk = Join-Path $env:LOCALAPPDATA 'RemoteDevTerminal-dotnet-sdk\dotnet.exe'
-if (-not $dotnet -and (Test-Path -LiteralPath $localSdk)) { $dotnet = $localSdk }
-if (-not $dotnet) {
-    throw '.NET 10 SDK is required to build. Install it with: winget install Microsoft.DotNet.SDK.10'
+function Get-DotnetWithSdk {
+    $candidates = @(
+        (Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        (Join-Path $sdkInstallDir 'dotnet.exe')
+        (Join-Path $env:ProgramFiles 'dotnet\dotnet.exe')
+    )
+    foreach ($candidate in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        $sdks = & $candidate --list-sdks 2>$null
+        if ($LASTEXITCODE -eq 0 -and $sdks) {
+            return @{ Path = $candidate; Sdks = @($sdks) }
+        }
+    }
+    return $null
 }
-if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+
+function Install-LocalDotnetSdk {
+    param([string]$Channel)
+
+    $installer = Join-Path ([IO.Path]::GetTempPath()) ('dotnet-install-{0}.ps1' -f [Guid]::NewGuid().ToString('N'))
+    Write-Host "No .NET SDK found. Installing .NET SDK $Channel into $sdkInstallDir (no admin rights needed)..."
+    try {
+        Invoke-WebRequest -Uri 'https://dot.net/v1/dotnet-install.ps1' -OutFile $installer -UseBasicParsing
+        & $installer -Channel $Channel -InstallDir $sdkInstallDir -NoPath
+    } catch {
+        throw "Failed to install the .NET SDK automatically: $($_.Exception.Message)`nInstall it manually and retry: $sdkInstallHint"
+    } finally {
+        Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    }
+
+    $dotnetPath = Join-Path $sdkInstallDir 'dotnet.exe'
+    if (-not (Test-Path -LiteralPath $dotnetPath)) {
+        throw "The .NET SDK installer did not create $dotnetPath. Install it manually and retry: $sdkInstallHint"
+    }
+    $installedSdks = & $dotnetPath --list-sdks 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $installedSdks) {
+        throw "The .NET SDK installed into $sdkInstallDir is not usable. Install it manually and retry: $sdkInstallHint"
+    }
+    return $dotnetPath
+}
+
+if (-not (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue)) {
     throw 'Node.js and npm are required to build the bundled terminal UI.'
 }
+
+$dotnetInfo = Get-DotnetWithSdk
+if (-not $dotnetInfo) {
+    if ($NoSdkBootstrap) {
+        throw "No .NET SDK found. Install it with: $sdkInstallHint"
+    }
+    $dotnetPath = Install-LocalDotnetSdk -Channel $DotnetChannel
+    $env:DOTNET_ROOT = $sdkInstallDir
+    $env:PATH = "$sdkInstallDir;$env:PATH"
+    $dotnetInfo = @{ Path = $dotnetPath; Sdks = @(& $dotnetPath --list-sdks) }
+}
+
+$dotnet = $dotnetInfo.Path
+$sdkVersion = ($dotnetInfo.Sdks | Select-Object -First 1) -replace '\s*\[.*$', ''
+Write-Host "Using .NET SDK $sdkVersion ($dotnet)"
+$env:DOTNET_NOLOGO = '1'
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 
 Push-Location $webRoot
 try {
