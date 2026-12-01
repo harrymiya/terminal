@@ -142,6 +142,56 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(self.request("DELETE", sessions_endpoint + "/" + session_id)[0], 200)
         self.assertEqual(self.request("GET", sessions_endpoint)[1]["sessions"], [])
 
+    def test_all_host_owned_data_isolated_between_accounts_with_colliding_ids(self):
+        status, _ = self.request("POST", "/v1/admin/users", {"username": "bob_isolation", "password": "bob-password-1"})
+        self.assertEqual(status, 201)
+        status, login = self.request("POST", "/v1/auth/login", {"username": "bob_isolation", "password": "bob-password-1"}, token=None)
+        self.assertEqual(status, 200)
+        bob_token = login["access_token"]
+
+        host_id = "same-host-id"
+        session_id = "f" * 32
+        def profile(name):
+            return {
+                "id": host_id, "name": name, "lan_address": "127.0.0.1", "external_address": "",
+                "port": 2200, "lan_port": 2200, "external_port": 2200, "username": "dev",
+                "icon": "⌘", "selected_agent_command": "bash -l", "legacy_keys": [],
+            }
+        def save_account(token, owner):
+            self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}", profile(f"{owner}-host"), token=token)[0], 200)
+            self.assertEqual(self.request("PUT", f"/v1/workspaces/{host_id}", {
+                "workspaces": [{"id": "same-workspace-id", "name": f"{owner}-workspace", "path": f"/srv/{owner}", "icon": "📁"}],
+                "base_revision": 0,
+            }, token=token)[0], 200)
+            self.assertEqual(self.request("PUT", f"/v1/agents/{host_id}", {
+                "agents": [{"id": "same-agent-id", "name": f"{owner}-agent", "command": f"agent-{owner}", "icon": "✳"}],
+                "base_revision": 0,
+            }, token=token)[0], 200)
+            state = {"watching": owner, "selected_host": host_id}
+            self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}/state", {"state": state, "base_revision": 0}, token=token)[0], 200)
+            session = {
+                "id": session_id, "directory_path": f"/srv/{owner}", "directory_name": f"{owner}-workspace",
+                "agent_name": f"{owner}-agent", "agent_command": f"agent-{owner}",
+                "display_name": f"{owner}-session", "title_source": "default",
+            }
+            endpoint = f"/v1/hosts/{host_id}/users/dev/sessions/{session_id}"
+            self.assertEqual(self.request("PUT", endpoint, session, token=token)[0], 200)
+
+        save_account(self.token, "alice")
+        save_account(bob_token, "bob")
+        for token, owner in ((self.token, "alice"), (bob_token, "bob")):
+            self.assertEqual(self.request("GET", "/v1/hosts", token=token)[1]["hosts"][0]["name"], f"{owner}-host")
+            self.assertEqual(self.request("GET", f"/v1/workspaces/{host_id}", token=token)[1]["workspaces"][0]["name"], f"{owner}-workspace")
+            self.assertEqual(self.request("GET", f"/v1/agents/{host_id}", token=token)[1]["agents"][0]["name"], f"{owner}-agent")
+            self.assertEqual(self.request("GET", f"/v1/hosts/{host_id}/state", token=token)[1]["state"]["watching"], owner)
+            sessions = self.request("GET", f"/v1/hosts/{host_id}/users/dev/sessions", token=token)[1]["sessions"]
+            self.assertEqual([item["display_name"] for item in sessions], [f"{owner}-session"])
+
+        self.assertEqual(self.request("DELETE", f"/v1/hosts/{host_id}", token=bob_token)[0], 200)
+        self.assertEqual(self.request("GET", "/v1/hosts", token=bob_token)[1]["hosts"][0]["deleted"], True)
+        self.assertEqual(self.request("GET", "/v1/hosts", token=self.token)[1]["hosts"][0]["name"], "alice-host")
+        self.assertEqual(self.request("GET", f"/v1/workspaces/{host_id}", token=self.token)[1]["workspaces"][0]["name"], "alice-workspace")
+
     def test_jarvis_short_and_long_memory_sync_and_async_consolidation(self):
         mem0_called = threading.Event()
         namespaces = []

@@ -698,6 +698,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
         var route by rememberSaveable { mutableStateOf(if (!store.loadOfflineMode() && store.loadSyncUrl().isNotBlank() && store.loadSyncToken().isBlank()) AppRoute.LOGIN else AppRoute.HOME) }
         var activePage by rememberSaveable { mutableIntStateOf(0) }
         val sessionStore = remember { SessionStore(appContext) }
+        SideEffect { sessionStore.switchAccount(store.loadSyncUsername()) }
         var sessionsRestored by remember { mutableStateOf(false) }
         // Sessions live in memory and cannot be restored from saved instance state.
         // A restored terminal route without a session would otherwise render a blank screen.
@@ -1392,6 +1393,67 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     index == activePage -> (index - 1).coerceAtLeast(0)
                     else -> activePage
                 }.coerceIn(0, sessions.lastIndex)
+            }
+        }
+
+        fun switchToAccount(username: String, password: String, token: String, rememberPassword: Boolean) {
+            scope.launch {
+                // Stop old-account sync before replacing credentials, then let any in-flight request finish.
+                offlineMode = true
+                store.saveOfflineMode(true)
+                syncToken = ""
+                SyncClient.configure(syncUrl, "")
+                withContext(SyncClient.dispatcher) { }
+                sessions.toList().forEach { closeSession(it, syncDeletion = false, terminateRemote = false) }
+                dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.resetForAccountSwitch()
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.stop()
+                dev.remote.terminal.jarvis.meeting.MeetingRecordingService.stop(appContext)
+
+                store.saveSyncCredentials(username, password, rememberPassword)
+                store.saveSyncSettings(syncUrl, token)
+                sessionStore.switchAccount(username)
+                hosts.clear(); hosts.addAll(store.loadHosts())
+                agents.clear(); agents.addAll(store.loadAgents())
+                operationLogs.clear(); operationLogs.addAll(store.loadOperationLogs(username))
+                selectedHostId = hosts.firstOrNull()?.id.orEmpty()
+                selectedAgentId = agents.firstOrNull()?.id.orEmpty()
+                dirtyWorkspaces.clear(); dirtyWorkspaces.addAll(store.loadDirtyWorkspaces())
+                dirtyHostProfiles.clear(); dirtyHostProfiles.addAll(store.loadDirtyHostProfiles())
+                workspaceVersions.clear(); workspaceSyncInFlight.clear()
+                agentVersions.clear(); agentSaves.clear()
+                sessionSyncErrors.clear()
+                quotas.clear(); quotaAttempts.clear(); quotaSuccesses.clear(); quotaJobs.clear()
+                sharedSessions = null; sharedHost = null; startupShared = emptyList()
+                activePage = 0
+                sessionsRestored = true
+                autoEnterEnabled = store.loadAutoEnterEnabled()
+                autoEnterDelaySeconds = store.loadAutoEnterDelaySeconds()
+                jarvisWatchAutoConfirmEnabled = store.loadJarvisWatchAutoConfirmEnabled()
+                quotaIntervalSeconds = store.loadQuotaIntervalSeconds()
+                deviceLayoutMode = store.loadDeviceLayoutMode()
+                tiledMode = store.loadTiledMode()
+                jarvisEnabled = store.loadJarvisEnabled()
+                AutoConfirmEngine.globalEnabled = autoEnterEnabled
+                AutoConfirmEngine.globalDelaySeconds = autoEnterDelaySeconds
+                dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.autoConfirmEnabled = jarvisWatchAutoConfirmEnabled
+                val jarvisConfig = dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config
+                jarvisConfig.enabled = jarvisEnabled
+                jarvisConfig.wakeWord = store.loadJarvisWakeWord()
+                jarvisConfig.autoWhisperConfirm = store.loadJarvisAutoConfirm()
+                jarvisConfig.notifyOnTaskFinished = store.loadJarvisNotifyFinished()
+                jarvisConfig.bluetoothScoEnabled = store.loadJarvisBluetoothSco()
+                jarvisConfig.asrEngineMode = store.loadJarvisAsrMode()
+                jarvisConfig.targetHostId = store.loadJarvisTargetHostId()
+                jarvisConfig.targetAgentCommand = store.loadJarvisTargetAgentCommand()
+                jarvisConfig.targetModel = store.loadJarvisModel()
+                jarvisConfig.targetEffort = store.loadJarvisEffort()
+                if (jarvisEnabled) dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.start()
+                autoSyncEnabled = store.loadAutoSyncEnabled()
+                syncIntervalSeconds = store.loadSyncIntervalSeconds()
+                offlineMode = false
+                store.saveOfflineMode(false)
+                syncToken = token
+                route = AppRoute.HOME
             }
         }
 
@@ -4031,12 +4093,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                             route = AppRoute.HOME
                         },
                         onSuccess = { username, password, token, remember ->
-                            offlineMode = false
-                            store.saveOfflineMode(false)
-                            syncToken = token
-                            store.saveSyncSettings(syncUrl, token)
-                            store.saveSyncCredentials(username, password, remember)
-                            route = AppRoute.HOME
+                            switchToAccount(username, password, token, remember)
                         },
                     )
                     AppRoute.TERMINAL -> TerminalWorkspace(
@@ -4126,12 +4183,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                             route = AppRoute.HOME
                         },
                         onSuccess = { username, password, token, remember ->
-                            offlineMode = false
-                            store.saveOfflineMode(false)
-                            syncToken = token
-                            store.saveSyncSettings(syncUrl, token)
-                            store.saveSyncCredentials(username, password, remember)
-                            route = AppRoute.HOME
+                            switchToAccount(username, password, token, remember)
                         },
                     )
                     AppRoute.LOGS -> OperationLogsScreen(
@@ -6194,15 +6246,18 @@ private fun SyncLoginScreen(
     onSuccess: (String, String, String, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var username by rememberSaveable { mutableStateOf(initialUsername) }
-    var password by rememberSaveable { mutableStateOf(initialPassword) }
+    var username by rememberSaveable(initialUsername) { mutableStateOf(initialUsername) }
+    var password by rememberSaveable(initialUsername) { mutableStateOf(initialPassword) }
     var rememberPassword by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("同步账号登录", color = White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Text(syncUrl, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
-        OutlinedTextField(username, { username = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(username, {
+            if (!it.equals(username, ignoreCase = true)) password = ""
+            username = it
+        }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(password, { password = it }, label = { Text("密码") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

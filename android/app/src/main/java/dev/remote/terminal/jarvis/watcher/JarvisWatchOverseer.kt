@@ -274,6 +274,15 @@ object JarvisWatchOverseer {
         return true to msg
     }
 
+    fun resetForAccountSwitch() {
+        stopWatching()
+        lastCleanHash = ""
+        checkCounter = 0
+        llmAssistCounter = 0
+        currentIntervalMs = MIN_POLL_INTERVAL_MS
+        lastStatusDescription = "待命"
+    }
+
     fun getStatus(): WatchStatusSnapshot {
         val target = currentTarget
         return if (target != null && _isWatchingFlow.value) {
