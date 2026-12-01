@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 import sys
 
@@ -156,6 +157,36 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
                     "22222222222222222222222222222222",
                     "44444444444444444444444444444444",
                 })
+
+    def test_rejected_session_mutations_leave_the_queue_and_the_shared_list(self):
+        for platform in ("ubuntu", "omarchy"):
+            with self.subTest(platform=platform):
+                client = load_module(f"{platform}/remote-dev-terminal.py", f"client_{platform}_rejected_mutations")
+                host = {"id": "host", "username": "dev"}
+
+                def mutation(sid, method="PUT"):
+                    return {"host_id": "host", "username": "dev", "mutation_id": sid,
+                            "session_id": sid, "method": method, "item": {"id": sid}}
+
+                rejected_put, rejected_delete, accepted, retry = (
+                    mutation("stale"), mutation("live", "DELETE"), mutation("new"), mutation("retry"),
+                )
+                app = client.App.__new__(client.App)
+                app.data = {"pending_session_sync": [rejected_put, rejected_delete, accepted, retry]}
+                app.persist = MagicMock()
+                completed = []
+                with patch.object(client, "sync_request", side_effect=[
+                    HTTPError("", 400, "invalid session", None, None),
+                    HTTPError("", 404, "invalid host session", None, None),
+                    {}, TimeoutError(),
+                ]):
+                    applicable = app.push_session_sync_mutations(host, app.pending_session_sync_for(host), completed)
+
+                app.clear_session_sync_mutations(completed)
+                self.assertEqual(app.pending_session_sync_for(host), [retry])
+                app.persist.assert_called_once()
+                items = app.merge_session_sync_items([{"id": "live"}], applicable + app.pending_session_sync_for(host))
+                self.assertEqual([item["id"] for item in items], ["live", "new", "retry"])
 
     def test_host_id_remapping_migrates_pending_session_sync(self):
         """Test that remap_host_id updates host_id in pending_session_sync to prevent orphaned DELETEs."""

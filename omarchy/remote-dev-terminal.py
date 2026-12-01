@@ -4372,16 +4372,11 @@ class App(Gtk.Window):
             self.push_workspace_list(host)
         workspace_version = self.workspace_versions.get(key, 0)
         self.sync_pending.add(pending_key)
-        pushed_mutations = []
+        completed_mutations = []
         def worker():
             try:
                 sessions = sync_request(self.data, "GET", host=snapshot)["sessions"]
-                for mutation in pending_mutations:
-                    try:
-                        sync_request(self.data, mutation["method"], mutation["session_id"], mutation.get("item"), host=snapshot)
-                        pushed_mutations.append(mutation)
-                    except Exception:
-                        pass
+                applicable_mutations = self.push_session_sync_mutations(snapshot, pending_mutations, completed_mutations)
                 workspaces = sync_data_request(self.data, "GET", "/v1/workspaces/" + sync_host_key(snapshot))
                 host_agent_key = sync_host_key(snapshot)
                 agents = sync_data_request(self.data, "GET", "/v1/agents/" + host_agent_key)
@@ -4392,17 +4387,17 @@ class App(Gtk.Window):
                     if legacy_agents.get("configured"):
                         agents = dict(legacy_agents, legacy_imported=True)
                 profile = sync_data_request(self.data, "GET", "/v1/hosts/" + sync_host_key(snapshot) + "/state")
-                result = (sessions, workspaces, agents, profile)
+                result = (sessions, workspaces, agents, profile, applicable_mutations)
             except Exception as exc:
                 if getattr(exc, "code", None) == 401:
                     GLib.idle_add(self.expire_sync_token, request_token)
                 result = "同步失败：" + (str(exc) or type(exc).__name__)
             def finish():
                 self.sync_pending.discard(pending_key)
-                self.clear_session_sync_mutations(pushed_mutations)
+                self.clear_session_sync_mutations(completed_mutations)
                 if any(self.shared_host_key(h) == key for h in self.data["hosts"]):
                     if isinstance(result, tuple):
-                        sessions, remote_workspaces, remote_agents, profile = result
+                        sessions, remote_workspaces, remote_agents, profile, applicable_mutations = result
                         local_host = next((h for h in self.data["hosts"] if self.shared_host_key(h) == key), None)
                         config_changed = False
                         if (local_host is not None and key not in self.workspace_dirty
@@ -4458,7 +4453,7 @@ class App(Gtk.Window):
                         sessions = None
                         self.shared_by_host[key] = result
                     if isinstance(sessions, list):
-                        overlay = pending_mutations + pushed_mutations + self.pending_session_sync_for(host)
+                        overlay = applicable_mutations + self.pending_session_sync_for(host)
                         sessions = self.merge_session_sync_items(sessions, overlay)
                         remote_ids = {item.get("id") for item in sessions}
                         self.shared_by_host[key] = sessions
@@ -5042,6 +5037,20 @@ class App(Gtk.Window):
                 and item.get("username") == str(host.get("username", ""))
                 and item.get("account", "").casefold() in ("", account)]
 
+    def push_session_sync_mutations(self, host, mutations, completed):
+        applicable = []
+        for mutation in mutations:
+            try:
+                sync_request(self.data, mutation["method"], mutation["session_id"], mutation.get("item"), host=host)
+            except Exception as exc:
+                if getattr(exc, "code", None) in (400, 404):
+                    completed.append(mutation)
+                    continue
+            else:
+                completed.append(mutation)
+            applicable.append(mutation)
+        return applicable
+
     @staticmethod
     def merge_session_sync_items(items, mutations):
         merged = {item.get("id"): item for item in items if item.get("id")}
@@ -5123,26 +5132,20 @@ class App(Gtk.Window):
         def worker():
             try:
                 items = sync_request(self.data, "GET", host=host)["sessions"]
-                pushed_mutations = []
-                for mutation in pending_mutations:
-                    try:
-                        sync_request(self.data, mutation["method"], mutation["session_id"], mutation.get("item"), host=host)
-                        pushed_mutations.append(mutation)
-                    except Exception:
-                        pass
-                items = self.merge_session_sync_items(items, pending_mutations + self.pending_session_sync_for(host))
-                if pushed_mutations:
-                    GLib.idle_add(self.clear_session_sync_mutations, pushed_mutations)
+                completed_mutations = []
+                applicable_mutations = self.push_session_sync_mutations(host, pending_mutations, completed_mutations)
             except Exception as exc:
                 GLib.idle_add(self.message, "读取共享会话失败", str(exc))
                 return
             def show():
+                self.clear_session_sync_mutations(completed_mutations)
+                merged = self.merge_session_sync_items(items, applicable_mutations + self.pending_session_sync_for(host))
                 dialog = Gtk.Dialog(title="共享会话", transient_for=self, modal=True)
                 dialog.add_button("关闭", Gtk.ResponseType.CLOSE)
                 box = dialog.get_content_area()
-                if not items:
+                if not merged:
                     box.add(Gtk.Label(label="暂无共享会话"))
-                for item in items:
+                for item in merged:
                     name = session_display_name(item)
                     button = Gtk.Button(label=name)
                     def selected(_button, selected_item=item):

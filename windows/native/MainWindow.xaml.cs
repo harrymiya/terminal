@@ -1223,15 +1223,18 @@ public partial class MainWindow : Window
         var sessionData = ParseObject(await SyncRequestAsync(sharedUrl, "GET", token, null).ConfigureAwait(false));
         var remoteItems = sessionData["sessions"] as JsonArray ?? new JsonArray();
         var pending = PendingMutationsForHost(config["pending_session_sync"] as JsonArray, account, hostId, hostUser, originalHostId);
+        var applicable = new List<JsonObject>();
         foreach (var mutation in pending)
         {
-            if (await PushSessionMutationAsync(url, token, hostId, hostUser, mutation).ConfigureAwait(false))
+            var result = await PushSessionMutationAsync(url, token, hostId, hostUser, mutation).ConfigureAwait(false);
+            if (result != SessionMutationResult.Retry)
             {
                 var mutationId = Text(mutation, "mutation_id");
                 if (mutationId.Length > 0) completedMutationIds.Add(mutationId);
             }
+            if (result != SessionMutationResult.Rejected) applicable.Add(mutation);
         }
-        return MergeSessionSyncItems(remoteItems, pending);
+        return MergeSessionSyncItems(remoteItems, applicable);
     }
 
     private async Task<JsonArray> SyncWorkspacesAsync(JsonObject host, JsonObject config, string url, string token, string username)
@@ -1474,7 +1477,8 @@ public partial class MainWindow : Window
             var completedIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var mutation in toPush)
             {
-                if (await PushSessionMutationAsync(url, token, Text(mutation, "host_id"), Text(mutation, "username"), mutation).ConfigureAwait(false))
+                var result = await PushSessionMutationAsync(url, token, Text(mutation, "host_id"), Text(mutation, "username"), mutation).ConfigureAwait(false);
+                if (result != SessionMutationResult.Retry)
                 {
                     var mutationId = Text(mutation, "mutation_id");
                     if (mutationId.Length > 0) completedIds.Add(mutationId);
@@ -1494,32 +1498,34 @@ public partial class MainWindow : Window
         finally { _syncLock.Release(); }
     }
 
-    private static async Task<bool> PushSessionMutationAsync(string url, string token, string hostId, string username, JsonObject mutation)
+    private enum SessionMutationResult { Applied, Rejected, Retry }
+
+    private static async Task<SessionMutationResult> PushSessionMutationAsync(string url, string token, string hostId, string username, JsonObject mutation)
     {
         var sessionId = Text(mutation, "session_id").Replace("-", "").ToLowerInvariant();
         var method = Text(mutation, "method");
-        if (hostId.Length == 0 || username.Length == 0 || sessionId.Length == 0) return true;
+        if (hostId.Length == 0 || username.Length == 0 || sessionId.Length == 0) return SessionMutationResult.Rejected;
         var endpoint = url + "/v1/hosts/" + Uri.EscapeDataString(hostId) + "/users/" + Uri.EscapeDataString(username) + "/sessions/" + Uri.EscapeDataString(sessionId);
         try
         {
             if (method == "PUT")
             {
-                if (mutation["item"] is not JsonObject item) return true;
+                if (mutation["item"] is not JsonObject item) return SessionMutationResult.Rejected;
                 var payload = Clone(item);
                 payload["id"] = sessionId;
                 await SyncRequestAsync(endpoint, "PUT", token, payload).ConfigureAwait(false);
-                return true;
+                return SessionMutationResult.Applied;
             }
             if (method == "DELETE")
             {
                 await SyncRequestAsync(endpoint, "DELETE", token, null).ConfigureAwait(false);
-                return true;
+                return SessionMutationResult.Applied;
             }
-            return true;
+            return SessionMutationResult.Rejected;
         }
         catch (SyncHttpException ex) when (ex.StatusCode is 400 or 404)
         {
-            return true;
+            return SessionMutationResult.Rejected;
         }
         catch (SyncHttpException ex) when (ex.StatusCode == 401)
         {
@@ -1527,7 +1533,7 @@ public partial class MainWindow : Window
         }
         catch
         {
-            return false;
+            return SessionMutationResult.Retry;
         }
     }
 

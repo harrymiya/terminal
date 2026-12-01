@@ -1747,9 +1747,9 @@ private fun RemoteTerminalApp(store: LocalStore) {
             val account = store.loadSyncUsername()
             val pendingBeforePull = store.loadPendingSessionSync(account, host)
             val batch = withContext(SyncClient.dispatcher) { SyncClient.syncSessions(host, pendingBeforePull) }
+            store.clearPendingSessionSync(batch.completedMutationIds)
             val pendingAfterPush = store.loadPendingSessionSync(account, host)
-            val mergedPending = pendingBeforePull + pendingAfterPush
-            val items = SyncClient.mergeSessionItems(batch.remoteItems, mergedPending)
+            val items = SyncClient.mergeSessionItems(batch.remoteItems, pendingAfterPush)
             startupShared = startupShared.filterNot { it.first.id == host.id } + items.map { host to it }
             val remoteIds = items.map { it.optString("id").replace("-", "") }.toSet()
             sessions.toList().filter { session ->
@@ -1759,7 +1759,6 @@ private fun RemoteTerminalApp(store: LocalStore) {
             // Keep the remote list visible without attaching every remote tmux session automatically.
             // The user can choose an instance from HomeScreen when they want to take it over.
             if (sharedHost?.id == host.id && sharedSessions != null) sharedSessions = items
-            store.clearPendingSessionSync(batch.completedMutationIds)
         }
 
         refreshShared = { host ->
