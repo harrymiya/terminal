@@ -347,22 +347,23 @@ internal sealed class SshTerminalSession : IDisposable
                $"fi";
     }
 
-    private static string WrapAgentCommand(string sessionId, string agent)
+    private static string WrapAgentCommand(string sessionId, string agent, bool separateLoginShell)
     {
         var text = (agent ?? "").Trim();
-        if (text.Length == 0) return agent ?? "";
+        if (text.Length == 0) return "";
+        var launchCommand = separateLoginShell ? RunAgentInLoginShell(text) : text;
         var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length == 0) return agent ?? "";
         var cmdBin = System.IO.Path.GetFileName(tokens[0]);
         var rest = tokens.Skip(1).ToArray();
         var codexSubs = new HashSet<string>(StringComparer.Ordinal) { "resume", "exec", "e", "login", "logout", "mcp", "plugin", "app-server", "remote-control", "completion", "update", "doctor", "sandbox", "debug", "apply", "a", "archive", "delete", "unarchive", "fork", "cloud", "agents" };
         var agySubs = new HashSet<string>(StringComparer.Ordinal) { "acp", "agent", "agents", "changelog", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins" };
 
+        var resumeId = separateLoginShell ? "$RDT_RESUME_SESSION" : "$_rdt_id";
         string resumeCmd, searchRoots, filePattern, stripSuffix, titleKind;
         if (cmdBin == "codex" && (rest.Length == 0 || !codexSubs.Contains(rest[0])))
         {
             var restArgs = string.Join(" ", rest.Select(ShellQuote));
-            resumeCmd = $"{ShellQuote(tokens[0])} resume \"$_rdt_id\"" + (restArgs.Length > 0 ? " " + restArgs : "");
+            resumeCmd = $"{ShellQuote(tokens[0])} resume \"{resumeId}\"" + (restArgs.Length > 0 ? " " + restArgs : "");
             searchRoots = "\"${CODEX_HOME:-$HOME/.codex}/sessions\"";
             filePattern = "'rollout-*.jsonl'";
             stripSuffix = ".jsonl";
@@ -371,7 +372,7 @@ internal sealed class SshTerminalSession : IDisposable
         else if ((cmdBin == "agy" || cmdBin == "antigravity") && (rest.Length == 0 || (!agySubs.Contains(rest[0]) && !rest.Any(t => t == "-c" || t == "--continue" || t == "--conversation" || t.StartsWith("--conversation=", StringComparison.Ordinal)))))
         {
             var restArgs = string.Join(" ", rest.Select(ShellQuote));
-            resumeCmd = $"{ShellQuote(tokens[0])} --conversation \"$_rdt_id\"" + (restArgs.Length > 0 ? " " + restArgs : "");
+            resumeCmd = $"{ShellQuote(tokens[0])} --conversation \"{resumeId}\"" + (restArgs.Length > 0 ? " " + restArgs : "");
             searchRoots = "\"${AGY_HOME:-$HOME/.gemini/antigravity-cli}/conversations\" \"$HOME/.agy-homes\"";
             filePattern = "'*.db'";
             stripSuffix = ".db";
@@ -379,9 +380,12 @@ internal sealed class SshTerminalSession : IDisposable
         }
         else
         {
-            return agent ?? "";
+            return launchCommand;
         }
 
+        var launchResume = separateLoginShell
+            ? $"RDT_RESUME_SESSION=\"$_rdt_id\" {RunAgentInLoginShell(resumeCmd)}"
+            : resumeCmd;
         var sid = new string(sessionId.Where(Uri.IsHexDigit).ToArray()).ToLowerInvariant();
         if (sid.Length == 0) sid = Guid.NewGuid().ToString("N");
         return BuildTitleWatcher() + "\n" +
@@ -391,7 +395,7 @@ internal sealed class SshTerminalSession : IDisposable
             $"_rdt_title_watch {ShellQuote(titleKind)} \"$_rdt_f\" & _rdt_title_watch_pid=$!; trap 'kill \"$_rdt_title_watch_pid\" 2>/dev/null || true' EXIT; " +
             $"if [ -s \"$_rdt_f\" ]; then " +
             $"_rdt_id=$(cat \"$_rdt_f\"); " +
-            $"{resumeCmd}; " +
+            $"{launchResume}; " +
             $"else " +
             $"_rdt_mark=\"$_rdt_dir/.mark_{sid}\"; : > \"$_rdt_mark\"; " +
             $"(_i=0; while [ $_i -lt 120 ]; do sleep 1; " +
@@ -400,8 +404,11 @@ internal sealed class SshTerminalSession : IDisposable
             $"_rdt_id=$(basename \"$_rdt_n\" {stripSuffix} | grep -oE \"[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}\" | tail -n 1); " +
             $"if [ -n \"$_rdt_id\" ]; then printf \"%s\" \"$_rdt_id\" > \"$_rdt_f\"; break; fi; " +
             $"fi; _i=$((_i + 1)); done; rm -f \"$_rdt_mark\") >/dev/null 2>&1 & " +
-            $"{text}; fi";
+            $"{launchCommand}; fi";
     }
+
+    private static string RunAgentInLoginShell(string command) =>
+        "\"${SHELL:-/bin/bash}\" -l -i -c " + ShellQuote(command);
 
     private static string BuildTitleWatcher() => $$"""
         _rdt_read_title() {
@@ -469,10 +476,6 @@ RDT_PY
         var session = "rdt_" + safeId;
         var target = "=" + session;
         var qDirectory = ShellQuote(directory);
-        var agentScript = WrapAgentCommand(id, agent);
-        var qAgent = ShellQuote(agentScript);
-        var inner = $"\"${{SHELL:-/bin/bash}}\" -l -i -c {qAgent}; code=$?; printf \"\\n[命令已退出，状态 %s；Shell 仍然可用]\\n\" \"$code\"; exec \"${{SHELL:-/bin/bash}}\" -l -i";
-        var qInner = ShellQuote(inner);
         var attach = $"tmux set-option -t {session} mouse on && printf '%s\\n' {ShellQuote(readyMarker + "T")} && exec tmux attach-session -t {target}";
         if (restoreOnly)
         {
@@ -481,9 +484,18 @@ RDT_PY
                           $"else exit {MissingSessionExitCode}; fi";
             return EncodeRemoteCommand(restore);
         }
+        // tmux starts Bash directly. Bash and zsh can also run the agent wrapper in the login
+        // environment, where CODEX_HOME may be defined. Other shells only run the agent itself.
+        var launch = WrapAgentCommand(id, agent, separateLoginShell: true);
+        var loginLaunch = RunAgentInLoginShell(WrapAgentCommand(id, agent, separateLoginShell: false));
+        var inner = "case \"${SHELL:-/bin/bash}\" in */bash|bash|*/zsh|zsh) " + loginLaunch +
+                    ";; *) (" + (launch.Length == 0 ? ":" : launch) + ");; esac";
+        inner = $"if ({inner}); then code=0; else code=$?; fi; printf '\\n[命令已退出，状态 %s；Shell 仍然可用]\\n' \"$code\"; " +
+                "exec /bin/bash --noprofile --norc -i";
+        var create = $"tmux new-session -d -s {session} -c {qDirectory} /bin/bash --noprofile --norc -c {ShellQuote(inner)}";
         var command = $"if ! command -v tmux >/dev/null 2>&1; then cd -- {qDirectory} && printf '%s\\n' {ShellQuote(readyMarker + "D")} && printf '%s\\n' RDT_TMUX_MISSING && exec \"${{SHELL:-/bin/bash}}\" -l -i; fi; " +
                       $"cd -- {qDirectory} && " +
-                      $"(tmux has-session -t {target} 2>/dev/null || tmux new-session -d -s {session} -c {qDirectory} {qInner} || tmux has-session -t {target} 2>/dev/null) && " +
+                      $"(tmux has-session -t {target} 2>/dev/null || {create} || tmux has-session -t {target} 2>/dev/null) && " +
                       $"{attach}";
         return EncodeRemoteCommand(command);
     }
@@ -491,7 +503,7 @@ RDT_PY
     private static string EncodeRemoteCommand(string command)
     {
         var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(command));
-        return $"bash -lc \"$(printf '%s' {encoded} | base64 -d)\"";
+        return "bash -lc " + ShellQuote($"eval \"$(printf '%s' {encoded} | base64 -d)\"");
     }
 
     private static string ShellQuote(string value) => "'" + value.Replace("'", "'\"'\"'") + "'";
