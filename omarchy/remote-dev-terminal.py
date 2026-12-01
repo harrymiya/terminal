@@ -1192,7 +1192,6 @@ class App(Gtk.Window):
         self.dirty_host_profiles = set()
         self.host_profile_sync_pending = False
         self.refresh_sessions_after_host_profiles = False
-        self.workspace_sync_errors = set()
         self.sync_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-sync")
         try:
             self.data = load_config()
@@ -4538,9 +4537,6 @@ class App(Gtk.Window):
                     if local_host is not None:
                         self.push_workspace_list(local_host)
                 elif error:
-                    if key not in self.workspace_sync_errors:
-                        self.workspace_sync_errors.add(key)
-                        self.message("工作区同步失败", "本地顺序已保存，将自动重试同步。")
                     self.persist()
                 else:
                     self.workspace_dirty.discard(key)
@@ -4551,7 +4547,6 @@ class App(Gtk.Window):
                         self.persist(); self.refresh()
                     else:
                         self.persist()
-                    self.workspace_sync_errors.discard(key)
                 self.update_sync_status()
                 return False
             GLib.idle_add(finish)
