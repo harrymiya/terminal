@@ -57,6 +57,8 @@ def publish(args: argparse.Namespace) -> dict[str, object]:
             digest.update(chunk)
     sha256 = digest.hexdigest()
     size = apk.stat().st_size
+    if sha256 != args.sha256:
+        raise RuntimeError("staged APK SHA-256 does not match build metadata")
 
     with apk.open("rb") as source:
         store.put_object_file(
@@ -73,6 +75,7 @@ def publish(args: argparse.Namespace) -> dict[str, object]:
         "apkUrl": f"https://{args.download_host}/downloads/remote-dev-terminal/RemoteDevTerminal.apk",
         "downloadUrl": f"https://{args.download_host}/downloads/remote-dev-terminal/RemoteDevTerminal.apk",
         "updateLog": args.update_log,
+        "buildTime": args.build_time,
         "publishedAt": int(time.time()),
     }
     store.put_object(
@@ -92,6 +95,8 @@ def verify(args: argparse.Namespace) -> dict[str, object]:
         raise RuntimeError(f"Wish HTTPS manifest version mismatch: {manifest.get('versionCode')}")
     if manifest.get("versionName") != args.version_name:
         raise RuntimeError(f"Wish HTTPS manifest versionName mismatch: {manifest.get('versionName')}")
+    if args.sha256 is not None and manifest.get("sha256") != args.sha256:
+        raise RuntimeError("Wish HTTPS manifest SHA-256 does not match build metadata")
     with http_get(apk_url, byte_range=(0, 1023)) as response:
         if response.status != 206 or len(response.read()) != 1024:
             raise RuntimeError("Wish HTTPS APK range download did not return 206/1024 bytes")
@@ -154,10 +159,13 @@ def main() -> int:
     upload.add_argument("--version-code", required=True, type=int)
     upload.add_argument("--version-name", required=True)
     upload.add_argument("--update-log", required=True)
+    upload.add_argument("--build-time", required=True)
+    upload.add_argument("--sha256", required=True)
     check = subparsers.add_parser("verify")
     check.add_argument("--download-host", required=True)
     check.add_argument("--version-code", required=True, type=int)
     check.add_argument("--version-name", required=True)
+    check.add_argument("--sha256")
     draft = subparsers.add_parser("management-upload")
     draft.add_argument("--apk", required=True)
     draft.add_argument("--token-file", required=True)

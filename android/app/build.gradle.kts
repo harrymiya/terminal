@@ -12,14 +12,16 @@ android {
         applicationId = "dev.remote.terminal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 181
-        versionName = "1.2.49"
+        versionCode = 182
+        versionName = "1.2.50"
         val updateDownloadHost = providers.gradleProperty("appUpdateDownloadHost")
             .orElse("rxapp.ruixinjiankang.com.cn")
             .get()
         buildConfigField("String", "APP_UPDATE_MANIFEST_URL", "\"https://$updateDownloadHost/downloads/remote-dev-terminal/version.json\"")
         buildConfigField("String", "APP_UPDATE_MANIFEST_HOST", "\"$updateDownloadHost\"")
         buildConfigField("String", "APP_UPDATE_DOWNLOAD_HOST", "\"$updateDownloadHost\"")
+        val apkBuildTime = providers.gradleProperty("apkBuildTime").orElse("").get()
+        buildConfigField("String", "APP_BUILD_TIME", "\"$apkBuildTime\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }

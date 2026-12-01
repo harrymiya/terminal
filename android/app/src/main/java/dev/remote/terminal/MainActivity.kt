@@ -7707,6 +7707,9 @@ private fun SettingsScreen(
                                     badge = if (appUpdateState.downloading) "${appUpdateState.progress}%" else appUpdateState.offer?.versionName,
                                 )
                                 Text("当前版本：v${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 12.sp)
+                                if (BuildConfig.APP_BUILD_TIME.isNotBlank()) {
+                                    Text("构建时间：${BuildConfig.APP_BUILD_TIME}", color = Muted, fontSize = 12.sp)
+                                }
                                 appUpdateState.offer?.let { update ->
                                     Text("可更新版本：v${update.versionName}", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }

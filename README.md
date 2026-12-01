@@ -8,8 +8,12 @@ Kotlin Android app for opening SSH development sessions and running remote CLI a
 bash scripts/build-apk.sh
 ```
 
-The app package is `dev.remote.terminal`. The debug APK is copied to
-`dist/RemoteDevTerminal-<versionName>-debug.apk`.
+The app package is `dev.remote.terminal`. The build script writes the debug APK
+and a matching `.apk.json` record to `dist/`. The record contains the version,
+UTC build time, file size and SHA-256. Use `bash scripts/build-apk.sh --bump` to
+advance the Android patch version and version code, synchronize desktop version
+files and build the new release. Publishing scripts read the APK's build record
+and verify its bytes before upload.
 
 ## Build and upload to APP test
 

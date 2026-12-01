@@ -1,4 +1,8 @@
+import json
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,6 +26,23 @@ class AppUpdateReleaseTests(unittest.TestCase):
         build_script = (ROOT / "scripts/build-apk.sh").read_text()
         self.assertIn("appUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST", build_script)
         self.assertNotIn("appUpdateManifestHost", build_script)
+
+    def test_build_record_tracks_version_time_and_apk_bytes(self):
+        info_script = ROOT / "scripts/apk-build-info.py"
+        runner = [sys.executable, str(info_script)]
+        version = subprocess.check_output([*runner, "version"], text=True).strip().split("\t")
+        built_at = "2026-12-01T23:00:00Z"
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / "build.apk"
+            apk.write_bytes(b"apk bytes")
+            subprocess.run([*runner, "record", str(apk), built_at], check=True)
+            sidecar = json.loads(apk.with_suffix(".apk.json").read_text())
+            self.assertEqual([str(sidecar["versionCode"]), sidecar["versionName"]], version)
+            self.assertEqual(sidecar["buildTime"], built_at)
+            self.assertTrue(subprocess.check_output([*runner, "verify", str(apk)], text=True))
+            apk.write_bytes(b"apk BYTEZ")
+            failed = subprocess.run([*runner, "verify", str(apk)], capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
 
     def test_app_checks_for_updates_on_startup(self):
         activity = (ROOT / "android/app/src/main/java/dev/remote/terminal/MainActivity.kt").read_text()
