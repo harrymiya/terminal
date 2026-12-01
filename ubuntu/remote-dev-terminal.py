@@ -1462,9 +1462,11 @@ class App(Gtk.Window):
         self.quota_timer = GLib.timeout_add_seconds(1, self.refresh_quotas)
         self.metrics_timer = GLib.timeout_add_seconds(1, self.refresh_host_metrics)
         self.connect("destroy", self.stop_quota_refresh)
+        self.connect("destroy", lambda *_: self.persist())
         self.refresh()
         self.rebuild_instances_sidebar()
         self.restore_cached_host_sessions()
+        self.restore_local_sessions()
         self.refresh_all_shared()
         self.sync_poll_source = None
         self.configure_sync_polling()
@@ -1516,6 +1518,20 @@ class App(Gtk.Window):
                 if any(session.get("id") == item.get("id") for session in self.sessions):
                     continue
                 self.open_terminal(None, host, item, activate=False)
+
+    def restore_local_sessions(self):
+        """Restore this computer's local tmux sessions from its private config."""
+        cached = self.data.get("local_sessions", [])
+        if not isinstance(cached, list):
+            return
+        for item in cached:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            if any(session.get("id") == item.get("id") for session in self.sessions):
+                continue
+            if not item.get("directory_path") or not item.get("agent_command"):
+                continue
+            self.open_terminal(None, self.local_host, item, activate=False)
 
     def get_selected_terminal(self):
         docked_terms = [
@@ -2777,6 +2793,8 @@ class App(Gtk.Window):
         session["item"]["title_source"] = title_source
         session["display_name"] = new_name
         session["title_source"] = title_source
+        if session.get("host", {}).get("is_local"):
+            self.persist()
 
         if name_changed:
             display_title = session_display_name(session["item"], session.get("agent"))
@@ -2812,7 +2830,7 @@ class App(Gtk.Window):
         if name_changed or source_changed or logs_to_update:
             self.sync_active_session_history(session, force=True)
 
-        if sync and (name_changed or source_changed) and session.get("host") and session.get("id"):
+        if sync and (name_changed or source_changed) and session.get("host") and session.get("id") and not session["host"].get("is_local"):
             key = self.shared_host_key(self.canonical_session_host(session["host"]))
             for item in self.shared_by_host.get(key, []):
                 if item.get("id") == session["id"]:
@@ -3801,6 +3819,9 @@ class App(Gtk.Window):
             self.data["local_directories"] = [dict(item) for item in self.local_host.get("directories", [])]
             self.data["local_agents"] = [dict(item) for item in self.local_host.get("agents", [])]
             self.data["local_selected_agent"] = self.local_host.get("selected_agent", 0)
+            self.data["local_sessions"] = [dict(session.get("item") or {}) for session in self.sessions
+                                           if session.get("host", {}).get("is_local")
+                                           and isinstance(session.get("item"), dict)]
             persisted = dict(self.data)
             persisted["hosts"] = [host for host in self.data.get("hosts", []) if not host.get("is_local")]
             save_config(persisted)
@@ -5577,7 +5598,7 @@ class App(Gtk.Window):
             title_stop = session.get("title_watcher_stop")
             if title_stop is not None:
                 title_stop.set()
-            if not state.get("closed_by_sync"):
+            if not state.get("closed_by_sync") and not host.get("is_local"):
                 self.sync_async(host, "DELETE", session_id)
             if state["watchdog_timer"]:
                 GLib.source_remove(state["watchdog_timer"])
@@ -5589,6 +5610,7 @@ class App(Gtk.Window):
             self.remove_floating_window(session)
             self.detach_session_widgets(session)
             self.sessions[:] = [item for item in self.sessions if item["terminal"] is not terminal]
+            self.persist()
             if getattr(self, "active_terminal", None) is terminal:
                 self.active_terminal = None
             self.rebuild_view()
@@ -5642,6 +5664,8 @@ class App(Gtk.Window):
         float_button.connect("clicked", lambda *_: self.toggle_floating_session(session))
         edit_button.connect("clicked", lambda *_: self.prompt_edit_session_name(session))
         self.sessions.append(session)
+        if host.get("is_local"):
+            self.persist()
         if kind in ("codex", "agy"):
             self.watch_agent_session_title(session, kind)
         if activate:

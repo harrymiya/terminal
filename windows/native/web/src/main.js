@@ -144,6 +144,17 @@ function applyUiScale(scale=config.ui_scale) {
 }
 function fitSessions(){for(const session of sessions.values())try{session.fit.fit();}catch{}}
 function sendConfig(sshPasswordChange) {
+  config.local_sessions = [...sessions.values()]
+    .filter(session => session.host?.is_local)
+    .map(session => ({
+      id: session.id,
+      directory_path: session.workspace.path,
+      directory_name: session.workspace.name,
+      agent_name: session.agent.name,
+      agent_command: session.agent.command,
+      display_name: session.title,
+      title_source: session.titleSource || 'default',
+    }));
   const previous=lastConfigSnapshot?JSON.parse(lastConfigSnapshot):{hosts:[],agents:[]};
   const oldHosts=new Map((previous.hosts||[]).map(h=>[h.id,h]));
   config.dirty_host_profiles ||= [];
@@ -276,6 +287,7 @@ function normalizeConfig(raw) {
   const previousViewMode = viewMode;
   const previousTileLayout = tileLayout;
   config = raw && typeof raw === 'object' ? raw : { hosts: [], agents: [] };
+  if (!Array.isArray(config.local_sessions)) config.local_sessions=[];
   if (!Array.isArray(config.hosts)) config.hosts=[];
   if (!Array.isArray(config.agents)) config.agents=[];
   if (!config.agents.length) config.agents=[{name:'Codex',command:'codex'},{name:'OpenCode',command:'opencode'},{name:'Antigravity',command:'agy'},{name:'Shell',command:'bash -l',icon:'brand:shell'}];
@@ -1028,6 +1040,7 @@ function renameSession(session){
       item:buildSessionSyncItem({id:syncId,workspace:session.workspace,agent:session.agent,title:session.title,titleSource:session.titleSource}),
     });
     updateOperationLogTitles(session,session.title,'manual');
+    if(session.host?.is_local)sendConfig();
     renderSessions();
   }
 }
@@ -1041,6 +1054,7 @@ function applyAgentSessionTitle(session, rawTitle) {
   if(nameEl)nameEl.textContent=title;
   if(!session.host.is_local)post({action:'session-sync',method:'PUT',host:session.host,id:session.remoteId||session.id,item:buildSessionSyncItem(session)});
   updateOperationLogTitles(session,title,'agent');
+  if(session.host?.is_local)sendConfig();
   renderInstances();
   renderMinimized();
 }
@@ -1260,26 +1274,12 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
 function openSession(workspaceIndex) {
   const host=currentHost(), agent=currentAgent(), workspace=host?.directories?.[workspaceIndex];
   if(!host||!agent||!workspace){showError('请先配置主机、开发者和工作区。');return '';}
-  const existing = findExistingSession(sessions.values(), {
-    hostId: host.id,
-    directoryPath: workspace.path,
-    agentCommand: agent.command,
-  });
-  if (existing) {
-    if (existing.minimized) restoreSession(existing.id);
-    else {
-      activeSession = existing.id;
-      renderSessions();
-      existing.term.focus();
-    }
-    connectSession(existing);
-    return existing.id;
-  }
   if(sessions.size>=8){showError('最多同时打开 8 个终端。');return '';}
   const id=makeId(), title=formatSessionTitle({workspace,agent});
   const session=createTerminalSession({id,title,host,workspace,agent,restoreOnly:false,activate:true});
   recordOperationLog({ sessionId: id, sessionName: title, host, workspace, agent, action: 'open' });
   renderSessions();
+  if(host.is_local)sendConfig();
   if(!host.is_local)post({action:'session-sync',method:'PUT',host:session.host,id,item:buildSessionSyncItem(session)});
   connectSession(session);
   return id;
@@ -1317,6 +1317,42 @@ function openSyncedSession(host, item) {
     activate: !activeSession || !sessions.has(activeSession),
   });
   return session;
+}
+
+function restoreLocalSessions() {
+  const host = config.local_host;
+  if (!host?.is_local || sessions.size >= 8) return;
+  let changed = false;
+  for (const item of config.local_sessions) {
+    const id = normalizeSessionId(item?.id);
+    if (!isValidSessionId(id) || sessions.has(id) || sessions.size >= 8) continue;
+    if (!item.directory_path || !item.agent_command) continue;
+    const workspace = (host.directories || []).find(entry => entry.path === item.directory_path) || {
+      name: item.directory_name || item.directory_path,
+      path: item.directory_path,
+    };
+    const agent = agentsForHost(host).find(entry => entry.command === item.agent_command) || {
+      name: item.agent_name || item.agent_command,
+      command: item.agent_command,
+    };
+    createTerminalSession({
+      id,
+      title: item.display_name || formatSessionTitle({workspace, agent}),
+      titleSource: ['default', 'agent', 'manual'].includes(item.title_source) ? item.title_source : 'default',
+      host,
+      workspace,
+      agent,
+      restoreOnly: false,
+      activate: !activeSession || !sessions.has(activeSession),
+    });
+    changed = true;
+  }
+  if (changed) {
+    renderSessions();
+    for (const session of sessions.values()) {
+      if (session.host?.is_local && !session.connected && !session.connecting) connectSession(session);
+    }
+  }
 }
 
 function updateConnectionControls(session) {
@@ -1393,6 +1429,7 @@ function closeSession(id, { syncDeletion = true, terminateRemote = true, skipRen
   post({action:'close',id,terminate_remote:Boolean(terminateRemote)});
   clearTimeout(session.retryTimer);
   clearInterval(session.autoTimer);session.term.dispose();sessions.delete(id);
+  if(session.host?.is_local)sendConfig();
   if(activeSession===id)activeSession=sessions.keys().next().value||'';
   setBusy([...sessions.values()].some(s=>s.connecting));
   if (!skipRender) renderSessions({ focus: !document.querySelector('dialog[open]') });
@@ -1474,7 +1511,7 @@ function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
 }
 function handleNativeMessage(event) {
   const msg=event.data;
-  if(msg.type==='config'){normalizeConfig(msg.config);return;}
+  if(msg.type==='config'){normalizeConfig(msg.config);restoreLocalSessions();return;}
   if(msg.type==='operation-logs'){config.operation_logs=Array.isArray(msg.logs)?msg.logs:[];if($('operation-logs-dialog')?.open)renderOperationLogs();return;}
   if(msg.type==='sync-sessions'){reconcileSyncedSessions(msg.hosts||{},msg.remapped_hosts||{});return;}
   if (msg.type === 'sync-auth-result') {
