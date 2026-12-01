@@ -14,6 +14,8 @@ import dev.remote.terminal.jarvis.api.VoicePerceptorCallback
 import dev.remote.terminal.jarvis.audio.BluetoothScoManager
 import dev.remote.terminal.jarvis.audio.EarconManager
 import dev.remote.terminal.jarvis.intent.JarvisIntentRouter
+import dev.remote.terminal.jarvis.intent.TaskSpeechFilter
+import dev.remote.terminal.jarvis.intent.WakeWordMatcher
 import dev.remote.terminal.jarvis.memory.JarvisMemoryManager
 import dev.remote.terminal.jarvis.perception.JarvisPerceptorFactory
 import dev.remote.terminal.jarvis.perception.OfflineJarvisPerceptor
@@ -28,7 +30,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -61,6 +67,32 @@ object JarvisCoordinator : VoicePerceptorCallback {
     @Volatile private var pendingContactChoicesAtMs: Long = 0L
     private var conversationIdleJob: kotlinx.coroutines.Job? = null
     private var chatJob: kotlinx.coroutines.Job? = null
+    private val watchSpeech = Mutex()
+    private val _speakerEnrollment = MutableStateFlow("")
+    val speakerEnrollment = _speakerEnrollment.asStateFlow()
+    private var speakerEnrollmentTimeout: kotlinx.coroutines.Job? = null
+
+    fun enrollSpeaker() {
+        val offline = (perceptor as? OfflineJarvisPerceptor)?.takeIf { it.isRunning }
+        if (offline == null) {
+            _speakerEnrollment.value = "请先启用离线语音控制"
+            return
+        }
+        speakerEnrollmentTimeout?.cancel()
+        _speakerEnrollment.value = "请靠近麦克风，连续说一段至少 3 秒的话"
+        offline.enrollSpeaker()
+        speakerEnrollmentTimeout = scope.launch {
+            delay(20_000L)
+            _speakerEnrollment.value = "录入超时"
+        }
+    }
+
+    fun clearSpeaker() {
+        speakerEnrollmentTimeout?.cancel()
+        (perceptor as? OfflineJarvisPerceptor)?.clearSpeaker()
+            ?: storeProvider?.invoke()?.saveJarvisSpeakerProfile(null)
+        _speakerEnrollment.value = "已删除本人声纹"
+    }
 
     @Volatile
     private var conversationAwakeUntilMs: Long = 0L
@@ -73,9 +105,6 @@ object JarvisCoordinator : VoicePerceptorCallback {
 
     @Volatile
     private var lastUserUtterance: String = ""
-    private var partialCallIntentText: String = ""
-    private var partialCallIntentAtMs: Long = 0L
-    private val partialCallIntentRegex = Regex("""(?:打(?:个)?电话|拨(?:个)?电话|电话(?:给)?|呼叫|拨打)""")
 
     private data class WorkingFocus(
         val workspace: String = "",
@@ -146,7 +175,6 @@ object JarvisCoordinator : VoicePerceptorCallback {
             updateWorkingFocusFromTool(toolName, args, resultContent)
             recordLearnedHabitFromTool(lastUserUtterance, toolName, args)
         }
-        dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.wakeWordProvider = { config.wakeWord }
         dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.workspacesProvider = { workspaceListProvider() }
         dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.hostsProvider = { hostsProvider?.invoke().orEmpty() }
         dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.agentsProvider = { agentsProvider?.invoke().orEmpty() }
@@ -202,6 +230,14 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 val ag = agentsProvider?.invoke().orEmpty().map { it.name }.distinct().take(8).joinToString(", ")
                 "${config.wakeWord}, Codex, Claude, OpenCode, agy, 看着干活, 派发任务, 工作区, 退出唤醒态, $ws, $ag"
             }
+            p.onSpeakerEnrollment = { message ->
+                scope.launch {
+                    if (perceptor === p) {
+                        _speakerEnrollment.value = message
+                        if (message != "请连续说一段至少 3 秒的话") speakerEnrollmentTimeout?.cancel()
+                    }
+                }
+            }
             p.onDiagnosticChanged = { status ->
                 _diagnosticStatus.value = status
             }
@@ -215,8 +251,9 @@ object JarvisCoordinator : VoicePerceptorCallback {
 
     fun stop() {
         config.enabled = false
+        speakerEnrollmentTimeout?.cancel()
+        _speakerEnrollment.value = ""
         microphonePausedForMeeting = false
-        runCatching { dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.stopWatching() }
         endConversationSession(resetToDisabled = true, forceCancelWork = true)
         _diagnosticStatus.value = "已关闭"
         chatJob?.cancel()
@@ -352,7 +389,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
     private fun handlePendingCallConfirmation(text: String): Boolean {
         val contact = pendingContactCallConfirmation ?: return false
         val corrected = dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.correct(text, isFinal = true).correctedText
-        val wakePrefix = Regex("""^(?:${Regex.escape(config.wakeWord)}|贾维斯|老六|jarvis)[，,、\s:：]*""", RegexOption.IGNORE_CASE)
+        val wakePrefix = WakeWordMatcher.prefix(config.wakeWord)
         val command = corrected.replaceFirst(wakePrefix, "").trim().trimEnd('。', '！', '!', '？', '?', ' ')
         when {
             Regex("""^(?:确认|确认拨打|确认呼叫|拨打吧|打吧|现在拨|好的|好|可以|行|对|是的)$""").matches(command) -> {
@@ -380,7 +417,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
             return false
         }
         val corrected = dev.remote.terminal.jarvis.perception.JarvisSpeechCorrector.correct(text, isFinal = true).correctedText
-        val wakePrefix = Regex("""^(?:${Regex.escape(config.wakeWord)}|贾维斯|老六|jarvis)[，,、\s:：]*""", RegexOption.IGNORE_CASE)
+        val wakePrefix = WakeWordMatcher.prefix(config.wakeWord)
         val command = corrected.replaceFirst(wakePrefix, "").trim().trimEnd('。', '！', '!', '？', '?', ' ')
         if (Regex("""^(?:取消|算了|不选|重新说|重来)$""").matches(command)) {
             pendingContactChoices = emptyList()
@@ -660,33 +697,15 @@ object JarvisCoordinator : VoicePerceptorCallback {
     override fun onSpeechRecognized(text: String, isFinal: Boolean) {
         scope.launch {
             if (isBusyTurn()) {
-                Log.d(TAG, "Ignoring speech \"$text\" (final=$isFinal) while busy (${_state.value})")
+                Log.d(TAG, "Ignoring speech (final=$isFinal) while busy (${_state.value})")
                 return@launch
             }
             val hasWake = intentRouter?.containsWakeWord(text) == true
             val inWindow = _conversationActive.value || SystemClock.elapsedRealtime() < conversationAwakeUntilMs
-            if (!isFinal) {
-                Log.d(TAG, "Partial speech: \"$text\" (hasWake=$hasWake, inWindow=$inWindow)")
-                if (hasWake || inWindow) {
-                    if (partialCallIntentRegex.containsMatchIn(text)) {
-                        partialCallIntentText = text
-                        partialCallIntentAtMs = SystemClock.elapsedRealtime()
-                    }
-                    if (!_conversationActive.value) {
-                        enterConversationMode()
-                    }
-                    userCurrentlySpeaking = true
-                    _idleRemainingSeconds.value = 0
-                    conversationAwakeUntilMs = SystemClock.elapsedRealtime() + CONVERSATION_WINDOW_MS
-                    _subtitle.value = text
-                    updateState(JarvisState.LISTENING)
-                }
-                return@launch
-            }
-
+            if (!isFinal) return@launch
             userCurrentlySpeaking = false
             if (!hasWake && !inWindow) {
-                Log.d(TAG, "Ignoring speech without wake word \"${config.wakeWord}\": \"$text\"")
+                Log.d(TAG, "Ignoring speech outside the listening window")
                 if (!_conversationActive.value) {
                     _subtitle.value = ""
                     updateState(if (config.enabled) JarvisState.STANDBY else JarvisState.DISABLED)
@@ -694,35 +713,30 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 return@launch
             }
 
+            val context = buildJarvisContext()
+            val taskContext = listOf(context.lastWorkspace, context.lastAgent, context.lastTaskPrompt) +
+                context.openSessions.filter { it.focused }.map { it.workspace }
+            val instruction = TaskSpeechFilter.retainInstructions(text, taskContext, config.wakeWord) ?: return@launch
+            val acceptedWake = intentRouter?.containsWakeWord(instruction) == true
             enterConversationMode()
-            if (hasWake && !wakeConfirmedThisTurn) {
+            if (acceptedWake && !wakeConfirmedThisTurn) {
                 wakeConfirmedThisTurn = true
                 hapticFeedbackProvider?.invoke()
                 earconManager.playWakeChime()
             }
-            Log.i(TAG, "Final speech recognized: \"$text\"")
-            if (handlePendingContactChoice(text)) return@launch
-            if (handlePendingCallConfirmation(text)) return@launch
-            val callPrefix = partialCallIntentText.takeIf {
-                it.isNotBlank() && SystemClock.elapsedRealtime() - partialCallIntentAtMs <= 8_000L
-            }
-            partialCallIntentText = ""
-            partialCallIntentAtMs = 0L
-            val routedText = if (callPrefix != null && !partialCallIntentRegex.containsMatchIn(text)) {
-                Log.i(TAG, "Restoring call intent dropped by final speech recognition")
-                "$callPrefix $text"
-            } else text
-            lastUserUtterance = text
+            if (handlePendingContactChoice(instruction)) return@launch
+            if (handlePendingCallConfirmation(instruction)) return@launch
+            val routedText = instruction
+            lastUserUtterance = routedText
             lastMatchedHabitThisTurn = false
-            _subtitle.value = text
+            _subtitle.value = routedText
             updateState(JarvisState.PROCESSING)
 
-            val context = buildJarvisContext()
             val anyPendingConfirm = context.openSessions.any { it.needsAction || it.pendingHostKey }
 
             memoryManager?.let { mgr ->
                 scope.launch(Dispatchers.IO) {
-                    val trimmed = text.trim()
+                    val trimmed = routedText.trim()
                     val isPurePraise = Regex("""^(?:没错|就是这个|干得好|不错|很好|太棒了|挺好)[。！!]*$""").matches(trimmed) ||
                         (Regex("""^对[。！!]*$""").matches(trimmed) && !anyPendingConfirm)
                     if (isPurePraise) {
@@ -730,8 +744,8 @@ object JarvisCoordinator : VoicePerceptorCallback {
                     } else if (Regex("""^(?:不对|错了|记错了|搞错了|不是这个|不是那个|不是那样|别用)""").containsMatchIn(trimmed)) {
                         mgr.applyFeedback(isPositive = false)
                     }
-                    runCatching { mgr.beginTurn(text) }
-                    mgr.recordUserTurn(text) { prompt -> summarizeTextWithModel(prompt) }
+                    runCatching { mgr.beginTurn(routedText) }
+                    mgr.recordUserTurn(routedText) { prompt -> summarizeTextWithModel(prompt) }
                 }
             }
 
@@ -739,7 +753,7 @@ object JarvisCoordinator : VoicePerceptorCallback {
             if (action !is JarvisAction.DirectReply && action != JarvisAction.None) {
                 earconManager.playThinkingChime()
             }
-            executeAction(action, text)
+            executeAction(action, routedText)
         }
     }
 
@@ -899,10 +913,14 @@ object JarvisCoordinator : VoicePerceptorCallback {
     }
 
     fun speakWithState(message: String, onFinished: (() -> Unit)? = null) {
+        speakToUser(message, haptic = true, onFinished)
+    }
+
+    private fun speakToUser(message: String, haptic: Boolean, onFinished: (() -> Unit)? = null) {
         _subtitle.value = message
         _conversationActive.value = true
         _idleRemainingSeconds.value = 0
-        hapticFeedbackProvider?.invoke()
+        if (haptic) hapticFeedbackProvider?.invoke()
         updateState(JarvisState.SPEAKING)
         val currentSpeaker = speaker
         if (currentSpeaker == null) {
@@ -1292,134 +1310,24 @@ object JarvisCoordinator : VoicePerceptorCallback {
         Log.d(TAG, "Approval prompt detected (handled automatically by AutoConfirmEngine): $promptDescription")
     }
 
-    enum class WatchConfirmOutcome {
-        RESOLVED,
-        WAIT,
-        ASKED_USER,
-        UNAVAILABLE
-    }
-
-    /**
-     * 监工模式检测到开发者等待确认且本地 AutoConfirmEngine 无法自动解决时，
-     * 请求大模型理解屏幕上下文并完成按键/文本确认，或在高风险时语音请示用户。
-     */
-    suspend fun resolveWatchConfirmationWithModel(
-        sessionId: String,
-        workspaceName: String,
-        agentName: String,
-        screenTail: String,
-        pendingHostKey: Boolean = false
-    ): WatchConfirmOutcome {
-        if (pendingHostKey && sessionId.isNotBlank()) {
-            val res = RemoteDevAgent.executeTool(
-                "manage_session_window",
-                org.json.JSONObject()
-                    .put("action", "approve_host_key")
-                    .put("approve", true)
-                    .put("session_id", sessionId)
-            )
-            if (!res.isError) {
-                Log.i(TAG, "Watch overseer auto-approved pending host key for $workspaceName")
-                return WatchConfirmOutcome.RESOLVED
+    /** Uses the same TTS output as speak_to_user, after the current voice turn finishes. */
+    internal suspend fun speakWatchUpdate(message: String): Boolean = watchSpeech.withLock {
+        val ready = withTimeoutOrNull(20_000L) {
+            while (config.enabled && (isBusyTurn() || userCurrentlySpeaking || speaker?.isReady != true)) {
+                delay(250)
             }
-        }
-        if (!hasConfiguredModel()) {
-            return WatchConfirmOutcome.UNAVAILABLE
-        }
-        val memContext = runCatching {
-            memoryManager?.recallContext("$workspaceName $agentName 确认 允许 选择 偏好 规则").orEmpty()
-        }.getOrDefault("")
-        val focusText = formatWorkingFocusPrompt()
-        val decisionRes = runModel { complete ->
-            RemoteDevAgent.resolveWatchConfirmation(
-                workspaceName = workspaceName,
-                agentName = agentName,
-                screenTail = screenTail,
-                workingFocus = focusText,
-                memoryContext = memContext,
-                complete = complete
-            )
-        }
-        val decision = decisionRes.getOrElse { err ->
-            Log.w(TAG, "Watch LLM confirmation resolution failed: ${err.message}")
-            return WatchConfirmOutcome.UNAVAILABLE
-        }
-        return when (decision) {
-            is RemoteDevAgent.WatchConfirmationDecision.Wait -> {
-                Log.d(TAG, "Watch LLM judged terminal is still running: ${decision.reason}")
-                WatchConfirmOutcome.WAIT
-            }
-            is RemoteDevAgent.WatchConfirmationDecision.AskUser -> {
-                Log.i(TAG, "Watch LLM requested user decision for $workspaceName: ${decision.question}")
-                speakIfIdle(decision.question, openFollowUp = true)
-                WatchConfirmOutcome.ASKED_USER
-            }
-            is RemoteDevAgent.WatchConfirmationDecision.Action -> {
-                var executedOk = false
-                if (decision.keys.isNotEmpty()) {
-                    val keyArgs = org.json.JSONObject()
-                        .put("keys", org.json.JSONArray(decision.keys))
-                        .put("sync", false)
-                    if (sessionId.isNotBlank()) keyArgs.put("session_id", sessionId)
-                    else if (workspaceName.isNotBlank()) keyArgs.put("workspace_name", workspaceName)
-                    val res = RemoteDevAgent.executeTool("send_terminal_keys", keyArgs)
-                    executedOk = !res.isError
-                } else if (decision.text.isNotEmpty()) {
-                    val textArgs = org.json.JSONObject()
-                        .put("text", decision.text)
-                        .put("press_enter", decision.pressEnter)
-                        .put("sync", false)
-                    if (sessionId.isNotBlank()) textArgs.put("session_id", sessionId)
-                    else if (workspaceName.isNotBlank()) textArgs.put("workspace_name", workspaceName)
-                    val res = RemoteDevAgent.executeTool("send_terminal_text", textArgs)
-                    executedOk = !res.isError
-                }
-                if (executedOk) {
-                    dev.remote.terminal.ssh.AutoConfirmEngine.recordExternalDecision(
-                        taskName = workspaceName,
-                        prompt = screenTail,
-                        selection = when {
-                            decision.keys.isNotEmpty() -> "发送按键：${decision.keys.joinToString(" ")} · ${decision.reason}"
-                            else -> "输入：${decision.text}${if (decision.pressEnter) "（并回车）" else ""} · ${decision.reason}"
-                        },
-                    )
-                    val summary = "监工已理解「$workspaceName」确认提示并自动处理：${decision.reason}"
-                    Log.i(TAG, summary)
-                    recordMemoryTurn("监工处理工作区 $workspaceName 的确认提示", summary)
-                    if (config.notifyOnTaskFinished) {
-                        speakIfIdle("工作区 $workspaceName 刚才等待确认，已帮您${decision.reason.take(26)}并继续。", openFollowUp = false)
-                    }
-                    WatchConfirmOutcome.RESOLVED
-                } else {
-                    WatchConfirmOutcome.UNAVAILABLE
-                }
-            }
-        }
-    }
-
-    private fun speakIfIdle(message: String, openFollowUp: Boolean) {
-        if (!config.enabled) return
-        scope.launch {
-            var waited = 0
-            while (isBusyTurn() && waited < 15_000) {
-                kotlinx.coroutines.delay(400)
-                waited += 400
-            }
-            if (!config.enabled || isBusyTurn()) return@launch
-            earconManager.playActionSuccessChime()
-            speakWithState(message) {
-                if (openFollowUp) openFollowUpListeningWindow()
-            }
-        }
+            config.enabled && speaker?.isReady == true
+        } == true
+        if (ready) speakToUser(message, haptic = false)
+        ready
     }
 
     /**
      * 智能体/终端任务完成主动汇报。
      * 若当前正处于语音思考/播报中，先排队等待本轮结束再主动播报，不打断当前对话。
      */
-    fun onTaskCompleted(workspace: String, status: String) {
+    fun onTaskCompleted(workspace: String) {
         if (!config.enabled || !config.notifyOnTaskFinished) return
-        val cleanStatus = status.trim().ifBlank { "已完成" }.take(80)
         scope.launch {
             var waited = 0
             while (isBusyTurn() && waited < 30_000) {
@@ -1427,10 +1335,10 @@ object JarvisCoordinator : VoicePerceptorCallback {
                 waited += 400
             }
             if (!config.enabled || !config.notifyOnTaskFinished || isBusyTurn()) return@launch
-            Log.i(TAG, "Task completed in $workspace: $cleanStatus")
+            Log.i(TAG, "Task completed in $workspace")
             conversationAwakeUntilMs = SystemClock.elapsedRealtime() + CONVERSATION_WINDOW_MS
             earconManager.playActionSuccessChime()
-            val text = "${workspace} 已完成操作：$cleanStatus"
+            val text = "${workspace}任务已完成。"
             speakWithState(text) {
                 openFollowUpListeningWindow()
             }

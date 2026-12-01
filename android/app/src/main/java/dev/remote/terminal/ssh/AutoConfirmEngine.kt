@@ -123,10 +123,6 @@ object AutoConfirmEngine {
         }
     }
 
-    fun recordExternalDecision(taskName: String, prompt: String, selection: String, promptType: String = "监工自动确认") {
-        recordDecision(taskName, prompt, selection, promptType)
-    }
-
     fun playStallRingtone() {
         val context = appContext ?: return
         runCatching {

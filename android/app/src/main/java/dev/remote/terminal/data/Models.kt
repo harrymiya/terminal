@@ -272,7 +272,7 @@ class LocalStore(context: Context) {
                 "hosts", "agents", "dirty_workspaces", "dirty_host_profiles", "downloaded_file_records", "sync_url", "sync_token",
                 "wechat_friend_openid_mappings", "auto_sync_enabled", "offline_mode", "sync_interval_seconds",
                 "auto_enter_enabled", "auto_enter_delay_seconds", "jarvis_stall_ringtone_uri",
-                "jarvis_watch_auto_confirm_enabled", "agent_quota_interval_seconds", "device_layout_mode", "tiled_mode",
+                "jarvis_watch_speak_enabled", "agent_quota_interval_seconds", "device_layout_mode", "tiled_mode",
                 "jarvis_enabled", "jarvis_wake_word", "jarvis_auto_confirm", "jarvis_notify_finished", "jarvis_sco_enabled",
                 "jarvis_asr_mode", "jarvis_target_host_id", "jarvis_target_agent_command", "jarvis_model", "jarvis_effort",
                 "jarvis_model_api_enabled", "jarvis_model_api_url", "jarvis_model_api_name", "jarvis_model_api_key",
@@ -292,12 +292,22 @@ class LocalStore(context: Context) {
                     editor.remove(key)
                 }
             }
-            preferences.all.keys.filter { key ->
-                key.startsWith("password_") || key.startsWith("host_selected_agent_") ||
-                    key.startsWith("workspace_revision_") || key.startsWith("agent_revision_") || key.startsWith("sync_token_")
-            }.forEach { key ->
-                if (!preferences.contains(scoped(key))) editor.putString(scoped(key), preferences.getString(key, null))
-                editor.remove(key)
+            preferences.all.forEach { (key, value) ->
+                val revision = key.startsWith("workspace_revision_") || key.startsWith("agent_revision_")
+                val accountEntry = revision || key.startsWith("password_") ||
+                    key.startsWith("host_selected_agent_") || key.startsWith("sync_token_")
+                if (accountEntry) {
+                    val scopedKey = scoped(key)
+                    if (!preferences.contains(scopedKey)) {
+                        if (revision) {
+                            val number = (value as? Number)?.toInt() ?: (value as? String)?.toIntOrNull()
+                            if (number != null) editor.putInt(scopedKey, number)
+                        } else if (value is String) {
+                            editor.putString(scopedKey, value)
+                        }
+                    }
+                    editor.remove(key)
+                }
             }
             // Preserve only the currently authenticated account's remembered password.
             if (username.isNotBlank()) {
@@ -439,12 +449,17 @@ class LocalStore(context: Context) {
         preferences.edit().putString(scoped("host_selected_agent_$hostId"), agentId).apply()
     }
 
-    fun loadWorkspaceRevision(identity: String): Int = preferences.getInt(scoped("workspace_revision_$identity"), -1)
+    private fun loadRevision(key: String): Int {
+        val value = preferences.all[scoped(key)]
+        return (value as? Number)?.toInt() ?: (value as? String)?.toIntOrNull() ?: -1
+    }
+
+    fun loadWorkspaceRevision(identity: String): Int = loadRevision("workspace_revision_$identity")
     fun saveWorkspaceRevision(identity: String, revision: Int) {
         preferences.edit().putInt(scoped("workspace_revision_$identity"), revision).apply()
     }
 
-    fun loadAgentRevision(identity: String): Int = preferences.getInt(scoped("agent_revision_$identity"), -1)
+    fun loadAgentRevision(identity: String): Int = loadRevision("agent_revision_$identity")
     fun saveAgentRevision(identity: String, revision: Int) {
         preferences.edit().putInt(scoped("agent_revision_$identity"), revision).apply()
     }
@@ -730,10 +745,23 @@ class LocalStore(context: Context) {
         editor.apply()
     }
 
-    fun loadJarvisWatchAutoConfirmEnabled(): Boolean = preferences.getBoolean(scoped("jarvis_watch_auto_confirm_enabled"), true)
+    internal fun loadJarvisSpeakerProfile(key: String = scoped("jarvis_speaker_profile")): FloatArray? = runCatching {
+        vault.decrypt(preferences.getString(key, null))
+            .split(',').map(String::toFloat).toFloatArray()
+            .takeIf { samples -> samples.isNotEmpty() && samples.all(Float::isFinite) }
+    }.getOrNull()
 
-    fun saveJarvisWatchAutoConfirmEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(scoped("jarvis_watch_auto_confirm_enabled"), enabled).apply()
+    internal fun saveJarvisSpeakerProfile(profile: FloatArray?, key: String = scoped("jarvis_speaker_profile")) {
+        val editor = preferences.edit()
+        if (profile == null) editor.remove(key)
+        else editor.putString(key, vault.encrypt(profile.joinToString(",")))
+        editor.apply()
+    }
+
+    fun loadJarvisWatchSpeakEnabled(): Boolean = preferences.getBoolean(scoped("jarvis_watch_speak_enabled"), true)
+
+    fun saveJarvisWatchSpeakEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean(scoped("jarvis_watch_speak_enabled"), enabled).apply()
     }
 
     fun loadQuotaIntervalSeconds(): Int = preferences.getInt(scoped("agent_quota_interval_seconds"), 60).coerceIn(15, 300)
