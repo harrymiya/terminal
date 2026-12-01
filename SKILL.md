@@ -46,8 +46,10 @@ APK_RELEASE_UPDATE_LOG="Remote Dev Terminal 更新说明" bash scripts/upload-ap
 
 ## 上传行为
 
-- 上传目标固定为 APP 测试管理端的 APK 上传接口，地址配置在 `scripts/upload-apk-test.sh` 中。
-- 脚本使用 `force_update=false`，并将 `min_supported_version_code` 设为 `1`。
+- APK 和 token 会通过 SSH 安全传到 Wish 部署容器的临时目录；大文件传输在本机后台进程运行。
+- `scripts/wish-apk-background.sh` 在 `dfp-wish-app1-ddd` 中启动并轮询 detached Wish 后台任务；OSS 发布通过 Wish 共享存储客户端执行，App 包校验从 Wish HTTPS 下载地址执行。
+- `scripts/upload-apk-test.sh` 也由 Wish 后台任务调用 APP 测试管理接口，使用 `force_update=false` 和 `min_supported_version_code=1` 创建草稿。
+- 脚本不包含原始 OSS 请求或签名逻辑，不允许增加终端直连 OSS 的上传或下载。
 - 上传成功会在管理端创建草稿；如需正式发布，之后仍须在 Wish Admin 中发布该草稿。
 - 上传脚本会检查接口返回的 version code 是否与项目版本一致。
 - 若管理端提示 version code 已存在，递增 `android/app/build.gradle.kts` 中的 `versionCode` 和 `versionName`，重新构建后再上传；不要重复提交同一版本号。
@@ -55,4 +57,4 @@ APK_RELEASE_UPDATE_LOG="Remote Dev Terminal 更新说明" bash scripts/upload-ap
 
 ## 完成后核对
 
-确认构建输出显示 `BUILD SUCCESSFUL`，并记录版本号、version code、APK 路径和 SHA-256。上传成功时确认接口返回草稿 ID、版本号和状态；不要把 token 或完整请求头写入结果。
+确认构建输出显示 `BUILD SUCCESSFUL`，并记录版本号、version code、APK 路径和 SHA-256。固定 OSS 发布后检查 Wish HTTPS manifest、Range 下载和完整文件 SHA-256；管理端上传成功时确认草稿 ID、版本号和状态。不要把 token 或完整请求头写入结果。

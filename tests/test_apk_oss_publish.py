@@ -1,38 +1,12 @@
-import importlib.util
-import hashlib
-import hmac
-import json
+import re
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULE_PATH = ROOT / "scripts" / "publish-apk-oss.py"
-SPEC = importlib.util.spec_from_file_location("publish_apk_oss", MODULE_PATH)
-publisher = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(publisher)
 
 
 class AppUpdateReleaseTests(unittest.TestCase):
-    def test_fixed_object_names_are_stable(self):
-        self.assertEqual(publisher.APK_OBJECT_NAME, "RemoteDevTerminal.apk")
-        self.assertEqual(publisher.MANIFEST_NAME, "version.json")
-        self.assertEqual(
-            publisher.object_url("oss-download.example.com", "remote/stable", publisher.APK_OBJECT_NAME),
-            "https://oss-download.example.com/remote/stable/RemoteDevTerminal.apk",
-        )
-
-    def test_oss_signature_matches_wish_admin_v1_signature_shape(self):
-        expected_text = "PUT\nabc=\napplication/json\nMon, 30 Nov 2026 00:00:00 GMT\nx-oss-object-acl:private\n/bucket/releases/version.json"
-        expected = publisher.base64.b64encode(
-            hmac.new(b"test-secret", expected_text.encode(), hashlib.sha1).digest()
-        ).decode()
-        actual = publisher._signature(
-            "test-secret", "PUT", "abc=", "application/json", "Mon, 30 Nov 2026 00:00:00 GMT",
-            "/bucket/releases/version.json", "x-oss-object-acl:private\n",
-        )
-        self.assertEqual(actual, expected)
-
     def test_release_constants_match_android_client(self):
         build_file = (ROOT / "android/app/build.gradle.kts").read_text()
         client = (ROOT / "android/app/src/main/java/dev/remote/terminal/update/AppUpdateClient.kt").read_text()
@@ -49,18 +23,44 @@ class AppUpdateReleaseTests(unittest.TestCase):
         self.assertIn("appUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST", build_script)
         self.assertNotIn("appUpdateManifestHost", build_script)
 
-    def test_manifest_apk_uses_fixed_wish_https_download_url(self):
-        source = (ROOT / "scripts/publish-apk-oss.py").read_text()
-        self.assertIn('"apkUrl": apk_url', source)
-        self.assertIn("https://rxapp.ruixinjiankang.com.cn/downloads/remote-dev-terminal/RemoteDevTerminal.apk", source)
+    def test_app_checks_for_updates_on_startup(self):
+        activity = (ROOT / "android/app/src/main/java/dev/remote/terminal/MainActivity.kt").read_text()
+        self.assertIn("LaunchedEffect(Unit) {\n            dev.remote.terminal.update.AppUpdateController.check(appContext)", activity)
 
-    def test_public_release_acl_is_object_scoped(self):
-        source = MODULE_PATH.read_text()
-        self.assertIn('acl = "public-read"', source)
-        self.assertIn('"x-oss-object-acl": acl', source)
-        self.assertIn('self._request("DELETE", "/?publicAccessBlock"', source)
-        self.assertNotIn("RefreshObjectCaches", source)
-        self.assertIn('"DeleteCdnDomain"', source)
+    def test_release_and_management_uploads_are_dispatched_to_wish_background(self):
+        release = (ROOT / "scripts/publish-apk-oss.sh").read_text()
+        management = (ROOT / "scripts/upload-apk-test.sh").read_text()
+        runner = (ROOT / "scripts/wish-apk-background.sh").read_text()
+        worker = (ROOT / "scripts/wish-apk-background-task.py").read_text()
+        self.assertIn("wish_start_task publish", release)
+        self.assertIn("wish_start_task verify", release)
+        self.assertIn("wish_start_task management-upload", management)
+        self.assertIn("docker exec -d", runner)
+        self.assertIn("wish-apk-launch.sh", runner)
+        self.assertIn("nohup", (ROOT / "scripts/wish-apk-launch.sh").read_text())
+        self.assertIn("from core.storage.aliyun_oss import OssStore", worker)
+        self.assertIn("https://{args.download_host}/downloads/remote-dev-terminal/RemoteDevTerminal.apk", worker)
+
+    def test_scripts_have_no_direct_oss_protocol_or_endpoint_calls(self):
+        scripts = ROOT / "scripts"
+        direct_patterns = (
+            r"Authorization.{0,20}OSS",
+            r"x-oss-",
+            r"https?://[^\s'\"]*\.aliyuncs\.com",
+            r"(requests|urllib\.request|httpx)\.(put|delete|head)\(",
+            r"RefreshObjectCaches|DeleteCdnDomain|CreateBucketConfiguration",
+        )
+        offenders = []
+        for path in scripts.rglob("*"):
+            if path.is_file() and path.suffix in {".py", ".sh"}:
+                source = path.read_text(encoding="utf-8")
+                if any(re.search(pattern, source, flags=re.IGNORECASE) for pattern in direct_patterns):
+                    offenders.append(str(path.relative_to(ROOT)))
+        self.assertEqual(offenders, [], f"direct OSS logic remains in scripts: {offenders}")
+
+    def test_legacy_direct_oss_tools_are_removed(self):
+        for name in ("publish-apk-oss.py", "create-app-update-bucket.sh", "configure-oss-download-host.sh"):
+            self.assertFalse((ROOT / "scripts" / name).exists(), name)
 
     def test_large_download_resumes_with_settings_controls_and_jarvis(self):
         client = (ROOT / "android/app/src/main/java/dev/remote/terminal/update/AppUpdateClient.kt").read_text()

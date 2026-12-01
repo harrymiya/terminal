@@ -19,6 +19,7 @@ class JarvisIntentRouter(
 
     companion object {
         private const val TAG = "JarvisIntentRouter"
+        private const val BRIEF_WAKE_REPLY = "我在，请讲。"
 
         // 本地极速意图匹配正则 (Tier-1: 0 Token)
         private val ConfirmRegex = Regex(
@@ -350,7 +351,7 @@ class JarvisIntentRouter(
         )
         if (pureWakeRegex.matches(rawText)) {
             Log.i(TAG, "Pure wake word matched for \"${wakeWordProvider()}\"")
-            return@withContext JarvisAction.DirectReply("我在，请讲。")
+            return@withContext JarvisAction.DirectReply(BRIEF_WAKE_REPLY)
         }
 
         // 去除指令句首的唤醒词前缀（如："老六，查看状态" -> "查看状态"）
@@ -396,7 +397,7 @@ class JarvisIntentRouter(
 
         if (GreetingRegex.matches(cleanText)) {
             Log.i(TAG, "Tier-1 matched: Greeting / Presence check (0 Token)")
-            return@withContext JarvisAction.DirectReply("我在，听得非常清楚，请指示。")
+            return@withContext JarvisAction.DirectReply(BRIEF_WAKE_REPLY)
         }
 
         if (PraiseRegex.matches(cleanText)) {
