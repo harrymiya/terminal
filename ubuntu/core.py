@@ -1164,8 +1164,8 @@ def render_battery_pixbuf(pct, width=34, height=13):
         border_color = (1.0, 0.60, 0.05, 0.9)
         fill_color = (1.0, 0.60, 0.05)  # <20% Orange
     else:
-        border_color = (0.525, 0.859, 0.722, 0.9)
-        fill_color = (0.525, 0.859, 0.722)  # >=20% Green/Teal
+        border_color = (0.290, 0.875, 0.502, 0.95)
+        fill_color = (0.290, 0.875, 0.502)  # >=20% vivid green
 
     # Battery outline
     cr.set_source_rgba(*border_color)
