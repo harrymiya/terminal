@@ -179,6 +179,14 @@ class SyncServerTest(unittest.TestCase):
 
         save_account(self.token, "alice")
         save_account(bob_token, "bob")
+        other_host_id = "alice-second-host"
+        self.assertEqual(self.request("PUT", f"/v1/agents/{other_host_id}", {
+            "agents": [{"id": "alice-second-agent", "name": "Alice second host", "command": "second-agent", "icon": "✳"}],
+            "base_revision": 0,
+        }, token=self.token)[0], 200)
+        self.assertEqual(self.request("GET", f"/v1/agents/{host_id}", token=self.token)[1]["agents"][0]["name"], "alice-agent")
+        self.assertEqual(self.request("GET", f"/v1/agents/{other_host_id}", token=self.token)[1]["agents"][0]["name"], "Alice second host")
+        self.assertFalse(self.request("GET", f"/v1/agents/{other_host_id}", token=bob_token)[1]["configured"])
         for token, owner in ((self.token, "alice"), (bob_token, "bob")):
             self.assertEqual(self.request("GET", "/v1/hosts", token=token)[1]["hosts"][0]["name"], f"{owner}-host")
             self.assertEqual(self.request("GET", f"/v1/workspaces/{host_id}", token=token)[1]["workspaces"][0]["name"], f"{owner}-workspace")

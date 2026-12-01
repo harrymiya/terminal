@@ -1170,8 +1170,8 @@ class App(Gtk.Window):
         self.active_terminal = None
         self.floating_focus = None
         self.agent_rows = None
-        self.agent_list_version = 0
-        self.agent_sync_in_flight = False
+        self.agent_list_version = {}
+        self.agent_sync_in_flight = set()
         self.quota_cache = {}
         self.quota_attempts = {}
         self.quota_pending = set()
@@ -3219,9 +3219,15 @@ class App(Gtk.Window):
                 self.push_host_profile(host)
 
     def host_agents(self, host):
-        if host and isinstance(host, dict) and host.get("agents") is not None:
-            return host["agents"]
-        return self.data.get("agents", DEFAULT_AGENTS)
+        if not host or not isinstance(host, dict):
+            return []
+        if not isinstance(host.get("agents"), list):
+            host["agents"] = [dict(agent) for agent in self.data.get("agents", DEFAULT_AGENTS)]
+        return host["agents"]
+
+    def agent_sync_identity(self, host):
+        account = str(self.data.get("sync_username", "")).strip().casefold()
+        return f"{account}:{sync_host_key(host)}"
 
     def refresh_host_content(self):
         host = self.current_host()
@@ -3837,7 +3843,7 @@ class App(Gtk.Window):
                     values["legacy_address"] = old.get("legacy_address", old.get("address", ""))
                     values["sync_id"] = old.get("sync_id", "")
                     values["directories"] = old.get("directories", [])
-                    values["agents"] = old.get("agents", [dict(agent) for agent in self.data["agents"]])
+                    values["agents"] = [dict(agent) for agent in self.host_agents(old)]
                     values["selected_agent"] = old.get("selected_agent", 0)
                     if old.get("_sync_fingerprint"):
                         values["_sync_fingerprint"] = old["_sync_fingerprint"]
@@ -4221,7 +4227,14 @@ class App(Gtk.Window):
                     except Exception:
                         pass
                 workspaces = sync_data_request(self.data, "GET", "/v1/workspaces/" + sync_host_key(snapshot))
-                agents = sync_data_request(self.data, "GET", "/v1/agents/account")
+                host_agent_key = sync_host_key(snapshot)
+                agents = sync_data_request(self.data, "GET", "/v1/agents/" + host_agent_key)
+                agent_revision_key = str(self.data.get("sync_username", "")).strip().casefold() + ":" + host_agent_key
+                agents["legacy_imported"] = False
+                if not agents.get("configured") and not self.data.get("agent_sync_revisions", {}).get(agent_revision_key):
+                    legacy_agents = sync_data_request(self.data, "GET", "/v1/agents/account")
+                    if legacy_agents.get("configured"):
+                        agents = dict(legacy_agents, legacy_imported=True)
                 profile = sync_data_request(self.data, "GET", "/v1/hosts/" + sync_host_key(snapshot) + "/state")
                 result = (sessions, workspaces, agents, profile)
             except Exception as exc:
@@ -4255,15 +4268,19 @@ class App(Gtk.Window):
                             elif remote_workspaces.get("configured"):
                                 revisions[identity] = remote_revision
                         agent_revisions = self.data.setdefault("agent_sync_revisions", {})
-                        identity = self.data.get("sync_username", "") + ":account"
+                        identity = self.agent_sync_identity(local_host or snapshot)
                         local_agent_revision = agent_revisions.get(identity, 0)
                         remote_agent_revision = remote_agents.get("revision", 0)
-                        if not self.agent_sync_in_flight:
-                            if remote_agents.get("configured") and local_agent_revision < remote_agent_revision:
-                                self.replace_agents(remote_agents["agents"])
+                        if identity not in self.agent_sync_in_flight:
+                            host_agent_list = remote_agents.get("agents", [])
+                            if local_host is not None and (remote_agents.get("configured") or remote_agents.get("legacy_imported")):
+                                if local_agent_revision < remote_agent_revision or self.host_agents(local_host) != host_agent_list:
+                                    self.replace_agents(host_agent_list, host=local_host)
+                                    config_changed = True
                                 agent_revisions[identity] = remote_agent_revision
-                                config_changed = True
-                            elif not remote_agents.get("configured") and self.data.get("agents"):
+                                if remote_agents.get("legacy_imported"):
+                                    self.push_agent_list(local_host)
+                            elif local_host is not None and not remote_agents.get("configured"):
                                 self.push_agent_list(local_host)
                         local_profile = profile.get("state", {})
                         if profile.get("configured") and local_host is not None:
@@ -4273,7 +4290,7 @@ class App(Gtk.Window):
                                 local_host["icon"] = local_profile["icon"]; config_changed = True
                             command = local_profile.get("selected_agent_command")
                             if command:
-                                index = next((i for i, agent in enumerate(self.data.get("agents", [])) if agent.get("command") == command), -1)
+                                index = next((i for i, agent in enumerate(self.host_agents(local_host)) if agent.get("command") == command), -1) if local_host is not None else -1
                                 if index >= 0 and local_host.get("selected_agent", 0) != index:
                                     local_host["selected_agent"] = index; config_changed = True
                         elif local_host is not None:
@@ -4384,42 +4401,43 @@ class App(Gtk.Window):
         self.sync_executor.submit(worker)
 
     def replace_agents(self, agents, host=None):
-        if host and host.get("is_local"):
-            host["agents"] = [dict(agent) for agent in agents]
-            host["selected_agent"] = max(0, min(host.get("selected_agent", 0), len(agents) - 1)) if agents else 0
-            self.persist()
+        if not host:
             return
-        previous = self.data.get("agents", [])
-        identity_to_index = {agent.get("id"): i for i, agent in enumerate(agents) if agent.get("id")}
-        command_to_index = {agent["command"]: i for i, agent in enumerate(agents)}
-        for host in self.data["hosts"]:
-            index = host.get("selected_agent", 0)
-            if 0 <= index < len(previous):
-                agent = previous[index]
-                index = identity_to_index.get(agent.get("id"), command_to_index.get(agent["command"], index))
-            host["selected_agent"] = max(0, min(index, len(agents) - 1))
-        self.data["agents"] = agents
+        normalized = [dict(agent) for agent in agents]
+        previous = self.host_agents(host)
+        selected_index = host.get("selected_agent", 0)
+        selected = previous[selected_index] if isinstance(selected_index, int) and 0 <= selected_index < len(previous) else None
+        host["agents"] = normalized
+        if selected:
+            new_index = next((i for i, agent in enumerate(normalized)
+                              if agent.get("id") == selected.get("id") or agent.get("command") == selected.get("command")), None)
+            if new_index is not None:
+                selected_index = new_index
+        host["selected_agent"] = max(0, min(selected_index, len(normalized) - 1)) if normalized else 0
+        self.persist()
 
     def push_agent_list(self, host=None):
         host = host or self.current_host()
         if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"):
             return
+        host_id = str(host.get("id", ""))
+        sync_key = self.agent_sync_identity(host)
         items = [{"id": agent.get("id") or __import__("hashlib").sha256(agent.get("command", "").encode()).hexdigest()[:32],
                   "name": agent.get("name", "Agent"), "command": agent.get("command", "bash -l"), "icon": agent.get("icon", "✳")}
-                 for agent in self.data.get("agents", [])]
-        identity = self.data.get("sync_username", "") + ":account"
-        self.agent_list_version += 1
-        if self.agent_sync_in_flight:
+                 for agent in self.host_agents(host)]
+        identity = sync_key
+        version = self.agent_list_version.get(sync_key, 0) + 1
+        self.agent_list_version[sync_key] = version
+        if sync_key in self.agent_sync_in_flight:
             return
-        version = self.agent_list_version
-        self.agent_sync_in_flight = True
+        self.agent_sync_in_flight.add(sync_key)
         base_revision = self.data.setdefault("agent_sync_revisions", {}).get(identity, 0)
         def worker():
             revision = base_revision
             response = None
             for attempt in range(3):
                 try:
-                    response = sync_data_request(self.data, "PUT", "/v1/agents/account", {"agents": items, "base_revision": revision})
+                    response = sync_data_request(self.data, "PUT", "/v1/agents/" + sync_host_key(host), {"agents": items, "base_revision": revision})
                     break
                 except Exception as exc:
                     if getattr(exc, "code", None) != 409 or attempt == 2:
@@ -4432,16 +4450,19 @@ class App(Gtk.Window):
             def finish():
                 if self.quota_shutdown:
                     return False
-                self.agent_sync_in_flight = False
+                self.agent_sync_in_flight.discard(sync_key)
                 if response is not None:
                     self.data.setdefault("agent_sync_revisions", {})[identity] = response.get("revision", revision)
-                if self.agent_list_version != version:
-                    self.push_agent_list()
+                if self.agent_list_version.get(sync_key) != version:
+                    current_host = next((item for item in self.data.get("hosts", []) if str(item.get("id", "")) == host_id), None)
+                    self.push_agent_list(current_host)
                 elif response is not None:
                     ordered = response.get("agents", [])
-                    if self.data.get("agents", []) != ordered:
-                        self.replace_agents(ordered)
-                        self.refresh()
+                    current_host = next((item for item in self.data.get("hosts", []) if str(item.get("id", "")) == host_id), None)
+                    if current_host is not None and self.host_agents(current_host) != ordered:
+                        self.replace_agents(ordered, host=current_host)
+                        if self.current_host() is current_host:
+                            self.refresh()
                     self.persist()
                 return False
             GLib.idle_add(finish)
@@ -4616,7 +4637,7 @@ class App(Gtk.Window):
                             for key in ("_resolved", "_active_address", "_active_port"):
                                 merged.pop(key, None)
                         if profile.get("selected_agent_command"):
-                            selected = next((i for i, item in enumerate(self.data.get("agents", [])) if item.get("command") == profile["selected_agent_command"]), None)
+                            selected = next((i for i, item in enumerate(self.host_agents(host)) if item.get("command") == profile["selected_agent_command"]), None)
                             if selected is not None and host.get("selected_agent") is None:
                                 merged["selected_agent"] = selected
                         result.append(merged)

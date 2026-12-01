@@ -14,6 +14,53 @@ from omarchy.core import filter_operation_logs as omarchy_filter_logs
 
 
 class HostSwitchingTest(unittest.TestCase):
+    def test_developer_lists_are_per_host(self):
+        import ast
+
+        for platform in ("ubuntu", "omarchy"):
+            source = Path(__file__).resolve().parents[1] / platform / "remote-dev-terminal.py"
+            tree = ast.parse(source.read_text())
+            app_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "App")
+            methods = [node for node in app_class.body if isinstance(node, ast.FunctionDef)
+                       and node.name in {"host_agents", "replace_agents"}]
+            namespace = {"DEFAULT_AGENTS": [{"name": "Default", "command": "default"}]}
+            exec(compile(ast.fix_missing_locations(ast.Module(
+                body=[ast.ClassDef(name="Probe", bases=[], keywords=[], body=methods, decorator_list=[])],
+                type_ignores=[])), f"<{platform}-agent-scope>", "exec"), namespace)
+
+            class Probe(namespace["Probe"]):
+                def __init__(self):
+                    self.data = {"agents": [{"name": "Default", "command": "default"}]}
+                    self.persisted = False
+
+                def persist(self):
+                    self.persisted = True
+
+                def sync_sessions_with_agents(self, agents, host=None):
+                    self.synced_host = host
+
+            app = Probe()
+            host_a = {"id": "ha", "selected_agent": 0}
+            host_b = {"id": "hb", "selected_agent": 0}
+            agents_a = app.host_agents(host_a)
+            agents_b = app.host_agents(host_b)
+            self.assertEqual(agents_a, agents_b)
+            self.assertIsNot(agents_a, agents_b)
+            agents_a[0]["name"] = "Host A default"
+            self.assertEqual(agents_b[0]["name"], "Default")
+
+            host_a["selected_agent"] = 1
+            app.replace_agents([
+                {"id": "shell", "name": "Shell", "command": "bash"},
+                {"id": "codex", "name": "Codex", "command": "codex"},
+            ], host=host_a)
+            self.assertEqual(host_a["selected_agent"], 1)
+            self.assertEqual(app.host_agents(host_b), [{"name": "Default", "command": "default"}])
+            self.assertEqual(app.data["agents"], [{"name": "Default", "command": "default"}])
+            if platform == "ubuntu":
+                self.assertIs(app.synced_host, host_a)
+            self.assertTrue(app.persisted)
+
     def test_filter_operation_logs_by_host(self):
         logs = [
             {"id": "1", "account": "alice", "created_at": 100, "host_id": "h1", "host_name": "Host1"},
@@ -272,8 +319,8 @@ class HostSwitchingTest(unittest.TestCase):
                 app.destroy()
 
 
-class UbuntuDeveloperSyncAndIconTest(unittest.TestCase):
-    def test_account_agent_sync_clears_stale_host_agents_and_updates_session_icons_and_names(self):
+class UbuntuHostDeveloperSyncAndIconTest(unittest.TestCase):
+    def test_host_agent_sync_updates_only_selected_host_sessions_and_icons(self):
         import json
         import tempfile
         try:
@@ -359,11 +406,13 @@ class UbuntuDeveloperSyncAndIconTest(unittest.TestCase):
                         {"id": "a1", "name": "Codex 极速版", "command": "codex", "icon": "brand:codex"},
                         {"id": "a2", "name": "我的 Shell", "command": "bash -l", "icon": "brand:shell"},
                     ]
-                    app.replace_agents(synced_agents)
+                    app.replace_agents(synced_agents, host=app.data["hosts"][0])
                     app.refresh()
 
-                    self.assertNotIn("agents", app.data["hosts"][0])
+                    self.assertIn("agents", app.data["hosts"][0])
                     self.assertEqual(app.host_agents(app.data["hosts"][0]), synced_agents)
+                    self.assertEqual(app.host_agents(app.data["hosts"][1])[0]["name"], "Antigravity-H2")
+                    self.assertEqual(app.data["agents"], [{"name": "DefaultAgent", "command": "bash"}])
                     self.assertEqual(sess["agent"]["name"], "Codex 极速版")
                     self.assertEqual(sess["item"]["agent_name"], "Codex 极速版")
                     self.assertEqual(sess["item"]["agent_icon"], "brand:codex")
