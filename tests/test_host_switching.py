@@ -14,6 +14,48 @@ from omarchy.core import filter_operation_logs as omarchy_filter_logs
 
 
 class HostSwitchingTest(unittest.TestCase):
+    def test_host_selection_uses_visible_host_ids(self):
+        import ast
+
+        for platform in ("ubuntu", "omarchy"):
+            source = Path(__file__).resolve().parents[1] / platform / "remote-dev-terminal.py"
+            tree = ast.parse(source.read_text())
+            app_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "App")
+            methods = [node for node in app_class.body if isinstance(node, ast.FunctionDef)
+                       and node.name in {"host_options", "select_host_id", "current_host"}]
+            namespace = {}
+            exec(compile(ast.fix_missing_locations(ast.Module(
+                body=[ast.ClassDef(name="Probe", bases=[], keywords=[], body=methods, decorator_list=[])],
+                type_ignores=[])), f"<{platform}-host-selection>", "exec"), namespace)
+
+            class Selector:
+                active = 0
+
+                def get_active(self):
+                    return self.active
+
+                def set_active(self, index):
+                    self.active = index
+
+            app = namespace["Probe"]()
+            app.data = {"hosts": [
+                {"id": "local", "name": "本机", "is_local": True},
+                {"id": "hidden", "name": "隐藏", "hidden": True},
+                {"id": "remote", "name": "远程"},
+            ]}
+            app.edit_mode = False
+            app.host_option_ids = ["local", "remote"]
+            app.active_host_id = "remote"
+            app.hosts = Selector()
+            app.hosts.active = 1
+            self.assertEqual([host["id"] for host in app.host_options()], ["local", "remote"])
+            self.assertIs(app.current_host(), app.data["hosts"][2])
+            self.assertTrue(app.select_host_id("local"))
+            self.assertEqual(app.hosts.get_active(), 0)
+            self.assertFalse(app.select_host_id("hidden"))
+            app.edit_mode = True
+            self.assertEqual([host["id"] for host in app.host_options()], ["local", "hidden", "remote"])
+
     def test_developer_lists_are_per_host(self):
         import ast
 

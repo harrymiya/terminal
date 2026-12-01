@@ -966,6 +966,7 @@ public partial class MainWindow : Window
                 {
                     local = localHosts.FirstOrDefault(item => Text(item, "id") == originalId);
                     if (Text(latest, "current_host_id") == originalId) latest["current_host_id"] = id;
+                    if (Text(latest, "default_host_id") == originalId) latest["default_host_id"] = id;
                 }
                 var latestDirsJson = (local?["directories"] as JsonArray)?.ToJsonString() ?? "[]";
                 var modifiedInFlight = local is not null && latestDirtyWorkspaces.Contains(id)

@@ -1169,6 +1169,8 @@ class App(Gtk.Window):
         self.sessions = []
         self.active_terminal = None
         self.floating_focus = None
+        self.active_host_id = None
+        self.host_option_ids = []
         self.agent_rows = None
         self.agent_list_version = {}
         self.agent_sync_in_flight = set()
@@ -1195,11 +1197,13 @@ class App(Gtk.Window):
         except (OSError, ValueError) as exc:
             self.message("无法读取配置", str(exc))
             raise SystemExit(1)
-        self.local_host = {"id": "__local__", "name": "本机", "username": os.environ.get("USER") or Path.home().name,
+        self.local_host = {"id": "__local__", "name": self.data.get("local_host_name") or "本机", "username": os.environ.get("USER") or Path.home().name,
                            "is_local": True, "port": 0, "selected_agent": self.data.get("local_selected_agent", 0),
+                           "hidden": bool(self.data.get("local_host_hidden", False)),
                            "agents": [dict(agent) for agent in self.data.get("local_agents", self.data.get("agents", DEFAULT_AGENTS))],
                            "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
         self.data["hosts"] = with_single_local_host(self.data["hosts"], self.local_host)
+        self.active_host_id = self.data.get("default_host_id")
         self.data.setdefault("auto_sync_enabled", False)
         self.data.setdefault("offline_mode", False)
         self.data.setdefault("sync_interval_seconds", 5)
@@ -2017,10 +2021,7 @@ class App(Gtk.Window):
     def restore_minimized_session(self, session):
         sess_host = session.get("host")
         if sess_host and not self.session_matches_host(session, self.current_host()):
-            for idx, h in enumerate(self.data.get("hosts", [])):
-                if h is sess_host or (h.get("id") and h.get("id") == sess_host.get("id")):
-                    self.hosts.set_active(idx)
-                    break
+            self.select_host_id(sess_host.get("id"))
         self.remove_minimized_button(session)
         self.set_active_terminal(session["terminal"])
         if not self.view_button.get_active():
@@ -2052,10 +2053,7 @@ class App(Gtk.Window):
     def restore_floating_session(self, session):
         sess_host = session.get("host")
         if sess_host and not self.session_matches_host(session, self.current_host()):
-            for idx, h in enumerate(self.data.get("hosts", [])):
-                if h is sess_host or (h.get("id") and h.get("id") == sess_host.get("id")):
-                    self.hosts.set_active(idx)
-                    break
+            self.select_host_id(sess_host.get("id"))
         self.remove_floating_window(session)
         self.update_float_button(session)
         self.set_active_terminal(session["terminal"])
@@ -3184,12 +3182,23 @@ class App(Gtk.Window):
 
     def refresh(self):
         selected = self.hosts.get_active()
+        selected_host_id = self.active_host_id
+        options = self.host_options()
+        option_ids = [host.get("id") for host in options]
+        if selected_host_id not in option_ids:
+            default_id = self.data.get("default_host_id")
+            selected_host_id = default_id if default_id in option_ids else (option_ids[0] if option_ids else None)
         self.refreshing = True
         self.hosts.remove_all()
-        for host in self.data["hosts"]:
+        for host in options:
             self.hosts.append_text(host["name"])
-        if self.data["hosts"]:
-            self.hosts.set_active(min(max(selected, 0), len(self.data["hosts"]) - 1))
+        self.host_option_ids = option_ids
+        if options:
+            selected = option_ids.index(selected_host_id) if selected_host_id in option_ids else min(max(selected, 0), len(options) - 1)
+            self.hosts.set_active(selected)
+            self.active_host_id = option_ids[selected]
+        else:
+            self.active_host_id = None
         self.refreshing = False
         self.refresh_host_content()
         icons_changed = False
@@ -3204,9 +3213,25 @@ class App(Gtk.Window):
 
     def host_changed(self, *_):
         if not self.refreshing:
+            index = self.hosts.get_active()
+            self.active_host_id = self.host_option_ids[index] if 0 <= index < len(self.host_option_ids) else None
             self.refresh_host_content()
             self.update_sync_status()
             self.rebuild_view()
+
+    def host_options(self):
+        return [host for host in self.data.get("hosts", []) if self.edit_mode or not host.get("hidden")]
+
+    def select_host_id(self, host_id):
+        try:
+            index = self.host_option_ids.index(host_id)
+        except ValueError:
+            return False
+        if self.hosts.get_active() != index:
+            self.hosts.set_active(index)
+        else:
+            self.active_host_id = host_id
+        return True
 
     def agent_changed(self, *_):
         host = self.current_host()
@@ -3231,12 +3256,14 @@ class App(Gtk.Window):
 
     def refresh_host_content(self):
         host = self.current_host()
-        selected = self.hosts.get_active()
+        selected_host_id = host.get("id") if host else None
         for child in self.hosts_list.get_children():
             self.hosts_list.remove(child)
         self.metrics_rows = {}
         host_radio_group = None
         for index, item in enumerate(self.data["hosts"]):
+            if item.get("hidden") and not self.edit_mode:
+                continue
             row = Gtk.Box(spacing=4)
             row.set_hexpand(True)
             if item.get("is_local"):
@@ -3258,13 +3285,13 @@ class App(Gtk.Window):
             button.set_mode(False)
             if host_radio_group is None:
                 host_radio_group = button
-            button.set_active(index == selected)
+            button.set_active(item.get("id") == selected_host_id)
             button.set_tooltip_text("直接在当前电脑打开终端\n点击切换主机" if item.get("is_local") else f"{item.get('username', '')}@{active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}:{active_port}\n当前状态：{route}\n点击切换主机")
             button.get_style_context().add_class("host-button")
             button.set_hexpand(True)
-            if index == selected:
+            if item.get("id") == selected_host_id:
                 button.get_style_context().add_class("host-selected")
-            button.connect("toggled", lambda radio, i=index: self.hosts.set_active(i) if radio.get_active() else None)
+            button.connect("toggled", lambda radio, host_id=item.get("id"): self.select_host_id(host_id) if radio.get_active() else None)
             button.remove(button.get_child())
             content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
             content.set_hexpand(True)
@@ -3285,15 +3312,33 @@ class App(Gtk.Window):
             update_cpu(values[1] if values else None)
             button.add(content)
             row.pack_start(button, True, True, 0)
-            if self.edit_mode and not item.get("is_local"):
+            if self.edit_mode:
                 actions = Gtk.Box(spacing=4)
                 actions.set_halign(Gtk.Align.END)
-                for label, action in [("✎", "edit"), ("×", "delete")]:
-                    edit = Gtk.Button(label=label)
-                    edit.set_tooltip_text("编辑主机" if action == "edit" else "删除主机")
-                    edit.get_style_context().add_class("manage-button")
-                    edit.connect("clicked", self.manage_host, index, action)
-                    actions.pack_start(edit, False, False, 0)
+                edit = Gtk.Button(label="✎")
+                edit.set_tooltip_text("编辑本机名称" if item.get("is_local") else "编辑主机")
+                edit.get_style_context().add_class("manage-button")
+                edit.connect("clicked", self.manage_host, index, "edit")
+                actions.pack_start(edit, False, False, 0)
+                default = Gtk.Button(label="★" if self.data.get("default_host_id") == item.get("id") else "☆")
+                default.set_tooltip_text("默认启动主机" if self.data.get("default_host_id") == item.get("id") else "设为默认启动主机")
+                default.set_sensitive(not item.get("hidden"))
+                default.get_style_context().add_class("manage-button")
+                default.connect("clicked", self.manage_host, index, "default")
+                actions.pack_start(default, False, False, 0)
+                if item.get("is_local"):
+                    hide = Gtk.Button(label="显示" if item.get("hidden") else "隐藏")
+                    hide.set_tooltip_text("显示本机主机入口" if item.get("hidden") else "隐藏本机主机入口")
+                    hide.get_style_context().add_class("manage-button")
+                    hide.set_sensitive(item.get("hidden") or sum(not host.get("hidden") for host in self.data.get("hosts", [])) > 1)
+                    hide.connect("clicked", self.manage_host, index, "toggle-hidden")
+                    actions.pack_start(hide, False, False, 0)
+                else:
+                    delete = Gtk.Button(label="×")
+                    delete.set_tooltip_text("删除主机")
+                    delete.get_style_context().add_class("manage-button")
+                    delete.connect("clicked", self.manage_host, index, "delete")
+                    actions.pack_start(delete, False, False, 0)
                 row.pack_start(actions, False, False, 0)
             self.hosts_list.pack_start(row, False, False, 0)
             self.scale_layout(row)
@@ -3556,7 +3601,7 @@ class App(Gtk.Window):
         button.set_tooltip_text("退出编辑模式" if self.edit_mode else "进入编辑模式，管理主机、开发者和工作区")
         for actions in self.edit_actions:
             actions.set_visible(self.edit_mode)
-        self.refresh_host_content()
+        self.refresh()
         if restore_width is not None:
             GLib.idle_add(self.restore_sidebar_width, restore_width)
 
@@ -3578,16 +3623,49 @@ class App(Gtk.Window):
         return False
 
     def manage_host(self, button, index, action):
-        self.hosts.set_active(index)
+        host = self.data.get("hosts", [])[index]
+        self.select_host_id(host.get("id"))
+        if action == "default":
+            self.data["default_host_id"] = host.get("id")
+            self.persist()
+            self.refresh_host_content()
+            return
+        if action == "toggle-hidden":
+            host["hidden"] = not bool(host.get("hidden"))
+            self.persist()
+            self.refresh()
+            return
+        if host.get("is_local") and action == "edit":
+            self.edit_local_host(host)
+            return
         self.manage(button, "hosts", action)
+
+    def edit_local_host(self, host):
+        dialog = Gtk.Dialog(title="编辑本机", transient_for=self, modal=True)
+        dialog.add_buttons("取消", Gtk.ResponseType.CANCEL, "保存", Gtk.ResponseType.OK)
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8, margin=12)
+        grid.attach(Gtk.Label(label="主机名称", xalign=0), 0, 0, 1, 1)
+        name = Gtk.Entry(text=host.get("name", "本机"))
+        name.set_activates_default(True)
+        grid.attach(name, 1, 0, 1, 1)
+        dialog.get_content_area().add(grid)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        self.scale_layout(dialog)
+        dialog.show_all()
+        if dialog.run() == Gtk.ResponseType.OK:
+            value = name.get_text().strip()
+            if value:
+                host["name"] = value
+                self.persist()
+                self.refresh()
+        dialog.destroy()
 
     def current_host(self):
         index = self.hosts.get_active()
-        if 0 <= index < len(self.data.get("hosts", [])):
-            return self.data["hosts"][index]
-        if self.data.get("hosts"):
-            return self.data["hosts"][0]
-        return None
+        if 0 <= index < len(self.host_option_ids):
+            host_id = self.host_option_ids[index]
+            return next((host for host in self.data.get("hosts", []) if host.get("id") == host_id), None)
+        return next((host for host in self.host_options() if host.get("id") == self.active_host_id), None)
 
     def refresh_directories(self):
         self.directories.remove_all()
@@ -3707,6 +3785,8 @@ class App(Gtk.Window):
 
     def persist(self):
         try:
+            self.data["local_host_name"] = self.local_host.get("name", "本机")
+            self.data["local_host_hidden"] = bool(self.local_host.get("hidden"))
             self.data["local_directories"] = [dict(item) for item in self.local_host.get("directories", [])]
             self.data["local_agents"] = [dict(item) for item in self.local_host.get("agents", [])]
             self.data["local_selected_agent"] = self.local_host.get("selected_agent", 0)
@@ -3883,7 +3963,7 @@ class App(Gtk.Window):
                 self.push_host_state(target_host)
                 self.refresh_all_shared()
             if kind == "hosts" and action == "add":
-                self.hosts.set_active(len(items) - 1)
+                self.select_host_id(items[-1].get("id"))
             break
         dialog.destroy()
 
@@ -4673,6 +4753,11 @@ class App(Gtk.Window):
             def finish():
                 self.host_profile_sync_pending = False
                 if result is not None:
+                    default_id = self.data.get("default_host_id")
+                    if default_id in remapped_ids:
+                        self.data["default_host_id"] = remapped_ids[default_id]
+                    if self.active_host_id in remapped_ids:
+                        self.active_host_id = remapped_ids[self.active_host_id]
                     current_hosts = self.data["hosts"]
                     current_by_id = {host.get("id"): host for host in current_hosts}
                     snapshot_ids = {host.get("id") for host in local_hosts}
@@ -5098,10 +5183,7 @@ class App(Gtk.Window):
         if existing:
             sess_host = existing.get("host")
             if sess_host and not self.session_matches_host(existing, self.current_host()):
-                for idx, h in enumerate(self.data.get("hosts", [])):
-                    if h is sess_host or (h.get("id") and h.get("id") == sess_host.get("id")):
-                        self.hosts.set_active(idx)
-                        break
+                self.select_host_id(sess_host.get("id"))
             if existing.get("minimized_button") is not None:
                 self.restore_minimized_session(existing)
             elif existing.get("floating_window") is not None:
@@ -5119,11 +5201,7 @@ class App(Gtk.Window):
         if not host:
             self.message("无法重回现场", f"未找到主机 {entry.get('host_name', '')}，请先添加主机。")
             return
-        for idx, h in enumerate(hosts):
-            if h is host or (h.get("id") and h.get("id") == host.get("id")):
-                if self.hosts.get_active() != idx:
-                    self.hosts.set_active(idx)
-                break
+        self.select_host_id(host.get("id"))
         item = {
             "id": target_sid or uuid.uuid4().hex,
             "directory_name": entry.get("directory_name") or entry.get("directory_path", ""),
@@ -5269,11 +5347,7 @@ class App(Gtk.Window):
     def open_terminal(self, _button, shared_host=None, shared_item=None, activate=True, attach_or_create=False, log_action="open"):
         host = shared_host or self.current_host()
         if shared_host and activate:
-            for idx, h in enumerate(self.data.get("hosts", [])):
-                if h is shared_host or (h.get("id") and h.get("id") == shared_host.get("id")):
-                    if self.hosts.get_active() != idx:
-                        self.hosts.set_active(idx)
-                    break
+            self.select_host_id(shared_host.get("id"))
         di, ai = self.directories.get_active(), self.agents.get_active()
         if not host or (shared_item is None and (di < 0 or ai < 0)):
             self.message("无法打开终端", "请选择主机、项目目录和命令预设。")

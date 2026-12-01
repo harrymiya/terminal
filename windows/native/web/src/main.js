@@ -290,7 +290,10 @@ function normalizeConfig(raw) {
   }
   if (!Array.isArray(config.dirty_agent_hosts)) config.dirty_agent_hosts=[];
   if (!config.agent_sync_revisions || typeof config.agent_sync_revisions !== 'object') config.agent_sync_revisions={};
-  activeHost = config.hosts.some(host=>host.id===config.current_host_id) ? config.current_host_id : config.hosts[0]?.id || '';
+  const hasHost = id => config.hosts.some(host => host.id === id);
+  const savedHost = hadConfig && hasHost(previousActiveHost) ? previousActiveHost : '';
+  activeHost = savedHost || (hasHost(config.default_host_id) ? config.default_host_id : hasHost(config.current_host_id) ? config.current_host_id : config.hosts[0]?.id || '');
+  if (!hasHost(config.default_host_id) && activeHost) config.default_host_id = activeHost;
   viewMode = config.tiled ? 'grid' : 'tabs';
   tileLayout=Object.hasOwn(tileLayouts,config.tile_layout)?config.tile_layout:'grid';
   document.body.classList.toggle('sidebar-hidden',Boolean(config.sidebar_hidden));
@@ -391,7 +394,7 @@ function renderHosts() {
     button.append(identity,metricPair);
     button.title=`${detail.textContent}\n点击切换主机`;
     button.addEventListener('click',()=>{activeHost=host.id;sendConfig();render();});row.append(button);
-    if(editing){const actions=document.createElement('span');actions.className='flat-list-actions';const edit=document.createElement('button');edit.type='button';edit.textContent='✎';edit.title='编辑主机';edit.addEventListener('click',()=>editHost(host));const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.title='删除主机';remove.addEventListener('click',()=>{if(!confirm(`删除主机“${host.name}”及其工作区？`))return;if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(index,1);activeHost=config.hosts[0]?.id||'';sendConfig();render();});actions.append(edit,remove);row.append(actions);}
+    if(editing){const actions=document.createElement('span');actions.className='flat-list-actions';const edit=document.createElement('button');edit.type='button';edit.textContent='✎';edit.title='编辑主机';edit.addEventListener('click',()=>editHost(host));const makeDefault=document.createElement('button');makeDefault.type='button';makeDefault.textContent=config.default_host_id===host.id?'★':'☆';makeDefault.title=config.default_host_id===host.id?'默认启动主机':'设为默认启动主机';makeDefault.setAttribute('aria-label',makeDefault.title);makeDefault.addEventListener('click',()=>{config.default_host_id=host.id;sendConfig();renderHosts();});const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.title='删除主机';remove.addEventListener('click',()=>{if(!confirm(`删除主机“${host.name}”及其工作区？`))return;if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(index,1);if(config.default_host_id===host.id)config.default_host_id=config.hosts[0]?.id||'';activeHost=config.hosts[0]?.id||'';sendConfig();render();});actions.append(edit,makeDefault,remove);row.append(actions);}
     hostList.append(row);
   });
   if(!config.hosts.length){const hint=document.createElement('div');hint.className='muted small empty-note';hint.textContent='请点击顶部“编辑”后添加主机';hostList.append(hint);}
@@ -1125,7 +1128,7 @@ function editHost(host=null) {
     sendConfig(change);
     render();
     return '';
-  },host?()=>{if(confirm(`删除主机“${host.name}”及其工作区？`)){if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts=config.hosts.filter(x=>x.id!==host.id);activeHost=config.hosts[0]?.id||'';sendConfig();render();}}:null);
+  },host?()=>{if(confirm(`删除主机“${host.name}”及其工作区？`)){if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts=config.hosts.filter(x=>x.id!==host.id);if(config.default_host_id===host.id)config.default_host_id=config.hosts[0]?.id||'';activeHost=config.hosts[0]?.id||'';sendConfig();render();}}:null);
   controls.save_password.addEventListener('change',()=>{
     controls.password.disabled=!controls.save_password.checked;
   });
@@ -1582,7 +1585,7 @@ async function executeMcpTool(name,a){
   if(name==='get_app_state')return {platform:'windows',version:'1.0.0',tiled:viewMode==='grid',tile_layout:tileLayout,ui_scale:config.ui_scale,sidebar_visible:!document.body.classList.contains('sidebar-hidden'),sidebar_width:document.querySelector('.sidebar').getBoundingClientRect().width,edit_mode:editing,auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||'',sync_username:config.sync_username||'',current_host_index:config.hosts.findIndex(h=>h.id===activeHost),current_agent_index:currentHost()?.selected_agent||0,hosts:config.hosts.map((h,index)=>({index,id:h.id,name:h.name,username:h.username,lan_address:h.lan_address||'',lan_port:h.lan_port,external_address:h.external_address||'',external_port:h.external_port,port:h.port,sync_id:h.sync_id||'',has_credential:Boolean(h.credential_id),selected_agent:h.selected_agent||0,directories:(h.directories||[]).map((w,index)=>({index,name:w.name,path:w.path})),agents:agentsForHost(h).map((agent,index)=>({index,name:agent.name,command:agent.command}))})),sessions:[...sessions.values()].map(sessionState)};
   if(name==='select_host'){const [index,host]=resolveMcpHost(a);activeHost=host.id;sendConfig();render();return {selected_host_index:index,host:{id:host.id,name:host.name,username:host.username}};}
   if(['add_host','edit_host','delete_host'].includes(name)){
-    if(name==='delete_host'){const [index,host]=resolveMcpHost(a);if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(index,1);activeHost=config.hosts[0]?.id||'';sendConfig();render();return {deleted_host_id:host.id,deleted_host_name:host.name};}
+    if(name==='delete_host'){const [index,host]=resolveMcpHost(a);if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(index,1);if(config.default_host_id===host.id)config.default_host_id=config.hosts[0]?.id||'';activeHost=config.hosts[0]?.id||'';sendConfig();render();return {deleted_host_id:host.id,deleted_host_name:host.name};}
     const old=name==='edit_host'?resolveMcpHost(a)[1]:null;const v={name:argText(a,'name',old?.name||'').trim(),username:argText(a,'username',old?.username||'').trim(),lan_address:argText(a,'lan_address',old?.lan_address||''),lan_port:Number(a.lan_port??old?.lan_port??22),external_address:argText(a,'external_address',old?.external_address||''),external_port:Number(a.external_port??old?.external_port??22),sync_id:argText(a,'sync_id',old?.sync_id||'')};if(!v.name||!v.username||(!v.lan_address&&!v.external_address))throw new Error('请填写名称、SSH 用户名和至少一个地址');if([v.lan_address,v.external_address].some((address,i)=>address&&!Number.isInteger(i?v.external_port:v.lan_port)))throw new Error('主机端口必须是有效整数');
     if(a.password&&a.clear_password)throw new Error('请输入新密码或选择删除密码，不能同时操作。');
     const host=old||{id:makeId(),directories:[],selected_agent:0};
