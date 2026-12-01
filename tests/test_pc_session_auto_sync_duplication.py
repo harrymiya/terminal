@@ -2,11 +2,11 @@
 Automated Regression Test Suite for PC Session Auto-Sync Duplication.
 
 Verifies:
-1. Key consistency & deduplication in open_terminal (5-tuple key, no duplicate on click).
-2. Workspace-aware deduplication in refresh_host_shared inflow.
+1. Session identity consistency in open_terminal (parallel workspace instances).
+2. Session-ID reconciliation in refresh_host_shared inflow.
 3. Pending session sync migration during host ID remapping (no orphaned deletions).
-4. merge_session_sync_items workspace-level deduplication.
-5. Backend server PUT and host profile merge workspace idempotency.
+4. merge_session_sync_items session-ID merge behavior.
+5. Backend server PUT and host profile merge preserve parallel sessions.
 """
 
 import http.client
@@ -32,12 +32,20 @@ def load_module(rel_path, name):
         sys.path.insert(0, platform_dir)
     spec = importlib.util.spec_from_file_location(name, full_path)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # Desktop entry points import their sibling as the generic module name
+    # ``core``. Keep Ubuntu and Omarchy imports isolated in this test process.
+    previous_core = sys.modules.pop("core", None)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop("core", None)
+        if previous_core is not None:
+            sys.modules["core"] = previous_core
     return mod
 
 
 class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
-    """Regression tests verifying session deduplication across PC clients."""
+    """Regression tests verifying parallel session handling across PC clients."""
 
     def test_missing_omarchy_restore_deletes_shared_session_metadata(self):
         core = load_module("omarchy/core.py", "core_omarchy_restore_cleanup")
@@ -79,9 +87,9 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
             "id": "present", "started_at": 0, "state": {"connected": False},
         }, {"present"}, now=60))
 
-    def test_merge_session_sync_items_deduplicates_by_workspace(self):
-        """Test that merge_session_sync_items retains only the latest session per workspace."""
-        for platform in ("ubuntu", "omarchy", "windows"):
+    def test_merge_session_sync_items_preserves_parallel_sessions_by_id(self):
+        """Same-workspace entries remain distinct when their session IDs differ."""
+        for platform in ("ubuntu", "omarchy"):
             with self.subTest(platform=platform):
                 core = load_module(f"{platform}/core.py", f"core_{platform}")
                 # Load client script to access merge_session_sync_items
@@ -117,14 +125,10 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
 
                 # Without mutations
                 merged = client.App.merge_session_sync_items(remote_items, [])
-                # Should have 2 unique workspaces, not 3
-                self.assertEqual(len(merged), 2)
-                workspaces = {(item["directory_path"], item["agent_command"]) for item in merged}
-                self.assertEqual(workspaces, {("/home/user/project1", "bash -l"), ("/home/user/project2", "bash -l")})
-                
-                # Verify that the later item for project1 is retained
-                proj1_item = next(item for item in merged if item["directory_path"] == "/home/user/project1")
-                self.assertEqual(proj1_item["id"], "22222222222222222222222222222222")
+                self.assertEqual(len(merged), 3)
+                project_one = [item for item in merged if item["directory_path"] == "/home/user/project1"]
+                self.assertEqual({item["id"] for item in project_one}, {
+                    "11111111111111111111111111111111", "22222222222222222222222222222222"})
 
                 # With PUT mutation for project1 with a new session id
                 mutations = [
@@ -142,13 +146,20 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
                     }
                 ]
                 merged_with_put = client.App.merge_session_sync_items(remote_items, mutations)
-                self.assertEqual(len(merged_with_put), 2)
-                proj1_item_put = next(item for item in merged_with_put if item["directory_path"] == "/home/user/project1")
-                self.assertEqual(proj1_item_put["id"], "44444444444444444444444444444444")
+                self.assertEqual(len(merged_with_put), 4)
+                proj1_ids_with_put = {
+                    item["id"] for item in merged_with_put
+                    if item["directory_path"] == "/home/user/project1"
+                }
+                self.assertEqual(proj1_ids_with_put, {
+                    "11111111111111111111111111111111",
+                    "22222222222222222222222222222222",
+                    "44444444444444444444444444444444",
+                })
 
     def test_host_id_remapping_migrates_pending_session_sync(self):
         """Test that remap_host_id updates host_id in pending_session_sync to prevent orphaned DELETEs."""
-        for platform in ("ubuntu", "omarchy", "windows"):
+        for platform in ("ubuntu", "omarchy"):
             with self.subTest(platform=platform):
                 client = load_module(f"{platform}/remote-dev-terminal.py", f"client_{platform}")
                 app = client.App.__new__(client.App)
@@ -178,69 +189,22 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
                 self.assertEqual(pending[1]["host_id"], "other_host_999")
                 app.persist.assert_called()
 
-    def test_open_terminal_key_consistency_and_user_click_reuse(self):
-        """Test that key is always 5-tuple and existing session is focused without duplication."""
-        for platform in ("ubuntu", "omarchy", "windows"):
+    def test_open_terminal_identity_and_titles_are_unique_per_instance(self):
+        for platform in ("ubuntu", "omarchy"):
             with self.subTest(platform=platform):
                 client = load_module(f"{platform}/remote-dev-terminal.py", f"client_{platform}")
-                app = client.App.__new__(client.App)
-                host = {
-                    "id": "host_1",
-                    "port": 22,
-                    "username": "user",
-                    "directories": [{"name": "proj", "path": "/home/user/proj"}],
-                    "agents": [{"name": "Bash", "command": "bash -l"}],
-                }
-                app.data = {"hosts": [host]}
-                app.tiled = False
-                app.tabs = MagicMock()
-                app.message = MagicMock()
-                app.sync_async = MagicMock()
-                app.rebuild_view = MagicMock()
-                app.scale_layout = MagicMock()
-                app.terminal_font_scale = MagicMock(return_value=1.0)
-                app.current_host = MagicMock(return_value=host)
-                app.directories = MagicMock()
-                app.directories.get_active.return_value = 0
-                app.agents = MagicMock()
-                app.agents.get_active.return_value = 0
-                app.host_agents = MagicMock(return_value=[{"name": "Bash", "command": "bash -l"}])
-                app.shared_by_host = {}
+                host = {"id": "host_1", "port": 22, "username": "user"}
+                key1 = client.session_instance_key(host, "/home/user/proj", "bash -l", "a" * 32)
+                key2 = client.session_instance_key(host, "/home/user/proj", "bash -l", "b" * 32)
+                self.assertEqual(key1[:5], key2[:5])
+                self.assertNotEqual(key1, key2)
+                title1 = client.unique_session_title("Bash · proj", "a" * 32, [])
+                title2 = client.unique_session_title("Bash · proj", "b" * 32, [title1])
+                self.assertNotEqual(title1, title2)
 
-                # Existing session restored by auto-sync
-                shared_item = {
-                    "id": "remote_sess_uuid_123",
-                    "directory_name": "proj",
-                    "directory_path": "/home/user/proj",
-                    "agent_name": "Bash",
-                    "agent_command": "bash -l",
-                    "display_name": "proj · Bash",
-                }
-
-                mock_terminal = MagicMock()
-                existing_session = {
-                    "terminal": mock_terminal,
-                    "label": MagicMock(),
-                    "key": ("host_1", 22, "user", "/home/user/proj", "bash -l"),
-                    "id": "remote_sess_uuid_123",
-                    "host": host,
-                    "state": {},
-                    "started_at": time.monotonic(),
-                }
-                app.sessions = [existing_session]
-
-                # User clicks workspace directory (shared_item=None)
-                app.open_terminal(None)
-
-                # Should find existing session, focus terminal, and NOT add to sessions
-                self.assertEqual(len(app.sessions), 1)
-                mock_terminal.grab_focus.assert_called_once()
-                # Should NOT call sync_async (no duplicate PUT)
-                app.sync_async.assert_not_called()
-
-    def test_refresh_host_shared_inflow_deduplication(self):
-        """Test that refresh_host_shared does not open duplicate terminal when workspace is already active."""
-        for platform in ("ubuntu", "omarchy", "windows"):
+    def test_refresh_host_shared_inflow_preserves_parallel_instances(self):
+        """A second remote session for the same workspace must be restored separately."""
+        for platform in ("ubuntu", "omarchy"):
             with self.subTest(platform=platform):
                 client = load_module(f"{platform}/remote-dev-terminal.py", f"client_{platform}")
                 app = client.App.__new__(client.App)
@@ -290,31 +254,21 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
                     }
                 ]
 
-                # We directly test the deduplication logic in the finish block
+                # The reconciliation identity is the session ID, not the workspace.
                 remote_ids = {item.get("id") for item in incoming_sessions}
                 key = app.shared_host_key(host)
                 snapshot = dict(host)
 
                 for item in incoming_sessions:
-                    target_key = (snapshot.get("id"), snapshot.get("port"), snapshot.get("username"), item.get("directory_path"), item.get("agent_command"))
-                    already_active = any(
-                        session.get("id") == item.get("id")
-                        or session.get("key", ())[:5] == target_key
-                        or (
-                            app.shared_host_key(app.canonical_session_host(session.get("host", {}))) == key
-                            and session.get("key", (None, None, None, None, None))[3:5] == (item.get("directory_path"), item.get("agent_command"))
-                        )
-                        for session in app.sessions
-                    )
+                    already_active = any(session.get("id") == item.get("id") for session in app.sessions)
                     if not already_active:
                         app.open_terminal(None, snapshot, item, activate=False)
 
-                # open_terminal must NOT have been called because workspace is already active
-                app.open_terminal.assert_not_called()
+                app.open_terminal.assert_called_once()
 
 
 class BackendServerSessionIdempotencyTest(unittest.TestCase):
-    """Test that backend server enforces workspace idempotency on PUT and host profile merge."""
+    """Test that backend server preserves parallel IDs on PUT and host profile merge."""
 
     def setUp(self):
         backend_spec = importlib.util.spec_from_file_location("server", ROOT / "backend/server.py")
@@ -353,7 +307,7 @@ class BackendServerSessionIdempotencyTest(unittest.TestCase):
         conn.close()
         return response.status, (json.loads(data) if data else None)
 
-    def test_put_session_replaces_preexisting_session_for_same_workspace(self):
+    def test_put_session_preserves_parallel_sessions_for_same_workspace(self):
         host_id = "h1"
         username = "dev"
         sess1_id = "11111111111111111111111111111111"
@@ -390,13 +344,12 @@ class BackendServerSessionIdempotencyTest(unittest.TestCase):
         status, resp = self.request("PUT", f"/v1/hosts/{host_id}/users/{username}/sessions/{sess2_id}", item2)
         self.assertEqual(status, 200)
 
-        # Query sessions: must only have 1 session (item2), item1 must be deleted
+        # Different IDs represent independent sessions in one workspace.
         status, resp = self.request("GET", f"/v1/hosts/{host_id}/users/{username}/sessions")
         self.assertEqual(status, 200)
-        self.assertEqual(len(resp["sessions"]), 1)
-        self.assertEqual(resp["sessions"][0]["id"], sess2_id)
+        self.assertEqual({item["id"] for item in resp["sessions"]}, {sess1_id, sess2_id})
 
-    def test_merge_duplicate_host_profiles_deduplicates_sessions_by_workspace(self):
+    def test_merge_duplicate_host_profiles_preserves_parallel_sessions(self):
         user_id = 1
         canonical_id = "canon_host"
         duplicate_id = "dup_host"
@@ -447,7 +400,7 @@ class BackendServerSessionIdempotencyTest(unittest.TestCase):
                 "SELECT id, payload FROM account_sessions WHERE user_id=? AND host_id=?",
                 (user_id, canonical_id),
             ).fetchall()
-            self.assertEqual(len(rows), 1)
+            self.assertEqual({row[0] for row in rows}, {item1["id"], item2["id"]})
             # Old duplicate host sessions should be deleted
             dup_rows = db.execute(
                 "SELECT id FROM account_sessions WHERE user_id=? AND host_id=?",

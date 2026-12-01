@@ -1511,13 +1511,36 @@ private fun RemoteTerminalApp(store: LocalStore) {
             }
         }
 
+        fun uniqueTaskTitle(
+            host: HostProfile,
+            directory: ProjectDirectory,
+            agent: AgentPreset,
+            sessionId: String,
+            title: String,
+        ): String {
+            val siblings = sessions.filter {
+                it.task.id != sessionId && it.task.host.id == host.id &&
+                    it.task.directory.path.equals(directory.path, true) && it.task.agent.command == agent.command
+            }.map { it.task.displayName }.toSet()
+            if (title !in siblings) return title
+            val suffix = sessionId.replace("-", "").takeLast(6).ifBlank { "session" }
+            var candidate = "$title · $suffix"
+            var length = 8
+            while (candidate in siblings && length <= sessionId.length) {
+                candidate = "$title · ${sessionId.replace("-", "").takeLast(length)}"
+                length += 2
+            }
+            return candidate
+        }
+
         fun applySessionTitle(session: TerminalSessionState, title: String, source: String) {
             val cleanTitle = title.trim().replace(Regex("[\\u0000-\\u001f\\u007f]"), " ").take(512)
-            if (cleanTitle.isBlank()
+            val uniqueTitle = uniqueTaskTitle(session.task.host, session.task.directory, session.task.agent, session.task.id, cleanTitle)
+            if (uniqueTitle.isBlank()
                 || (session.task.titleSource == "manual" && source != "manual")
                 || (session.task.titleSource == "agent" && source == "default")) return
-            if (cleanTitle == session.task.displayName && source == session.task.titleSource) return
-            val updated = session.task.copy(displayName = cleanTitle, titleSource = source)
+            if (uniqueTitle == session.task.displayName && source == session.task.titleSource) return
+            val updated = session.task.copy(displayName = uniqueTitle, titleSource = source)
             session.task = updated
             sessionStore.save(updated)
             if (!offlineMode) store.enqueueSessionSync(updated, "PUT", SyncClient.sessionItem(updated))
@@ -1530,7 +1553,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     }
                 }
             }
-            val updatedLogs = store.updateOperationLogSessionTitle(updated.id, cleanTitle, source)
+            val updatedLogs = store.updateOperationLogSessionTitle(updated.id, uniqueTitle, source)
             operationLogs.clear()
             operationLogs.addAll(store.loadOperationLogs())
             if (!offlineMode && syncUrl.isNotBlank() && syncToken.isNotBlank() && updatedLogs.isNotEmpty()) {
@@ -1560,9 +1583,12 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 .onFailure { error -> scope.launch { snackbars.showSnackbar("后台 SSH 保活未能启动：${error.message ?: "系统拒绝启动服务"}") } }
             val same = sessions.count { it.task.host.id == host.id && it.task.directory.id == directory.id && it.task.agent.id == agent.id }
             val agentLabel = if (same == 0) agent.name else "${agent.name} ${same + 1}"
-            val displayName = if (directory.name.isNotBlank()) "${directory.name} · $agentLabel" else agentLabel
+            val baseDisplayName = if (directory.name.isNotBlank()) "${directory.name} · $agentLabel" else agentLabel
             val taskHost = if (host.password.isNotBlank()) host else host.copy(password = store.loadHostPassword(host.id))
-            val task = (restoredTask ?: TerminalTask(UUID.randomUUID().toString().replace("-", ""), taskHost, directory, agent, displayName))
+            val sessionId = restoredTask?.id ?: UUID.randomUUID().toString().replace("-", "")
+            val displayName = uniqueTaskTitle(host, directory, agent, sessionId, restoredTask?.displayName ?: baseDisplayName)
+            val task = (restoredTask?.copy(displayName = displayName)
+                ?: TerminalTask(sessionId, taskHost, directory, agent, displayName))
                 .let { if (it.host.password.isBlank() && taskHost.password.isNotBlank()) it.copy(host = taskHost) else it }
             if (restoredTask == null || attachOrCreate) {
                 sessionStore.save(task)
@@ -1706,9 +1732,10 @@ private fun RemoteTerminalApp(store: LocalStore) {
             if (updatedHost != currentHost) saveHosts(hosts.map { if (it.id == currentHost.id) updatedHost else it })
             val agent = agents.firstOrNull { it.command == command }
                 ?: AgentPreset(UUID.randomUUID().toString(), item.getString("agent_name"), command, "✳").also { agents.add(it); store.saveAgents(agents) }
-            val displayName = item.optString("display_name").ifBlank {
+            val baseDisplayName = item.optString("display_name").ifBlank {
                 if (directory.name.isNotBlank()) "${directory.name} · ${agent.name}" else agent.name
             }
+            val displayName = uniqueTaskTitle(updatedHost, directory, agent, id, baseDisplayName)
             val titleSource = item.optString("title_source", "default").takeIf { it in setOf("default", "agent", "manual") } ?: "default"
             val task = TerminalTask(id, updatedHost, directory, agent, displayName, titleSource)
             sessionStore.save(task)
@@ -1783,6 +1810,21 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 val hostKey = selector.hostName?.trim().orEmpty()
                 val agentKey = selector.agentName?.trim().orEmpty()
 
+                val exactPathMatches = if (pathKey.isNotEmpty()) sessions.filter { s ->
+                    s.task.directory.path.equals(pathKey, true) &&
+                        (hostKey.isEmpty() || s.task.host.id.equals(hostKey, true) || s.task.host.name.equals(hostKey, true)) &&
+                        (agentKey.isEmpty() || s.task.agent.name.equals(agentKey, true) || s.task.agent.command.equals(agentKey, true))
+                } else emptyList()
+                if (exactPathMatches.size > 1) return null
+                if (exactPathMatches.size == 1) return exactPathMatches.single()
+                val exactWorkspaceMatches = if (wsKey.isNotEmpty()) sessions.filter { s ->
+                    (s.task.directory.name.equals(wsKey, true) || s.task.directory.path.equals(wsKey, true) || s.task.displayName.equals(wsKey, true)) &&
+                        (hostKey.isEmpty() || s.task.host.id.equals(hostKey, true) || s.task.host.name.equals(hostKey, true)) &&
+                        (agentKey.isEmpty() || s.task.agent.name.equals(agentKey, true) || s.task.agent.command.equals(agentKey, true))
+                } else emptyList()
+                if (exactWorkspaceMatches.size > 1) return null
+                if (exactWorkspaceMatches.size == 1) return exactWorkspaceMatches.single()
+
                 val scored = sessions.mapIndexed { idx, s ->
                     var score = 0
                     val dirName = s.task.directory.name
@@ -1833,7 +1875,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
 
             fun openSessionsHint(): String {
                 if (sessions.isEmpty()) return "当前没有已打开的工作区终端实例"
-                return sessions.mapIndexed { i, s -> "${i}:${s.task.directory.name}(${s.task.agent.name})" }.joinToString(", ")
+                return sessions.mapIndexed { i, s -> "${i}:${s.task.directory.name}(${s.task.agent.name},${s.task.id.takeLast(6)})" }.joinToString(", ")
             }
 
             fun formatExecResult(
@@ -2135,15 +2177,20 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     } else if (targetAgent == null) {
                         dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "No agent configured", "未配置可用开发者预设。")
                     } else {
-                        val existingIdx = if (reuseExisting) {
-                            sessions.indexOfFirst { s ->
-                                s.task.host.id == targetHost.id &&
-                                    s.task.directory.path == targetDir.path &&
-                                    (cmd == null && agentName == null || s.task.agent.id == targetAgent.id)
-                            }
-                        } else -1
+                        val existingMatches = if (reuseExisting) sessions.withIndex().filter { (_, s) ->
+                            s.task.host.id == targetHost.id && s.task.directory.path == targetDir.path &&
+                                (cmd == null && agentName == null || s.task.agent.id == targetAgent.id)
+                        } else emptyList()
+                        val existingIdx = existingMatches.singleOrNull()?.index ?: -1
 
-                        if (existingIdx >= 0) {
+                        if (reuseExisting && existingMatches.size > 1) {
+                            val choices = existingMatches.joinToString("、") { (_, s) -> "${s.task.displayName}(${s.task.id})" }
+                            dev.remote.terminal.jarvis.mcp.ToolOpResult(
+                                false,
+                                "Multiple matching sessions: $choices",
+                                "同一工作区有多个实例，请指定 session_id 或关闭复用后新建。"
+                            )
+                        } else if (existingIdx >= 0) {
                             val existing = sessions[existingIdx]
                             if (focus) {
                                 activePage = existingIdx
@@ -2323,64 +2370,13 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     val targetAgent = when {
                         requestedAgentId != null -> availableAgents.firstOrNull { it.id == requestedAgentId }
                         requestedAgentName != null -> dev.remote.terminal.jarvis.intent.JarvisEntityResolver.resolveAgent(requestedAgentName, availableAgents)
-                        else -> {
-                            val existingForWorkspace = sessions.filter {
-                                it.task.host.id == targetHost.id && it.task.directory.path.equals(effectiveDirectory.path, true)
-                            }
-                            when {
-                                existingForWorkspace.size == 1 -> existingForWorkspace.first().task.agent
-                                existingForWorkspace.size > 1 -> existingForWorkspace.firstOrNull { sessions.indexOf(it) == activePage }?.task?.agent
-                                    ?: dev.remote.terminal.data.hostSelectedAgent(targetHost, availableAgents, store)
-                                else -> dev.remote.terminal.data.hostSelectedAgent(targetHost, availableAgents, store)
-                            }
-                        }
+                        else -> dev.remote.terminal.data.hostSelectedAgent(targetHost, availableAgents, store)
                     }
                     if ((requestedAgentId != null || requestedAgentName != null) && targetAgent == null) {
                         val options = availableAgents.joinToString("、") { "${it.name}(${it.command})" }
                         return@withContext failure("Developer not found or ambiguous. Available: $options", "目标主机上没有找到指定开发者。")
                     }
                     if (targetAgent == null) return@withContext failure("No developer configured for ${targetHost.name}", "目标主机没有配置可用开发者。")
-
-                    val openMatches = sessions.filter {
-                        it.task.host.id == targetHost.id &&
-                            it.task.directory.path.equals(effectiveDirectory.path, true) &&
-                            it.task.agent.id == targetAgent.id
-                    }
-                    if (openMatches.size > 1) {
-                        val focused = openMatches.firstOrNull { sessions.indexOf(it) == activePage }
-                        if (focused != null) {
-                            if (focus) {
-                                activePage = sessions.indexOf(focused).coerceAtLeast(0)
-                                route = AppRoute.TERMINAL
-                            }
-                            return@withContext Triple(focused, null, false)
-                        }
-                        val options = openMatches.joinToString("、") { "${it.task.displayName}(${it.task.id})" }
-                        return@withContext failure("Multiple matching sessions: $options", "同一工作区有多个开发者会话，请指定 session_id。")
-                    }
-                    if (openMatches.size == 1) {
-                        val existing = openMatches.first()
-                        if (focus) {
-                            activePage = sessions.indexOf(existing)
-                            route = AppRoute.TERMINAL
-                        }
-                        return@withContext Triple(existing, null, false)
-                    }
-
-                    val sharedMatch = startupShared.firstOrNull { (host, item) ->
-                        host.id == targetHost.id &&
-                            item.optString("directory_path").equals(effectiveDirectory.path, true) &&
-                            item.optString("agent_command").equals(targetAgent.command, true)
-                    }
-                    if (sharedMatch != null) {
-                        openSharedSession(sharedMatch.first, sharedMatch.second, activate = focus)
-                        val attached = sessions.firstOrNull {
-                            it.task.host.id == targetHost.id &&
-                                it.task.directory.path.equals(effectiveDirectory.path, true) &&
-                                it.task.agent.command.equals(targetAgent.command, true)
-                        }
-                        if (attached != null) return@withContext Triple(attached, null, false)
-                    }
 
                     openTask(targetHost, effectiveDirectory, targetAgent, navigateToTerminal = focus)
                     val opened = sessions.lastOrNull { it.task.host.id == targetHost.id && it.task.directory.path.equals(effectiveDirectory.path, true) && it.task.agent.id == targetAgent.id }

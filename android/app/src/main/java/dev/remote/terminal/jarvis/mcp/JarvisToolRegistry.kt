@@ -373,7 +373,7 @@ object JarvisToolRegistry {
                         put("workspace_name", JSONObject().put("type", "string"))
                         put("agent_command", JSONObject().put("type", "string"))
                         put("agent_name", JSONObject().put("type", "string"))
-                        put("reuse_existing", JSONObject().put("type", "boolean").put("description", "默认 true：若工作区已打开则直接复用"))
+                        put("reuse_existing", JSONObject().put("type", "boolean").put("description", "默认 false：每次新开独立实例；显式 true 才复用现有实例"))
                         put("initial_command", JSONObject().put("type", "string").put("description", "可选：打开后立即发送执行的命令"))
                         put("focus", JSONObject().put("type", "boolean").put("description", "是否跳转到终端详情页，默认 true；设为 false 可后台静默打开不离开当前首页"))
                     })
@@ -388,7 +388,7 @@ object JarvisToolRegistry {
                 }.takeIf { it.isNotBlank() }
                 val cmd = arguments.optString("agent_command").takeIf { it.isNotBlank() }
                 val agentName = arguments.optString("agent_name").ifBlank { arguments.optString("agent") }.takeIf { it.isNotBlank() }
-                val reuseExisting = arguments.optBoolean("reuse_existing", true)
+                val reuseExisting = arguments.optBoolean("reuse_existing", false)
                 val initialCommand = arguments.optString("initial_command", "").takeIf { it.isNotBlank() }
                 val focus = arguments.optBoolean("focus", true)
                 val res = openTerminalHandler?.invoke(hostId, hostName, wsPath, wsName, cmd, agentName, reuseExisting, initialCommand, focus)
@@ -441,7 +441,7 @@ object JarvisToolRegistry {
         register(object : JarvisMcpTool {
             override val definition = McpToolDefinition(
                 name = "dispatch_task",
-                description = "将任务立即分配给指定主机、工作区和开发者。自动复用已打开的本地/共享实例；工作区尚未打开时在后台启动开发者后派发。返回 session_id 供 get_task_status 监工。",
+                description = "将任务立即分配给指定主机、工作区和开发者。默认总是创建独立实例以支持同工作区并行；提供 session_id 才会复用指定实例。返回 session_id 供 get_task_status 监工。",
                 inputSchema = JSONObject().apply {
                     put("type", "object")
                     put("properties", JSONObject().apply {
@@ -1243,14 +1243,14 @@ object JarvisToolRegistry {
         register(object : JarvisMcpTool {
             override val definition = McpToolDefinition(
                 name = "stop_watching_task",
-                description = "停止看着工作区干活，退出后台监工状态并释放监工资源。",
+                description = "停止监工；提供 session_id 时只停止对应实例，不提供时停止全部实例。",
                 inputSchema = JSONObject().apply {
                     put("type", "object")
-                    put("properties", JSONObject())
+                    put("properties", sessionSelectorProperties())
                 }
             )
             override suspend fun execute(arguments: JSONObject): McpToolResult {
-                val res = dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.stopWatching()
+                val res = dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.stopWatching(SessionSelector.fromJson(arguments).sessionId)
                 return McpToolResult(
                     isError = !res.first,
                     content = res.second,
@@ -1263,31 +1263,47 @@ object JarvisToolRegistry {
         register(object : JarvisMcpTool {
             override val definition = McpToolDefinition(
                 name = "get_watch_status",
-                description = "获取当前后台监工状态（正在看护的工作区、已监工时长、最新终端状态、Token消耗=0）。",
+                description = "获取后台监工状态；可用 session_id 查询单个实例，不指定时列出全部监工实例。",
                 inputSchema = JSONObject().apply {
                     put("type", "object")
-                    put("properties", JSONObject())
+                    put("properties", sessionSelectorProperties())
                 }
             )
             override suspend fun execute(arguments: JSONObject): McpToolResult {
-                val status = dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.getStatus()
+                val requestedSessionId = SessionSelector.fromJson(arguments).sessionId
+                val status = dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.getStatus(requestedSessionId)
                 return if (status.isWatching) {
                     val assistNote = if (status.tokenUsed > 0) "，已协助理解确认 ${status.tokenUsed} 次" else "，平时零消耗"
-                    val summary = "正在看着工作区【${status.workspace}】，已监工 ${status.durationSeconds} 秒$assistNote。当前状态：${status.lastObservedSummary}"
+                    val summary = "正在监工 ${status.sessions.size} 个实例；${status.workspace}（会话 ${status.sessionId.takeLast(6)}）已观察 ${status.durationSeconds} 秒$assistNote。"
                     McpToolResult(
                         content = JSONObject().apply {
                             put("is_watching", true)
                             put("workspace", status.workspace)
+                            put("session_id", status.sessionId)
                             put("duration_seconds", status.durationSeconds)
                             put("check_count", status.checkCount)
                             put("token_used", status.tokenUsed)
                             put("last_status", status.lastObservedSummary)
+                            put("sessions", JSONArray().apply {
+                                status.sessions.forEach { item -> put(JSONObject().apply {
+                                    put("session_id", item.sessionId)
+                                    put("workspace", item.workspace)
+                                    put("agent", item.agent)
+                                    put("duration_seconds", item.durationSeconds)
+                                    put("check_count", item.checkCount)
+                                    put("token_used", item.tokenUsed)
+                                    put("last_status", item.lastObservedSummary)
+                                }) }
+                            })
                         }.toString(),
                         voiceSummary = summary
                     )
                 } else {
                     McpToolResult(
-                        content = JSONObject().put("is_watching", false).toString(),
+                        content = JSONObject().apply {
+                            put("is_watching", false)
+                            put("sessions", JSONArray())
+                        }.toString(),
                         voiceSummary = "当前未在监工任何任务。"
                     )
                 }

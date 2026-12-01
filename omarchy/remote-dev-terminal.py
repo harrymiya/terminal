@@ -137,6 +137,21 @@ def operation_log_session_name(entry):
     return name
 
 
+def session_instance_key(host, directory_path, agent_command, session_id):
+    return (host.get("id"), host.get("port"), host.get("username"), directory_path, agent_command, session_id)
+
+
+def unique_session_title(title, session_id, existing_titles):
+    if title not in existing_titles:
+        return title
+    normalized_id = str(session_id or "session").replace("-", "")
+    for size in range(6, len(normalized_id) + 1, 2):
+        candidate = f"{title} · {normalized_id[:size]}"
+        if candidate not in existing_titles:
+            return candidate
+    return f"{title} · {normalized_id}"
+
+
 def agent_icon_picker(selected):
     _, catalog = agent_icon_catalog()
     model = Gtk.ListStore(str, str, GdkPixbuf.Pixbuf)
@@ -2414,7 +2429,7 @@ class App(Gtk.Window):
                     group.pack_start(target_rows, False, False, 0)
                     self.instances_list.pack_start(group, False, False, 0)
                     grouped_rows[key] = target_rows
-                display_name = session_workspace_label(item, agent)
+                display_name = session_display_name(item, agent)
             else:
                 target_rows = self.instances_list
                 display_name = session_display_name(item, agent)
@@ -2676,6 +2691,10 @@ class App(Gtk.Window):
         new_name = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(new_name)).split())[:512]
         if not new_name:
             return
+        duplicate_names = [(other.get("item") or {}).get("display_name", other.get("display_name"))
+                           for other in self.sessions if other is not session
+                           and other.get("key", ())[:5] == session.get("key", ())[:5]]
+        new_name = unique_session_title(new_name, session.get("id"), duplicate_names)
         if title_source not in ("default", "agent", "manual"):
             title_source = "default"
         item = session.get("item") if isinstance(session.get("item"), dict) else {}
@@ -4258,8 +4277,7 @@ class App(Gtk.Window):
                         for session in list(self.sessions):
                             session_host = self.canonical_session_host(session.get("host", {}))
                             if self.shared_host_key(session_host) == key:
-                                ws = session.get("key", (None, None, None, None, None))[3:5]
-                                matching_item = next((item for item in sessions if (session.get("id") and item.get("id") == session.get("id")) or (item.get("directory_path"), item.get("agent_command")) == ws), None)
+                                matching_item = next((item for item in sessions if session.get("id") and item.get("id") == session.get("id")), None)
                                 if matching_item and matching_item.get("id"):
                                     session["id"] = matching_item["id"]
                                     remote_name = matching_item.get("display_name")
@@ -4276,16 +4294,7 @@ class App(Gtk.Window):
                         for item in sessions:
                             if len(self.sessions) >= 8:
                                 break
-                            target_key = (snapshot.get("id"), snapshot.get("port"), snapshot.get("username"), item.get("directory_path"), item.get("agent_command"))
-                            already_active = any(
-                                session.get("id") == item.get("id")
-                                or session.get("key", ())[:5] == target_key
-                                or (
-                                    self.shared_host_key(self.canonical_session_host(session.get("host", {}))) == key
-                                    and session.get("key", (None, None, None, None, None))[3:5] == (item.get("directory_path"), item.get("agent_command"))
-                                )
-                                for session in self.sessions
-                            )
+                            already_active = any(session.get("id") == item.get("id") for session in self.sessions)
                             if not already_active:
                                 self.open_terminal(None, snapshot, item, activate=False)
                     self.update_sync_status()
@@ -4847,15 +4856,7 @@ class App(Gtk.Window):
                 merged.pop(session_id, None)
             elif mutation.get("method") == "PUT" and mutation.get("item"):
                 merged[session_id] = mutation["item"]
-        by_workspace = {}
-        for item in merged.values():
-            ws_key = (item.get("directory_path"), item.get("agent_command"))
-            if ws_key[0] is not None and ws_key[1] is not None:
-                by_workspace.pop(ws_key, None)
-                by_workspace[ws_key] = item
-            else:
-                by_workspace[("id", item.get("id"))] = item
-        return list(by_workspace.values())
+        return list(merged.values())
 
     def clear_session_sync_mutations(self, mutations):
         mutation_ids = {item.get("mutation_id") for item in mutations}
@@ -5245,10 +5246,9 @@ class App(Gtk.Window):
             agent = {"name": shared_item["agent_name"], "command": shared_item["agent_command"]}
         else:
             directory, agent = host["directories"][di], self.host_agents(host)[ai]
-        key = (host.get("id"), host["port"], host["username"], directory["path"], agent["command"])
-        if shared_item:
-            key += (shared_item["id"],)
-        existing = next((item for item in self.sessions if item["key"] == key or (shared_item and item["id"] == shared_item["id"])), None)
+        session_id = str(shared_item["id"]).replace("-", "") if shared_item else uuid.uuid4().hex
+        key = session_instance_key(host, directory["path"], agent["command"], session_id)
+        existing = next((item for item in self.sessions if shared_item and item.get("id") == session_id), None)
         if existing:
             if not activate:
                 return
@@ -5267,9 +5267,11 @@ class App(Gtk.Window):
             return
         socket_dir = tempfile.mkdtemp(prefix="rdt-")
         socket_path = os.path.join(socket_dir, "ssh")
-        session_id = shared_item["id"] if shared_item else uuid.uuid4().hex
         argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id, control_path=socket_path, restore_only=(shared_item is not None and not attach_or_create))
         display_name = session_display_name(shared_item, agent) if shared_item else f"{agent['name']} · {directory['name']}"
+        existing_titles = [(s.get("item") or {}).get("display_name", s.get("display_name"))
+                           for s in self.sessions if s.get("key", ())[:5] == key[:5]]
+        display_name = unique_session_title(display_name, session_id, existing_titles)
         title_source = shared_item.get("title_source", "default") if shared_item else "default"
         item = {"id": session_id, "directory_path": directory["path"], "directory_name": directory["name"],
                 "agent_name": agent["name"], "agent_command": agent["command"], "display_name": display_name,

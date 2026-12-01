@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 data class WatchTarget(
     val selector: SessionSelector,
@@ -32,11 +33,24 @@ data class WatchStatusSnapshot(
     val isWatching: Boolean,
     val workspace: String = "",
     val agent: String = "",
+    val sessionId: String = "",
     val durationSeconds: Long = 0,
     val checkCount: Int = 0,
     val tokenUsed: Int = 0, // 平时 0 Token 本地感知；仅卡在自动确认解不开的提示时才请求大模型
     val lastObservedSummary: String = "",
-    val currentPollIntervalMs: Long = 0
+    val currentPollIntervalMs: Long = 0,
+    val sessions: List<WatchStatusEntry> = emptyList(),
+)
+
+data class WatchStatusEntry(
+    val sessionId: String,
+    val workspace: String,
+    val agent: String,
+    val durationSeconds: Long,
+    val checkCount: Int,
+    val tokenUsed: Int,
+    val lastObservedSummary: String,
+    val currentPollIntervalMs: Long,
 )
 
 /**
@@ -57,20 +71,16 @@ object JarvisWatchOverseer {
     @Volatile var autoConfirmEnabled: Boolean = true
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-    private var watchJob: Job? = null
-
-    @Volatile
-    private var currentTarget: WatchTarget? = null
-    @Volatile
-    private var lastCleanHash = ""
-    @Volatile
-    private var checkCounter = 0
-    @Volatile
-    private var llmAssistCounter = 0
-    @Volatile
-    private var currentIntervalMs = MIN_POLL_INTERVAL_MS
-    @Volatile
-    private var lastStatusDescription = "待命"
+    private class WatchState(val target: WatchTarget, val key: String) {
+        @Volatile var job: Job? = null
+        @Volatile var lastCleanHash = ""
+        @Volatile var checkCounter = 0
+        @Volatile var llmAssistCounter = 0
+        @Volatile var currentIntervalMs = MIN_POLL_INTERVAL_MS
+        @Volatile var lastStatusDescription = "正在启动"
+    }
+    private val watches = ConcurrentHashMap<String, WatchState>()
+    @Volatile private var lastStoppedDescription = "待命"
 
     private val _isWatchingFlow = MutableStateFlow(false)
     val isWatchingFlow: StateFlow<Boolean> = _isWatchingFlow.asStateFlow()
@@ -97,76 +107,83 @@ object JarvisWatchOverseer {
 
     fun isWatching(): Boolean = _isWatchingFlow.value
 
-    fun startWatching(
+    suspend fun startWatching(
         selector: SessionSelector,
         notifyOnCompletion: Boolean = true,
         notifyOnError: Boolean = true
     ): Pair<Boolean, String> {
-        val wsName = selector.workspaceName ?: selector.query ?: "当前工作区"
-        stopWatching()
-
+        val initial = fetchSnapshot(selector, 60)
+        val suppliedId = selector.sessionId?.replace("-", "")?.takeIf { it.isNotBlank() }
+        val resolvedId = initial?.sessionId?.replace("-", "")?.takeIf { it.isNotBlank() }
+            ?: suppliedId?.takeIf { it.length >= 16 }
+            ?: return false to "无法唯一确定监工实例，请指定 session_id 或 session_index。"
+        if (suppliedId != null && !resolvedId.startsWith(suppliedId, true)) {
+            return false to "session_id 与选中的终端实例不匹配。"
+        }
+        val boundSelector = selector.copy(sessionId = resolvedId)
+        val key = resolvedId.lowercase()
+        if (watches.containsKey(key)) return true to "会话 ${resolvedId.takeLast(6)} 已在监工中。"
+        val wsName = initial?.workspace?.takeIf { it.isNotBlank() }
+            ?: selector.workspaceName ?: selector.query ?: "当前工作区"
         val target = WatchTarget(
-            selector = selector,
+            selector = boundSelector,
             workspaceName = wsName,
             agentName = selector.agentName.orEmpty(),
             notifyOnCompletion = notifyOnCompletion,
             notifyOnError = notifyOnError
         )
-        currentTarget = target
-        lastCleanHash = ""
-        checkCounter = 0
-        llmAssistCounter = 0
-        currentIntervalMs = MIN_POLL_INTERVAL_MS
-        lastStatusDescription = "正在持续观察 $wsName"
+        val watch = WatchState(target, key)
+        watch.lastStatusDescription = "正在观察 ${resolvedId.takeLast(6)}"
+        if (watches.putIfAbsent(key, watch) != null) return true to "会话 ${resolvedId.takeLast(6)} 已在监工中。"
         _isWatchingFlow.value = true
-
-        watchJob = scope.launch {
+        watch.job = scope.launch {
             val startTime = SystemClock.elapsedRealtime()
             val attemptedConfirmHashes = mutableSetOf<String>()
             var pendingConfirmHash = ""
             var pendingConfirmSinceMs = 0L
 
-            Log.i(TAG, "Started watching task in $wsName (dynamic adaptive backoff: 3s~25s)")
+            Log.i(TAG, "Started watching task in $wsName session=${resolvedId.takeLast(6)} (dynamic adaptive backoff: 3s~25s)")
 
-            while (isActive && _isWatchingFlow.value) {
+            while (isActive && watches[key] === watch) {
                 if (SystemClock.elapsedRealtime() - startTime > MAX_WATCH_DURATION_MS) {
                     Log.i(TAG, "Watch duration exceeded 20 minutes, auto-disarming to protect battery")
-                    JarvisCoordinator.speakWithState("先生，工作区 $wsName 已监工超过 20 分钟，自动解除监工状态以节约电量。")
+                    JarvisCoordinator.speakWithState("先生，工作区 $wsName（会话 ${resolvedId.takeLast(6)}）已监工超过 20 分钟，自动解除监工状态以节约电量。")
                     break
                 }
 
-                checkCounter++
+                watch.checkCounter++
                 val snap = fetchSnapshot(target.selector, 60)
                 val effectiveWs = snap?.workspace?.takeIf { it.isNotBlank() } ?: wsName
                 val effectiveAgent = snap?.agent?.takeIf { it.isNotBlank() } ?: target.agentName
                 val rawScreen = snap?.screenTail.orEmpty()
+                val spokenTarget = "$effectiveWs（会话 ${resolvedId.takeLast(6)}）"
 
                 if (snap != null && rawScreen.isNotBlank()) {
                     val cleanScreen = sanitizeScreen(rawScreen)
                     val newHash = hashString(cleanScreen)
-                    val hashChanged = newHash != lastCleanHash
+                    val hashChanged = newHash != watch.lastCleanHash
 
                     if (hashChanged) {
-                        lastCleanHash = newHash
-                        currentIntervalMs = MIN_POLL_INTERVAL_MS
+                        watch.lastCleanHash = newHash
+                        watch.currentIntervalMs = MIN_POLL_INTERVAL_MS
                         pendingConfirmHash = ""
                         pendingConfirmSinceMs = 0L
 
                         val lastLine = cleanScreen.lines().lastOrNull { it.isNotBlank() } ?: ""
-                        lastStatusDescription = lastLine.take(60)
+                        watch.lastStatusDescription = lastLine.take(60)
 
                         // 0 Token 本地匹配完成或严重错误里程碑
                         if (target.notifyOnCompletion && COMPLETION_REGEX.containsMatchIn(cleanScreen)) {
                             Log.i(TAG, "Milestone detected: Task completed in $effectiveWs")
-                            JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 的任务已顺利完成。")
+                            JarvisCoordinator.speakWithState("先生，$spokenTarget 的任务已顺利完成。")
                             break
                         } else if (target.notifyOnError && ERROR_REGEX.containsMatchIn(cleanScreen)) {
                             Log.i(TAG, "Milestone detected: Task error in $effectiveWs")
-                            JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 出现执行错误，请查看。")
+                            JarvisCoordinator.speakWithState("先生，$spokenTarget 出现执行错误，请查看。")
                             break
                         }
                     } else {
-                        currentIntervalMs = (currentIntervalMs * 1.5).toLong().coerceAtMost(MAX_POLL_INTERVAL_MS)
+                        watch.currentIntervalMs = (watch.currentIntervalMs * 1.5).toLong().coerceAtMost(MAX_POLL_INTERVAL_MS)
                     }
 
                     // 检测是否卡在「等待用户确认 / 选择」且内置 AutoConfirmEngine 未能处理
@@ -182,20 +199,20 @@ object JarvisWatchOverseer {
                             // 先留出约 4 秒窗口给 0-Token AutoConfirmEngine 优先处理
                             pendingConfirmHash = newHash
                             pendingConfirmSinceMs = now
-                            currentIntervalMs = MIN_POLL_INTERVAL_MS
+                            watch.currentIntervalMs = MIN_POLL_INTERVAL_MS
                         } else if (now - pendingConfirmSinceMs >= 4_000L && !snap.isStreaming) {
                             attemptedConfirmHashes.add(newHash)
                             if (MANUAL_INPUT_REGEX.containsMatchIn(tailSnippet)) {
-                                lastStatusDescription = "需要用户输入"
+                                watch.lastStatusDescription = "需要用户输入"
                                 AutoConfirmEngine.playStallRingtone()
-                                JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 需要您手动输入内容，请您处理一下。")
+                                JarvisCoordinator.speakWithState("先生，$spokenTarget 需要您手动输入内容，请您处理一下。")
                             } else if (!autoConfirmEnabled) {
-                                lastStatusDescription = "等待用户确认"
+                                watch.lastStatusDescription = "等待用户确认"
                                 AutoConfirmEngine.playStallRingtone()
-                                JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 卡在确认步骤，请您处理一下。")
-                            } else if (llmAssistCounter < MAX_AUTO_LLM_CONFIRMS_PER_WATCH) {
-                                llmAssistCounter++
-                                lastStatusDescription = "正在请求大模型理解并处理确认…"
+                                JarvisCoordinator.speakWithState("先生，$spokenTarget 卡在确认步骤，请您处理一下。")
+                            } else if (watch.llmAssistCounter < MAX_AUTO_LLM_CONFIRMS_PER_WATCH) {
+                                watch.llmAssistCounter++
+                                watch.lastStatusDescription = "正在请求大模型理解并处理确认…"
                                 val outcome = JarvisCoordinator.resolveWatchConfirmationWithModel(
                                     sessionId = snap.sessionId,
                                     workspaceName = effectiveWs,
@@ -205,48 +222,58 @@ object JarvisWatchOverseer {
                                 )
                                 when (outcome) {
                                     JarvisCoordinator.WatchConfirmOutcome.RESOLVED -> {
-                                        lastStatusDescription = "已通过大模型完成确认并继续执行"
-                                        currentIntervalMs = MIN_POLL_INTERVAL_MS
+                                        watch.lastStatusDescription = "已通过大模型完成确认并继续执行"
+                                        watch.currentIntervalMs = MIN_POLL_INTERVAL_MS
                                         pendingConfirmHash = ""
                                     }
                                     JarvisCoordinator.WatchConfirmOutcome.ASKED_USER -> {
-                                        lastStatusDescription = "已语音请示用户确认"
+                                        watch.lastStatusDescription = "已语音请示用户确认"
                                         AutoConfirmEngine.playStallRingtone()
                                     }
                                     JarvisCoordinator.WatchConfirmOutcome.WAIT -> {
-                                        lastStatusDescription = "开发者仍在输出中"
+                                        watch.lastStatusDescription = "开发者仍在输出中"
                                     }
                                     JarvisCoordinator.WatchConfirmOutcome.UNAVAILABLE -> {
                                         Log.i(TAG, "Milestone fallback: Confirmation required in $effectiveWs")
                                         AutoConfirmEngine.playStallRingtone()
-                                        JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 正在等待确认操作。")
+                                        JarvisCoordinator.speakWithState("先生，$spokenTarget 正在等待确认操作。")
                                     }
                                 }
                             } else {
                                 AutoConfirmEngine.playStallRingtone()
-                                JarvisCoordinator.speakWithState("先生，工作区 $effectiveWs 多次需要确认，请亲自查看一下。")
+                                JarvisCoordinator.speakWithState("先生，$spokenTarget 多次需要确认，请亲自查看一下。")
                             }
                         }
                     } else if (snap.autoEnterPending) {
                         // AutoConfirmEngine 正在倒计时处理，保持灵敏心跳等待结果
-                        currentIntervalMs = MIN_POLL_INTERVAL_MS
+                        watch.currentIntervalMs = MIN_POLL_INTERVAL_MS
                     }
                 } else {
-                    currentIntervalMs = (currentIntervalMs * 1.5).toLong().coerceAtMost(MAX_POLL_INTERVAL_MS)
+                    watch.currentIntervalMs = (watch.currentIntervalMs * 1.5).toLong().coerceAtMost(MAX_POLL_INTERVAL_MS)
                 }
 
-                delay(currentIntervalMs)
+                delay(watch.currentIntervalMs)
             }
-
-            _isWatchingFlow.value = false
-            currentTarget = null
+            watches.remove(key, watch)
+            _isWatchingFlow.value = watches.isNotEmpty()
+        }
+        watch.job?.invokeOnCompletion {
+            watches.remove(key, watch)
+            _isWatchingFlow.value = watches.isNotEmpty()
         }
 
-        return true to "已开启对工作区 $wsName 的后台低功耗监工。"
+        return true to "已开启对工作区 $wsName（会话 ${resolvedId.takeLast(6)}）的后台低功耗监工。"
     }
 
     private suspend fun fetchSnapshot(selector: SessionSelector, lines: Int): WatchSessionSnapshot? {
-        JarvisToolRegistry.watchSnapshotHandler?.invoke(selector, lines)?.let { return it }
+        val handler = JarvisToolRegistry.watchSnapshotHandler
+        if (handler != null) {
+            val snapshot = handler.invoke(selector, lines) ?: return null
+            val expected = selector.sessionId?.replace("-", "")
+            if (expected.isNullOrBlank() || snapshot.sessionId.replace("-", "").equals(expected, true)) return snapshot
+            Log.w(TAG, "Ignoring monitor snapshot for a different session ID")
+            return null
+        }
         val legacy = JarvisToolRegistry.readScreenHandler?.invoke(selector, lines) ?: return null
         if (!legacy.first) return null
         return WatchSessionSnapshot(
@@ -262,46 +289,59 @@ object JarvisWatchOverseer {
         )
     }
 
-    fun stopWatching(): Pair<Boolean, String> {
-        val target = currentTarget
-        watchJob?.cancel()
-        watchJob = null
-        _isWatchingFlow.value = false
-        currentTarget = null
-        lastStatusDescription = "监工已停止"
-        val msg = if (target != null) "已停止对工作区 ${target.workspaceName} 的监工。" else "当前未在监工。"
-        Log.i(TAG, "Stopped watching")
-        return true to msg
+    fun stopWatching(sessionId: String? = null): Pair<Boolean, String> {
+        val targets = if (sessionId.isNullOrBlank()) watches.values.toList()
+            else listOfNotNull(watches[sessionId.replace("-", "").lowercase()])
+        if (targets.isEmpty()) return true to "当前没有匹配的监工任务。"
+        targets.forEach { watch ->
+            watches.remove(watch.key, watch)
+            watch.job?.cancel()
+        }
+        _isWatchingFlow.value = watches.isNotEmpty()
+        lastStoppedDescription = "监工已停止"
+        Log.i(TAG, "Stopped watching ${targets.size} task(s)")
+        val msg = targets.joinToString("；") { "已停止 ${it.target.workspaceName}（会话 ${it.key.takeLast(6)}）的监工" }
+        return true to if (watches.isEmpty()) "$msg。" else "$msg；还有 ${watches.size} 个实例正在监工。"
     }
 
     fun resetForAccountSwitch() {
         stopWatching()
-        lastCleanHash = ""
-        checkCounter = 0
-        llmAssistCounter = 0
-        currentIntervalMs = MIN_POLL_INTERVAL_MS
-        lastStatusDescription = "待命"
+        lastStoppedDescription = "待命"
     }
 
-    fun getStatus(): WatchStatusSnapshot {
-        val target = currentTarget
-        return if (target != null && _isWatchingFlow.value) {
-            WatchStatusSnapshot(
-                isWatching = true,
-                workspace = target.workspaceName,
-                agent = target.agentName,
-                durationSeconds = (System.currentTimeMillis() - target.startedAt) / 1000L,
-                checkCount = checkCounter,
-                tokenUsed = llmAssistCounter,
-                lastObservedSummary = lastStatusDescription,
-                currentPollIntervalMs = currentIntervalMs
-            )
-        } else {
-            WatchStatusSnapshot(
-                isWatching = false,
-                lastObservedSummary = lastStatusDescription
-            )
-        }
+    fun getStatuses(): List<WatchStatusEntry> = watches.values.map { watch ->
+        WatchStatusEntry(
+            sessionId = watch.key,
+            workspace = watch.target.workspaceName,
+            agent = watch.target.agentName,
+            durationSeconds = (System.currentTimeMillis() - watch.target.startedAt) / 1000L,
+            checkCount = watch.checkCounter,
+            tokenUsed = watch.llmAssistCounter,
+            lastObservedSummary = watch.lastStatusDescription,
+            currentPollIntervalMs = watch.currentIntervalMs,
+        )
+    }.sortedBy { it.workspace.lowercase() }
+
+    fun getStatus(sessionId: String? = null): WatchStatusSnapshot {
+        val statuses = getStatuses()
+        val selected = if (sessionId.isNullOrBlank()) statuses.firstOrNull()
+            else statuses.firstOrNull { it.sessionId.equals(sessionId.replace("-", ""), true) }
+        return if (selected != null) WatchStatusSnapshot(
+            isWatching = true,
+            workspace = selected.workspace,
+            agent = selected.agent,
+            sessionId = selected.sessionId,
+            durationSeconds = selected.durationSeconds,
+            checkCount = selected.checkCount,
+            tokenUsed = selected.tokenUsed,
+            lastObservedSummary = selected.lastObservedSummary,
+            currentPollIntervalMs = selected.currentPollIntervalMs,
+            sessions = statuses,
+        ) else WatchStatusSnapshot(
+            isWatching = false,
+            lastObservedSummary = lastStoppedDescription,
+            sessions = statuses,
+        )
     }
 
     private fun sanitizeScreen(raw: String): String {
