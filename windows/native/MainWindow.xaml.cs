@@ -899,25 +899,28 @@ public partial class MainWindow : Window
             var id = Text(host, "id");
             profileById.TryGetValue(id, out var remote);
             var isDirty = dirtyHosts.Contains(id);
-            if (remote is null && !isDirty && deletedProfileById.TryGetValue(id, out var tombstone))
+            if (remote is null && !isDirty)
             {
-                var canonicalFromTombstone = Text(tombstone, "canonical_id");
-                if (canonicalFromTombstone.Length > 0 && profileById.TryGetValue(canonicalFromTombstone, out var canonicalRemote))
+                if (deletedProfileById.TryGetValue(id, out var tombstone))
                 {
-                    host["id"] = canonicalFromTombstone;
-                    originalHostIds[canonicalFromTombstone] = id;
-                    remappedHostIds[id] = canonicalFromTombstone;
-                    var dirtyWorkspaces = StringSet(config["dirty_workspaces"]);
-                    if (dirtyWorkspaces.Remove(id))
-                    {
-                        dirtyWorkspaces.Add(canonicalFromTombstone);
-                        config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
-                    }
-                    remote = canonicalRemote;
+                    if (!profileById.TryGetValue(Text(tombstone, "canonical_id"), out remote)) continue;
                 }
                 else
                 {
-                    continue;
+                    remote = FindLegacyHostProfile(host, profileById.Values);
+                }
+                if (remote is not null)
+                {
+                    var canonicalId = Text(remote, "id");
+                    host["id"] = canonicalId;
+                    originalHostIds[canonicalId] = id;
+                    remappedHostIds[id] = canonicalId;
+                    var dirtyWorkspaces = StringSet(config["dirty_workspaces"]);
+                    if (dirtyWorkspaces.Remove(id))
+                    {
+                        dirtyWorkspaces.Add(canonicalId);
+                        config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
+                    }
                 }
             }
             if (remote is null || isDirty)
@@ -1365,7 +1368,7 @@ public partial class MainWindow : Window
     {
         var hosts = (config["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>();
         var keys = new[] { "id", "name", "username", "lan_address", "lan_port", "external_address",
-            "external_port", "external_only", "address", "port", "sync_id", "icon", "selected_agent" };
+            "external_port", "legacy_address", "address", "port", "sync_id", "icon", "selected_agent" };
         return JsonSerializer.Serialize(new
         {
             Hosts = hosts.Select(host => keys.Select(key => host[key]?.ToString() ?? "").ToArray()).ToArray(),
@@ -1379,30 +1382,46 @@ public partial class MainWindow : Window
         var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
         var selected = Math.Max(0, Math.Min(Int(host["selected_agent"], 0), Math.Max(0, agents.Count - 1)));
         var command = agents.Count > 0 ? Text(agents[selected] as JsonObject ?? new JsonObject(), "command") : "";
-        var legacyPort = ParsePort(Text(host, "port"), 22);
-        var (lan, lanPort) = SplitSshAddress(Text(host, "lan_address"), ParsePort(Text(host, "lan_port"), legacyPort));
-        var externalAddress = Text(host, "external_address").Trim();
-        if (lan.Length == 0 && externalAddress.Length == 0) externalAddress = Text(host, "address");
-        var (external, externalPort) = SplitSshAddress(externalAddress, ParsePort(Text(host, "external_port"), legacyPort));
-        if (lanPort == 0 || externalPort == 0)
-            throw new InvalidDataException("主机端口必须在 1 到 65535 之间，无法同步此主机。");
+        var ((lan, lanPort), (external, externalPort)) = ConfiguredSshEndpoints(JsonSerializer.SerializeToElement(host));
         var port = lan.Length > 0 ? lanPort : externalPort;
-        var keys = new JsonArray();
-        var syncId = Text(host, "sync_id");
-        if (syncId.Length > 0) keys.Add(Hash("manual:" + syncId));
-        var fingerprint = Text(host, "_sync_fingerprint");
-        if (fingerprint.Length > 0) keys.Add(Hash(fingerprint));
-        foreach (var address in new[] { Text(host, "legacy_address"), Text(host, "address"), lan, external }) if (address.Length > 0) keys.Add(Hash(address.ToLowerInvariant()));
+        if ((lan.Length == 0 && external.Length == 0) || port == 0 || (external.Length > 0 && externalPort == 0))
+            throw new InvalidDataException("每个已填写的 SSH 地址都必须配置 1 到 65535 之间的端口。");
         return new JsonObject
         {
             ["id"] = Text(host, "id"), ["name"] = Text(host, "name"), ["lan_address"] = lan, ["external_address"] = external,
-            ["lan_port"] = lanPort, ["external_port"] = externalPort, ["port"] = port, ["username"] = Text(host, "username"),
-            ["icon"] = Text(host, "icon") is { Length: > 0 } icon ? icon : "⌘", ["selected_agent_command"] = command, ["legacy_keys"] = keys
+            ["lan_port"] = lan.Length > 0 ? lanPort : port, ["external_port"] = external.Length > 0 ? externalPort : port,
+            ["port"] = port, ["username"] = Text(host, "username"), ["icon"] = Text(host, "icon") is { Length: > 0 } icon ? icon : "⌘",
+            ["selected_agent_command"] = command, ["legacy_keys"] = JsonArrayFrom(LegacyHostKeys(host))
         };
+    }
+
+    private static IEnumerable<string> LegacyHostKeys(JsonObject host)
+    {
+        var syncId = Text(host, "sync_id").Trim();
+        if (syncId.Length > 0) yield return Hash("manual:" + syncId);
+        var fingerprint = Text(host, "_sync_fingerprint");
+        if (fingerprint.Length > 0) yield return Hash(fingerprint);
+        var ((lan, _), (external, _)) = ConfiguredSshEndpoints(JsonSerializer.SerializeToElement(host));
+        foreach (var address in new[] { Text(host, "legacy_address"), Text(host, "address"), lan, external }.Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+            yield return Hash(address.ToLowerInvariant());
+    }
+
+    private static JsonObject? FindLegacyHostProfile(JsonObject host, IEnumerable<JsonObject> profiles)
+    {
+        var keys = new HashSet<string>(LegacyHostKeys(host), StringComparer.Ordinal);
+        var localEndpoints = SshCandidates(JsonSerializer.SerializeToElement(host));
+        var matches = profiles.Where(profile =>
+            string.Equals(Text(profile, "username"), Text(host, "username"), StringComparison.OrdinalIgnoreCase)
+            && keys.Overlaps(StringSet(profile["legacy_keys"]))
+            && SshCandidates(JsonSerializer.SerializeToElement(profile)).Any(remote => localEndpoints.Any(local =>
+                string.Equals(local.Address, remote.Address, StringComparison.OrdinalIgnoreCase) && local.Port == remote.Port)))
+            .Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
     }
 
     private static void ApplyHostProfile(JsonObject host, JsonObject profile, JsonObject config)
     {
+        host["legacy_address"] ??= Text(host, "address");
         foreach (var key in new[] { "id", "name", "lan_address", "external_address", "lan_port", "external_port", "port", "username", "icon" })
             if (profile[key] is not null) host[key] = profile[key]!.DeepClone();
         host["address"] = Text(host, "external_address") is { Length: > 0 } external ? external : Text(host, "lan_address");
@@ -1980,24 +1999,11 @@ public partial class MainWindow : Window
     private static string SshExecutable() => SshTerminalSession.ResolveSshExecutable();
     private (string Address, int Port) ResolveSshEndpoint(JsonElement host, bool forceReprobe = false)
     {
-        var legacyPort = ParsePort(Text(host, "port"), 22);
-        var (lan, lanPort) = SplitSshAddress(Text(host, "lan_address"), ParsePort(Text(host, "lan_port"), legacyPort));
-        var externalAddress = Text(host, "external_address").Trim();
-        if (lan.Length == 0 && externalAddress.Length == 0) externalAddress = Text(host, "address");
-        var (external, externalPort) = SplitSshAddress(externalAddress, ParsePort(Text(host, "external_port"), legacyPort));
-        var externalOnly = host.TryGetProperty("external_only", out var preference) && preference.ValueKind == JsonValueKind.True;
-        if (externalOnly && external.Length == 0)
-            throw new ArgumentException("当前主机仅用外网连接，请填写外网 IP 或域名。");
-        if (lanPort == 0 || externalPort == 0)
-            throw new ArgumentException("主机端口必须在 1 到 65535 之间。");
-
-        var candidates = new List<(string Address, int Port)>();
-        if (!externalOnly && lan.Length > 0) candidates.Add((lan, lanPort));
-        if (external.Length > 0 && (externalOnly || external != lan || externalPort != lanPort)) candidates.Add((external, externalPort));
-        if (candidates.Count == 0) throw new ArgumentException("请填写主机 SSH 地址。");
-
+        var candidates = SshCandidates(host);
+        if (candidates.Count == 0) throw new ArgumentException("请输入有效的主机 SSH 地址和端口。");
+        var ((lan, lanPort), (external, externalPort)) = ConfiguredSshEndpoints(host);
         var key = string.Join("\u001f", Text(host, "id"), Text(host, "username"), lan, lanPort.ToString(CultureInfo.InvariantCulture),
-            external, externalPort.ToString(CultureInfo.InvariantCulture), externalOnly ? "external" : "auto");
+            external, externalPort.ToString(CultureInfo.InvariantCulture));
         if (candidates.Count == 1)
         {
             AnnounceSshEndpoint(host, key, candidates[0]);
@@ -2019,6 +2025,38 @@ public partial class MainWindow : Window
         var endpoint = (resolution.Address, resolution.Port);
         AnnounceSshEndpoint(host, key, endpoint);
         return endpoint;
+    }
+
+    private static List<(string Address, int Port)> SshCandidates(JsonElement host)
+    {
+        var (lan, external) = ConfiguredSshEndpoints(host);
+        var candidates = new List<(string Address, int Port)>();
+        if (lan.Address.Length > 0 && lan.Port > 0 && !lan.Address.StartsWith("-", StringComparison.Ordinal))
+            candidates.Add(lan);
+        if (external.Address.Length > 0 && external.Port > 0 && !external.Address.StartsWith("-", StringComparison.Ordinal)
+            && !candidates.Contains(external))
+            candidates.Add(external);
+        return candidates;
+    }
+
+    private static ((string Address, int Port) Lan, (string Address, int Port) External) ConfiguredSshEndpoints(JsonElement host)
+    {
+        var sharedPort = ParsePort(Text(host, "port"), 0);
+        int RoutePort(string key)
+        {
+            var value = Text(host, key);
+            return value.Length == 0 || (value == "0" && host.GetProperty(key).ValueKind == JsonValueKind.Number)
+                ? sharedPort : ParsePort(value, 0);
+        }
+
+        var lan = SplitSshAddress(Text(host, "lan_address"), RoutePort("lan_port"));
+        var oldAddress = Text(host, "address");
+        var externalAddress = host.TryGetProperty("external_address", out var value) && value.ValueKind != JsonValueKind.Null
+            ? Text(host, "external_address") : oldAddress;
+        var external = SplitSshAddress(externalAddress, RoutePort("external_port"));
+        if (lan.Address.Length == 0 && external.Address.Length == 0)
+            external = SplitSshAddress(oldAddress, sharedPort);
+        return (lan, external);
     }
 
     private static (string Address, int Port) SplitSshAddress(string value, int port)
@@ -2054,73 +2092,25 @@ public partial class MainWindow : Window
 
     private static (string Address, int Port, DateTime ExpiresAt) ProbeSshEndpoint(List<(string Address, int Port)> candidates)
     {
-        // Prefer an endpoint already in known_hosts when both routes are available.
-        // OpenSSH still verifies the server's actual key on every connection.
-        var ordered = candidates.Count > 1
-            ? candidates.OrderByDescending(candidate => HasKnownHostEntry(candidate.Address, candidate.Port))
-            : (IEnumerable<(string Address, int Port)>)candidates;
-        foreach (var candidate in ordered)
+        foreach (var candidate in candidates)
             if (CanConnect(candidate.Address, candidate.Port))
                 return (candidate.Address, candidate.Port, DateTime.UtcNow.AddSeconds(30));
-        var fallback = candidates[candidates.Count - 1];
+        var fallback = candidates[0];
         return (fallback.Address, fallback.Port, DateTime.UtcNow.AddSeconds(2));
     }
 
-    private static bool HasKnownHostEntry(string address, int port)
-    {
-        try
-        {
-            var sshDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
-            var keygen = Path.Combine(Path.GetDirectoryName(SshExecutable())!, "ssh-keygen.exe");
-            var lookup = port == 22 ? address : $"[{address}]:{port}";
-            foreach (var name in new[] { "known_hosts", "known_hosts2" })
-            {
-                var file = Path.Combine(sshDirectory, name);
-                if (!File.Exists(file)) continue;
-                using var process = Process.Start(new ProcessStartInfo(keygen)
-                {
-                    Arguments = $"-F {QuoteArgument(lookup)} -f {QuoteArgument(file)}",
-                    UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardOutput = true, RedirectStandardError = true
-                });
-                if (process is null) continue;
-                _ = process.StandardOutput.ReadToEndAsync();
-                _ = process.StandardError.ReadToEndAsync();
-                if (!process.WaitForExit(1000)) { process.Kill(); continue; }
-                if (process.ExitCode == 0) return true;
-            }
-        }
-        catch (Exception) { }
-        return false;
-    }
     private static int ParsePort(string value, int fallback) => int.TryParse(value, out var port) && port is >= 1 and <= 65535 ? port : fallback;
     private static bool CanConnect(string address, int port)
     {
         try
         {
             using var client = new TcpClient();
-            if (!client.ConnectAsync(address, port).Wait(TimeSpan.FromMilliseconds(1500)) || !client.Connected) return false;
-            using var stream = client.GetStream();
-            var timer = Stopwatch.StartNew();
-            var line = new List<byte>(128);
-            for (var count = 0; count < 1024; count++)
-            {
-                var remaining = 2000 - (int)timer.ElapsedMilliseconds;
-                if (remaining <= 0) return false;
-                stream.ReadTimeout = remaining;
-                var value = stream.ReadByte();
-                if (value < 0) return false;
-                if (value == '\n')
-                {
-                    if (Encoding.ASCII.GetString(line.ToArray()).StartsWith("SSH-", StringComparison.Ordinal)) return true;
-                    line.Clear();
-                }
-                else if (value != '\r') line.Add((byte)value);
-            }
-            return false;
+            return client.ConnectAsync(address, port).Wait(TimeSpan.FromMilliseconds(1200)) && client.Connected;
         }
-        catch { return false; }
+        catch (AggregateException) { return false; }
+        catch (ArgumentException) { return false; }
     }
+
     private static string QuoteShell(string value) => "'" + value.Replace("'", "'\"'\"'") + "'";
     private static string QuoteArgument(string value) => SshTerminalSession.QuoteArgument(value);
 
