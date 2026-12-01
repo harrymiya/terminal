@@ -485,7 +485,7 @@ class JarvisIntentRouter(
             val anchor = resolveAnchorSession(context)
             if (anchor != null) {
                 if (anchor.isStreaming) {
-                    return@withContext JarvisAction.DirectReply("${anchor.workspace} 正在干活，我继续帮你盯着。")
+                    return@withContext JarvisAction.DirectReply("${anchor.workspace} 仍在运行。")
                 }
                 val args = JSONObject()
                     .put("session_id", anchor.id)

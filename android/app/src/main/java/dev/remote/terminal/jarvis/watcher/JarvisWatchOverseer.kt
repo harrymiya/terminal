@@ -79,7 +79,7 @@ internal object JarvisWatchOverseer {
         if (selector.sessionId != null && !id.startsWith(key(selector.sessionId))) {
             return@withContext false to "会话 ID 与终端实例不匹配。"
         }
-        if (watches.containsKey(id)) return@withContext true to "会话 ${id.takeLast(6)} 已在监工。"
+        if (watches.containsKey(id)) return@withContext true to "已在监工。"
         val watch = Watch(id, initial.workspace, initial.agent)
         watches[id] = watch
         finished.remove(id)
@@ -156,7 +156,7 @@ internal object JarvisWatchOverseer {
                 if (watches.remove(id, watch)) remember(watch)
             }
         }
-        true to "已开始监工 ${watch.workspace}（会话 ${id.takeLast(6)}）。"
+        true to "已开始监工。"
     }
 
     private fun remember(watch: Watch) {

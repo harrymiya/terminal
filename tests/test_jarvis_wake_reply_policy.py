@@ -22,6 +22,13 @@ class JarvisWakeReplyPolicyTests(unittest.TestCase):
         self.assertIn("用户未明确询问状态时，不列举工作区或复述全部任务", source)
         self.assertIn("有实质进展、报错或需要用户确认时", source)
 
+    def test_watch_start_has_short_state_only(self):
+        policy = POLICY.read_text(encoding="utf-8")
+        watcher = (POLICY.parent.parent / "watcher/JarvisWatchOverseer.kt").read_text(encoding="utf-8")
+        self.assertIn("省略称呼和客套，直接说结论", policy)
+        self.assertIn('true to "已开始监工。"', watcher)
+        self.assertIn('true to "已在监工。"', watcher)
+
 
 if __name__ == "__main__":
     unittest.main()
