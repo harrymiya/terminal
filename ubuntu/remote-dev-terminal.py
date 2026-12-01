@@ -5600,6 +5600,12 @@ class App(Gtk.Window):
                 title_stop.set()
             if not state.get("closed_by_sync") and not host.get("is_local"):
                 self.sync_async(host, "DELETE", session_id)
+            if restore_only:
+                shared_key = self.shared_host_key(self.canonical_session_host(host))
+                shared_items = self.shared_by_host.get(shared_key)
+                if isinstance(shared_items, list):
+                    self.shared_by_host[shared_key] = [item for item in shared_items if item.get("id") != session_id]
+                    self.update_sync_status()
             if state["watchdog_timer"]:
                 GLib.source_remove(state["watchdog_timer"])
                 state["watchdog_timer"] = None
