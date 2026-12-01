@@ -1164,6 +1164,11 @@ class App(Gtk.Window):
         except (OSError, ValueError) as exc:
             self.message("无法读取配置", str(exc))
             raise SystemExit(1)
+        self.local_host = {"id": "__local__", "name": "本机", "username": os.environ.get("USER") or Path.home().name,
+                           "is_local": True, "port": 0, "selected_agent": self.data.get("local_selected_agent", 0),
+                           "agents": [dict(agent) for agent in self.data.get("local_agents", self.data.get("agents", DEFAULT_AGENTS))],
+                           "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
+        self.data["hosts"].insert(0, self.local_host)
         self.data.setdefault("auto_sync_enabled", False)
         self.data.setdefault("offline_mode", False)
         self.data.setdefault("sync_interval_seconds", 5)
@@ -3193,23 +3198,27 @@ class App(Gtk.Window):
         for index, item in enumerate(self.data["hosts"]):
             row = Gtk.Box(spacing=4)
             row.set_hexpand(True)
-            active_address = ssh_address(item)
-            active_port = item.get("_active_port", item.get("port", 0))
-            has_lan = bool(item.get("lan_address"))
-            has_ext = bool(item.get("external_address"))
-            is_single = not has_lan or not has_ext or item.get("lan_address") == item.get("external_address")
-            if is_single:
-                route_desc = f"{active_address}:{active_port}" if active_address else (item.get("lan_address") or item.get("external_address") or item.get("address", ""))
-                route = active_address or "在线"
+            if item.get("is_local"):
+                route_desc, route = "本机终端", "本地"
+                active_address, active_port = "", 0
             else:
-                route = "内网" if active_address and active_address == item.get("lan_address") else "外网" if active_address else "未连接"
-                route_desc = f"{route} {active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}"
+                active_address = ssh_address(item)
+                active_port = item.get("_active_port", item.get("port", 0))
+                has_lan = bool(item.get("lan_address"))
+                has_ext = bool(item.get("external_address"))
+                is_single = not has_lan or not has_ext or item.get("lan_address") == item.get("external_address")
+                if is_single:
+                    route_desc = f"{active_address}:{active_port}" if active_address else (item.get("lan_address") or item.get("external_address") or item.get("address", ""))
+                    route = active_address or "在线"
+                else:
+                    route = "内网" if active_address and active_address == item.get("lan_address") else "外网" if active_address else "未连接"
+                    route_desc = f"{route} {active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}"
             button = Gtk.RadioButton.new_with_label_from_widget(host_radio_group, item["name"] + "  ·  " + route_desc)
             button.set_mode(False)
             if host_radio_group is None:
                 host_radio_group = button
             button.set_active(index == selected)
-            button.set_tooltip_text(f"{item.get('username', '')}@{active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}:{active_port}\n当前状态：{route}\n点击切换主机")
+            button.set_tooltip_text("直接在当前电脑打开终端\n点击切换主机" if item.get("is_local") else f"{item.get('username', '')}@{active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}:{active_port}\n当前状态：{route}\n点击切换主机")
             button.get_style_context().add_class("host-button")
             button.set_hexpand(True)
             if index == selected:
@@ -3228,14 +3237,15 @@ class App(Gtk.Window):
             metrics.pack_start(memory, False, False, 0)
             metrics.pack_start(cpu, False, False, 0)
             content.pack_end(metrics, False, False, 0)
-            key = metrics_key(item)
-            self.metrics_rows[key] = (update_memory, update_cpu)
-            values = self.metrics_cache.get(key)
-            update_memory(values[0] if values else None)
-            update_cpu(values[1] if values else None)
+            if not item.get("is_local"):
+                key = metrics_key(item)
+                self.metrics_rows[key] = (update_memory, update_cpu)
+                values = self.metrics_cache.get(key)
+                update_memory(values[0] if values else None)
+                update_cpu(values[1] if values else None)
             button.add(content)
             row.pack_start(button, True, True, 0)
-            if self.edit_mode:
+            if self.edit_mode and not item.get("is_local"):
                 actions = Gtk.Box(spacing=4)
                 actions.set_halign(Gtk.Align.END)
                 for label, action in [("✎", "edit"), ("×", "delete")]:
@@ -3421,7 +3431,7 @@ class App(Gtk.Window):
             return True
         now = time.monotonic()
         interval = min(max(int(self.data.get("host_metrics_interval_seconds", 5)), 5), 300)
-        hosts = {metrics_key(host): dict(host) for host in self.data["hosts"]}
+        hosts = {metrics_key(host): dict(host) for host in self.data["hosts"] if not host.get("is_local")}
         for key in list(self.metrics_cache):
             if key not in hosts:
                 self.metrics_cache.pop(key, None)
@@ -3470,7 +3480,7 @@ class App(Gtk.Window):
             host["agents"] = agents
             host["selected_agent"] = target
         else:
-            self.replace_agents(agents)
+            self.replace_agents(agents, host=host)
             if host:
                 host["selected_agent"] = target
         self.persist()
@@ -3657,7 +3667,12 @@ class App(Gtk.Window):
 
     def persist(self):
         try:
-            save_config(self.data)
+            self.data["local_directories"] = [dict(item) for item in self.local_host.get("directories", [])]
+            self.data["local_agents"] = [dict(item) for item in self.local_host.get("agents", [])]
+            self.data["local_selected_agent"] = self.local_host.get("selected_agent", 0)
+            persisted = dict(self.data)
+            persisted["hosts"] = [host for host in self.data.get("hosts", []) if not host.get("is_local")]
+            save_config(persisted)
         except OSError as exc:
             self.message("保存失败", str(exc))
 
@@ -3864,9 +3879,12 @@ class App(Gtk.Window):
             def worker():
                 # The first NUL-delimited item is canonical cwd, followed by directory names.
                 command = "cd -- " + (shlex.quote(requested) if requested else '"$HOME"') + " && printf '%s\\0' \"$PWD\" && find -L . -mindepth 1 -maxdepth 1 -type d -printf '%f\\0'"
-                address = ssh_address(host)
-                argv = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", address, command]
-                env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
+                if host.get("is_local"):
+                    argv, env = ["/bin/bash", "-lc", command], None
+                else:
+                    address = ssh_address(host)
+                    argv = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", address, command]
+                    env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
                 try:
                     proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60, start_new_session=True)
                     if proc.returncode:
@@ -4111,7 +4129,9 @@ class App(Gtk.Window):
 
     def update_sync_status(self):
         host = self.current_host()
-        if not self.data.get("auto_sync_enabled", False):
+        if host and host.get("is_local"):
+            text = "本机终端 · 不参与远程同步"
+        elif not self.data.get("auto_sync_enabled", False):
             text = "自动同步：已关闭（本机设置）"
         elif not host or not self.data.get("sync_url"):
             text = "同步：未配置服务地址"
@@ -4126,6 +4146,9 @@ class App(Gtk.Window):
             self.message("自动同步已关闭", "请先在系统设置中启用本机的跨设备自动同步。")
             return
         host = self.current_host()
+        if host and host.get("is_local"):
+            self.message("共享会话", "本机终端在当前电脑直接运行，不参与远程主机共享。")
+            return
         if not host or not self.data.get("sync_url"):
             self.message("共享会话", "请先在系统设置中填写同步服务地址并登录账号。")
             return
@@ -4137,7 +4160,7 @@ class App(Gtk.Window):
         return bool(self.data.get("offline_mode", False))
 
     def refresh_host_shared(self, host):
-        if self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("auto_sync_enabled", False):
+        if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("auto_sync_enabled", False):
             return
         host = self.canonical_session_host(host)
         key = self.shared_host_key(host)
@@ -4271,7 +4294,7 @@ class App(Gtk.Window):
         self.sync_executor.submit(worker)
 
     def push_workspace_list(self, host):
-        if self.is_offline_mode() or not self.data.get("sync_url"): return
+        if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"): return
         key = self.shared_host_key(host)
         version = self.workspace_versions.get(key, 0) + 1
         self.workspace_versions[key] = version
@@ -4336,7 +4359,12 @@ class App(Gtk.Window):
             GLib.idle_add(finish)
         self.sync_executor.submit(worker)
 
-    def replace_agents(self, agents):
+    def replace_agents(self, agents, host=None):
+        if host and host.get("is_local"):
+            host["agents"] = [dict(agent) for agent in agents]
+            host["selected_agent"] = max(0, min(host.get("selected_agent", 0), len(agents) - 1)) if agents else 0
+            self.persist()
+            return
         previous = self.data.get("agents", [])
         identity_to_index = {agent.get("id"): i for i, agent in enumerate(agents) if agent.get("id")}
         command_to_index = {agent["command"]: i for i, agent in enumerate(agents)}
@@ -4349,13 +4377,12 @@ class App(Gtk.Window):
         self.data["agents"] = agents
 
     def push_agent_list(self, host=None):
-        if self.is_offline_mode() or not self.data.get("sync_url"):
+        host = host or self.current_host()
+        if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"):
             return
         items = [{"id": agent.get("id") or __import__("hashlib").sha256(agent.get("command", "").encode()).hexdigest()[:32],
                   "name": agent.get("name", "Agent"), "command": agent.get("command", "bash -l"), "icon": agent.get("icon", "✳")}
                  for agent in self.data.get("agents", [])]
-        host = host or self.current_host()
-        if not host: return
         identity = self.data.get("sync_username", "") + ":account"
         self.agent_list_version += 1
         if self.agent_sync_in_flight:
@@ -4397,7 +4424,7 @@ class App(Gtk.Window):
         self.sync_executor.submit(worker)
 
     def push_host_state(self, host):
-        if self.is_offline_mode() or not host or not self.data.get("sync_url"): return
+        if self.is_offline_mode() or not host or host.get("is_local") or not self.data.get("sync_url"): return
         agents = self.host_agents(host)
         index = min(max(host.get("selected_agent", 0), 0), max(0, len(agents) - 1))
         state = {"name": host.get("name", "主机"), "icon": host.get("icon", "⌘")}
@@ -4432,6 +4459,8 @@ class App(Gtk.Window):
             self.sync_poll_source = GLib.timeout_add_seconds(interval, self.poll_shared)
 
     def host_profile_payload(self, host):
+        if host.get("is_local"):
+            raise ValueError("本机不作为远程主机同步")
         agents = self.host_agents(host)
         selected = min(max(int(host.get("selected_agent", 0)), 0), max(0, len(agents) - 1))
         shared_port = host.get("port")
@@ -4514,7 +4543,7 @@ class App(Gtk.Window):
     def sync_host_profiles(self):
         if self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("sync_token") or self.host_profile_sync_pending: return
         self.host_profile_sync_pending = True
-        local_hosts = [dict(host) for host in self.data["hosts"]]
+        local_hosts = [dict(host) for host in self.data["hosts"] if not host.get("is_local")]
         config = dict(self.data)
         def worker():
             remapped_ids = {}
@@ -4615,6 +4644,7 @@ class App(Gtk.Window):
                     reconciled.extend(dict(host) for host in current_hosts
                                       if host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
                     self.data["dirty_host_profiles"] = sorted(self.dirty_host_profiles)
+                    reconciled.insert(0, self.local_host)
                     if reconciled != current_hosts:
                         self.data["hosts"] = reconciled
                         self.refresh()
@@ -4781,7 +4811,7 @@ class App(Gtk.Window):
         self.update_sync_status()
 
     def queue_session_sync(self, host, method, session_id, item=None):
-        if self.is_offline_mode() or not host or method not in ("PUT", "DELETE") or not session_id:
+        if self.is_offline_mode() or not host or host.get("is_local") or method not in ("PUT", "DELETE") or not session_id:
             return
         pending = self.data.setdefault("pending_session_sync", [])
         entry = {
@@ -4933,6 +4963,8 @@ class App(Gtk.Window):
         self.sync_executor.submit(worker)
 
     def record_operation_log(self, host, directory, agent, session_id, display_name, action="open", title_source="default"):
+        if host.get("is_local"):
+            return
         account = str(self.data.get("sync_username", "")).strip().casefold()
         created_at = int(time.time() * 1000)
         entry = {
@@ -5242,7 +5274,7 @@ class App(Gtk.Window):
         item = {"id": session_id, "directory_path": directory["path"], "directory_name": directory["name"],
                 "agent_name": agent["name"], "agent_command": agent["command"], "display_name": display_name,
                 "title_source": title_source}
-        if not shared_item or attach_or_create:
+        if (not shared_item or attach_or_create) and not host.get("is_local"):
             self.sync_async(host, "PUT", session_id, item)
             self.record_operation_log(host, directory, agent, session_id, display_name,
                                       action=log_action, title_source=title_source)
@@ -5335,7 +5367,8 @@ class App(Gtk.Window):
                 self.update_tab_header(terminal)
 
         image_button = Gtk.Button.new_from_icon_name("image-x-generic-symbolic", Gtk.IconSize.MENU)
-        image_button.set_tooltip_text("发送图片或文件给此终端的 Agent")
+        image_button.set_tooltip_text("本机终端可直接访问本地文件" if host.get("is_local") else "发送图片或文件给此终端的 Agent")
+        image_button.set_sensitive(not host.get("is_local"))
         minimize = Gtk.Button.new_from_icon_name("window-minimize-symbolic", Gtk.IconSize.MENU)
         minimize.set_tooltip_text("最小化到顶部栏")
         float_button = Gtk.Button.new_from_icon_name("window-restore-symbolic", Gtk.IconSize.MENU)
@@ -5393,7 +5426,10 @@ class App(Gtk.Window):
             username = host["username"]
             def cleanup_remote():
                 try:
-                    if address and port != "0" and os.path.exists(socket_path):
+                    if host.get("is_local"):
+                        subprocess.run(["/bin/bash", "-lc", close_remote_session_command(session_id)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                    elif address and port != "0" and os.path.exists(socket_path):
                         subprocess.run(
                             ["ssh", "-S", socket_path, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", port, "-l", username, "--", address, close_remote_session_command(session_id)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,

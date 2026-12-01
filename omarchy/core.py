@@ -838,6 +838,8 @@ def ssh_argv(host, directory, agent, session_id=None, control_path=None, restore
         remote = (f"cd -- {directory} && if command -v tmux >/dev/null 2>&1 && tmux has-session -t {name} 2>/dev/null; then "
                   f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; "
                   f"else printf '\\n[会话已不存在，无法恢复]\\n{REMOTE_SESSION_MISSING_MARKER}\\n'; exit 42; fi")
+    if host.get("is_local"):
+        return ["/bin/bash", "-lc", remote], session_id
     options = ["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", "ControlPath=" + control_path] if control_path else []
     address = ssh_address(host)
     port = ssh_port(host)
