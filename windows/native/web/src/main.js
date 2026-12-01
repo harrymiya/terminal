@@ -80,15 +80,12 @@ function sessionMatchesHost(session, host) {
   if (sAddr && hAddr && sAddr === hAddr && (sh.username || '') === (host.username || '')) return true;
   return false;
 }
-function agentsForHost(host) { return host?.agents?.length ? host.agents : config.agents; }
-function mutableAgents(host) {
-  if (host?.agents?.length) {
-    config.agents = host.agents.map(a => ({ ...a }));
-    delete host.agents;
-  }
-  config.agents ||= [];
-  return config.agents;
+function agentsForHost(host) {
+  if (!host) return config.agents || [];
+  if (!Array.isArray(host.agents)) host.agents=(config.agents||[]).map(agent=>({...agent}));
+  return host.agents;
 }
+function mutableAgents(host) { return agentsForHost(host); }
 function currentAgent() { const list=agentsForHost(currentHost()); return list[Math.max(0, Number(currentHost()?.selected_agent)||0)] || null; }
 function sshEndpointSignature(host) {
   const lan=String(host.lan_address||'');
@@ -150,15 +147,20 @@ function sendConfig(sshPasswordChange) {
   const oldHosts=new Map((previous.hosts||[]).map(h=>[h.id,h]));
   config.dirty_host_profiles ||= [];
   config.dirty_workspaces ||= [];
+  config.dirty_agent_hosts ||= [];
   for(const host of config.hosts){
     const old=oldHosts.get(host.id);
     if(!old||['name','username','lan_address','lan_port','external_address','external_port','sync_id','icon','selected_agent'].some(k=>JSON.stringify(old[k]??'')!==JSON.stringify(host[k]??'')))
       if(!config.dirty_host_profiles.includes(host.id))config.dirty_host_profiles.push(host.id);
     if(!old||JSON.stringify(old.directories||[])!==JSON.stringify(host.directories||[]))
       if(!config.dirty_workspaces.includes(host.id))config.dirty_workspaces.push(host.id);
+    if(!old||JSON.stringify(old.agents||[])!==JSON.stringify(host.agents||[])) {
+      if(!config.dirty_agent_hosts.includes(host.id))config.dirty_agent_hosts.push(host.id);
+      if(!config.dirty_host_profiles.includes(host.id))config.dirty_host_profiles.push(host.id);
+    }
   }
   for(const old of previous.hosts||[])if(!config.hosts.some(h=>h.id===old.id)){config.deleted_host_profiles ||= [];if(!config.deleted_host_profiles.includes(old.id))config.deleted_host_profiles.push(old.id);}
-  if(JSON.stringify(previous.agents||[])!==JSON.stringify(config.agents||[]))config.agents_dirty=true;
+  config.agents_dirty=false;
   config.current_host_id = activeHost;
   config.tiled = viewMode === 'grid';
   config.tile_layout = tileLayout;
@@ -281,10 +283,13 @@ function normalizeConfig(raw) {
     host.directories ||= [];
     if (!host.lan_address && !host.external_address && host.address) host.external_address=host.address;
     host.selected_agent=Number.isInteger(host.selected_agent) ? host.selected_agent : 0;
+    if (!Array.isArray(host.agents)) host.agents=config.agents.map(agent=>({...agent}));
     host.port=Number(host.port || host.lan_port || host.external_port || 22);
     host.lan_port=Number(host.lan_port || host.port || 22);
     host.external_port=Number(host.external_port || host.port || 22);
   }
+  if (!Array.isArray(config.dirty_agent_hosts)) config.dirty_agent_hosts=[];
+  if (!config.agent_sync_revisions || typeof config.agent_sync_revisions !== 'object') config.agent_sync_revisions={};
   activeHost = config.hosts.some(host=>host.id===config.current_host_id) ? config.current_host_id : config.hosts[0]?.id || '';
   viewMode = config.tiled ? 'grid' : 'tabs';
   tileLayout=Object.hasOwn(tileLayouts,config.tile_layout)?config.tile_layout:'grid';

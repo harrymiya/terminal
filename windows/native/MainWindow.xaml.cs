@@ -205,7 +205,7 @@ public partial class MainWindow : Window
         ConfigureSyncTimer();
         if ((StringSet(node["dirty_workspaces"]).Count > 0
                 || StringSet(node["dirty_host_profiles"]).Count > 0
-                || Bool(node, "agents_dirty"))
+                || StringSet(node["dirty_agent_hosts"]).Count > 0)
             && Bool(node, "auto_sync_enabled")
             && !Bool(node, "offline_mode")
             && Text(node, "sync_token").Length > 0)
@@ -607,7 +607,7 @@ public partial class MainWindow : Window
             if (host is null) return;
             var hostId = Text(host, "id");
             var hostAgents = host["agents"] as JsonArray;
-            var agents = hostAgents is { Count: > 0 } ? hostAgents : config["agents"] as JsonArray ?? new JsonArray();
+            var agents = hostAgents ?? config["agents"] as JsonArray ?? new JsonArray();
             using var throttle = new SemaphoreSlim(4);
             var jobs = agents.OfType<JsonObject>().Select(async agent =>
             {
@@ -828,20 +828,8 @@ public partial class MainWindow : Window
         var account = username.Trim().ToLowerInvariant();
         config["sync_username"] = username;
         config["sync_is_admin"] = me.RootElement.TryGetProperty("is_admin", out var isAdmin) && isAdmin.ValueKind == JsonValueKind.True;
-        var previousAgents = (config["agents"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Select(Clone).ToList();
-        var initialAgentsJson = (config["agents"] as JsonArray)?.ToJsonString() ?? "[]";
-        var syncedAgents = await SyncAgentsAsync(config, url, token, username).ConfigureAwait(false);
-        foreach (var host in (config["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-        {
-            var oldIndex = Int(host["selected_agent"], 0);
-            if (oldIndex < 0 || oldIndex >= previousAgents.Count) continue;
-            var command = Text(previousAgents[oldIndex], "command");
-            var newIndex = syncedAgents.OfType<JsonObject>().ToList().FindIndex(agent => Text(agent, "command") == command);
-            if (newIndex >= 0) host["selected_agent"] = newIndex;
-        }
-        config["agents"] = syncedAgents;
-
         var dirtyHosts = StringSet(config["dirty_host_profiles"]);
+        var dirtyAgents = StringSet(config["dirty_agent_hosts"]);
         var deletedHosts = StringSet(config["deleted_host_profiles"]);
         foreach (var hostId in deletedHosts)
             await SyncRequestAsync(url + "/v1/hosts/" + Uri.EscapeDataString(hostId), "DELETE", token, null).ConfigureAwait(false);
@@ -859,6 +847,7 @@ public partial class MainWindow : Window
         var mergedHosts = new JsonArray();
         var matchedProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var initialDirsByHostId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var initialAgentsByHostId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var originalHostIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var remappedHostIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var syncedSessionsByHost = new Dictionary<string, JsonArray>(StringComparer.OrdinalIgnoreCase);
@@ -923,7 +912,12 @@ public partial class MainWindow : Window
             var hostIdNow = Text(host, "id");
             if (mergedHosts.OfType<JsonObject>().Any(h => string.Equals(Text(h, "id"), hostIdNow, StringComparison.OrdinalIgnoreCase)))
                 continue;
+            var selectedAgentCommand = SelectedAgentCommand(host, config);
+            initialAgentsByHostId[hostIdNow] = (host["agents"] as JsonArray ?? config["agents"] as JsonArray)?.ToJsonString() ?? "[]";
             initialDirsByHostId[hostIdNow] = (host["directories"] as JsonArray)?.ToJsonString() ?? "[]";
+            host["agents"] = await SyncAgentsAsync(host, config, url, token, username, dirtyAgents.Contains(hostIdNow)).ConfigureAwait(false);
+            SelectAgentCommand(host, selectedAgentCommand);
+            dirtyAgents.Remove(hostIdNow);
             host["directories"] = await SyncWorkspacesAsync(host, config, url, token, username).ConfigureAwait(false);
             originalHostIds.TryGetValue(hostIdNow, out var originalIdForHost);
             var hostSessions = await SyncHostSessionsAsync(host, originalIdForHost, config, url, token, account, completedMutationIds).ConfigureAwait(false);
@@ -937,6 +931,11 @@ public partial class MainWindow : Window
             if (matchedProfiles.Contains(id) || mergedHosts.OfType<JsonObject>().Any(h => string.Equals(Text(h, "id"), id, StringComparison.OrdinalIgnoreCase))) continue;
             var host = new JsonObject();
             ApplyHostProfile(host, profile, config);
+            var selectedAgentCommand = SelectedAgentCommand(host, config);
+            initialAgentsByHostId[id] = (host["agents"] as JsonArray ?? config["agents"] as JsonArray)?.ToJsonString() ?? "[]";
+            host["agents"] = await SyncAgentsAsync(host, config, url, token, username, dirtyAgents.Contains(id)).ConfigureAwait(false);
+            SelectAgentCommand(host, selectedAgentCommand);
+            dirtyAgents.Remove(id);
             host["directories"] = await SyncWorkspacesAsync(host, config, url, token, username).ConfigureAwait(false);
             var hostSessions = await SyncHostSessionsAsync(host, null, config, url, token, account, completedMutationIds).ConfigureAwait(false);
             if (hostSessions is not null) syncedSessionsByHost[id] = hostSessions;
@@ -945,6 +944,7 @@ public partial class MainWindow : Window
 
         var finalSynced = new JsonObject();
         var remappedJson = new JsonObject();
+        config["dirty_agent_hosts"] = JsonArrayFrom(dirtyAgents);
         foreach (var pair in remappedHostIds) remappedJson[pair.Key] = pair.Value;
 
         if (_disposed || Dispatcher.HasShutdownStarted) return (finalSynced, remappedJson);
@@ -956,6 +956,8 @@ public partial class MainWindow : Window
             var localHosts = (latest["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
             var latestDirtyWorkspaces = StringSet(latest["dirty_workspaces"]);
             var pushedDirtyWorkspaces = StringSet(config["dirty_workspaces"]);
+            var latestDirtyAgents = StringSet(latest["dirty_agent_hosts"]);
+            var pushedDirtyAgents = StringSet(config["dirty_agent_hosts"]);
             foreach (var host in mergedHosts.OfType<JsonObject>())
             {
                 var id = Text(host, "id");
@@ -973,6 +975,14 @@ public partial class MainWindow : Window
                     if (local!["directories"] is JsonArray localDirs) host["directories"] = localDirs.DeepClone();
                     pushedDirtyWorkspaces.Add(id);
                 }
+                var latestAgentsJson = (local?["agents"] as JsonArray)?.ToJsonString() ?? "[]";
+                var agentsModifiedInFlight = local is not null && latestDirtyAgents.Contains(id)
+                    && (!initialAgentsByHostId.TryGetValue(id, out var initialAgentsJson) || latestAgentsJson != initialAgentsJson);
+                if (agentsModifiedInFlight)
+                {
+                    if (local!["agents"] is JsonArray localAgents) host["agents"] = localAgents.DeepClone();
+                    pushedDirtyAgents.Add(id);
+                }
                 // A password can be saved or cleared while the sync requests are running.
                 host.Remove("credential_id");
                 if (local?["credential_id"] is { } reference) host["credential_id"] = reference.DeepClone();
@@ -989,19 +999,14 @@ public partial class MainWindow : Window
                 latestShared[hostId] = merged;
                 finalSynced[hostId] = merged.DeepClone();
             }
-            var latestAgentsJson = (latest["agents"] as JsonArray)?.ToJsonString() ?? "[]";
-            var agentsModifiedInFlight = Bool(latest, "agents_dirty") && latestAgentsJson != initialAgentsJson;
             latest["hosts"] = mergedHosts;
-            if (!agentsModifiedInFlight)
-            {
-                latest["agents"] = config["agents"]?.DeepClone();
-                latest["agents_dirty"] = config["agents_dirty"]?.DeepClone() ?? JsonValue.Create(false);
-            }
+            latest["agents_dirty"] = false;
             latest["sync_username"] = username;
             latest["sync_is_admin"] = config["sync_is_admin"]?.DeepClone();
             latest["dirty_host_profiles"] = JsonArrayFrom(dirtyHosts);
             latest["deleted_host_profiles"] = new JsonArray();
             latest["dirty_workspaces"] = JsonArrayFrom(pushedDirtyWorkspaces);
+            latest["dirty_agent_hosts"] = JsonArrayFrom(pushedDirtyAgents);
             latest["workspace_sync_revisions"] = config["workspace_sync_revisions"]?.DeepClone() ?? new JsonObject();
             latest["agent_sync_revisions"] = config["agent_sync_revisions"]?.DeepClone() ?? new JsonObject();
             latest["pending_session_sync"] = filteredPending;
@@ -1216,24 +1221,31 @@ public partial class MainWindow : Window
         return normalized;
     }
 
-    private async Task<JsonArray> SyncAgentsAsync(JsonObject config, string url, string token, string username)
+    private async Task<JsonArray> SyncAgentsAsync(JsonObject host, JsonObject config, string url, string token, string username, bool dirty)
     {
-        const string path = "/v1/agents/account";
+        var hostId = Text(host, "id");
+        var path = "/v1/agents/" + Uri.EscapeDataString(hostId);
+        var identity = username.Trim().ToLowerInvariant() + ":" + hostId.ToLowerInvariant();
+        var revisions = GetObject(config, "agent_sync_revisions");
+        var hasRevision = revisions.ContainsKey(identity);
         var remote = ParseObject(await SyncRequestAsync(url + path, "GET", token, null).ConfigureAwait(false));
         var revision = Int(remote["revision"], 0);
-        var identity = username + ":account";
-        var revisions = GetObject(config, "agent_sync_revisions");
-        var baseRevision = Int(revisions[identity], revision);
-        var local = new JsonArray();
-        foreach (var agent in (config["agents"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+        var local = NormalizeAgentList(host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray());
+        var legacyImported = false;
+        if (!Bool(remote, "configured") && !hasRevision)
         {
-            var item = new JsonObject { ["id"] = Hash(Text(agent, "command")), ["name"] = Text(agent, "name"), ["command"] = Text(agent, "command"), ["icon"] = Text(agent, "icon") is { Length: > 0 } icon ? icon : "✳" };
-            if (Text(item, "name").Length > 0 && Text(item, "command").Length > 0) local.Add(item);
+            var legacy = ParseObject(await SyncRequestAsync(url + "/v1/agents/account", "GET", token, null).ConfigureAwait(false));
+            if (Bool(legacy, "configured") && !dirty)
+            {
+                local = NormalizeAgentList(legacy["agents"] as JsonArray ?? new JsonArray());
+                legacyImported = true;
+            }
         }
+
         JsonArray result;
-        if (!Bool(remote, "configured") || Bool(config, "agents_dirty"))
+        if (!Bool(remote, "configured") || dirty || legacyImported)
         {
-            var body = new JsonObject { ["agents"] = local, ["base_revision"] = baseRevision };
+            var body = new JsonObject { ["agents"] = local.DeepClone(), ["base_revision"] = revision };
             JsonObject? response = null;
             for (var attempt = 0; attempt < 3; attempt++)
             {
@@ -1245,15 +1257,46 @@ public partial class MainWindow : Window
             revision = Int(response["revision"], revision);
         }
         else result = remote["agents"] as JsonArray ?? new JsonArray();
-        revisions[identity] = revision; config["agents_dirty"] = false;
+        revisions[identity] = revision;
+        return NormalizeAgentList(result);
+    }
+
+    private static JsonArray NormalizeAgentList(JsonArray agents)
+    {
         var normalized = new JsonArray();
-        foreach (var item in result.OfType<JsonObject>()) normalized.Add(new JsonObject { ["name"] = Text(item, "name"), ["command"] = Text(item, "command"), ["icon"] = Text(item, "icon"), ["id"] = Text(item, "id") });
+        foreach (var agent in agents.OfType<JsonObject>())
+        {
+            var name = Text(agent, "name");
+            var command = Text(agent, "command");
+            if (name.Length == 0 || command.Length == 0) continue;
+            normalized.Add(new JsonObject
+            {
+                ["id"] = Text(agent, "id") is { Length: > 0 } id ? id : Hash(command),
+                ["name"] = name,
+                ["command"] = command,
+                ["icon"] = Text(agent, "icon") is { Length: > 0 } icon ? icon : "✳"
+            });
+        }
         return normalized;
+    }
+
+    private static string SelectedAgentCommand(JsonObject host, JsonObject config)
+    {
+        var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
+        var selected = Int(host["selected_agent"], 0);
+        return selected >= 0 && selected < agents.Count ? Text(agents[selected] as JsonObject ?? new JsonObject(), "command") : "";
+    }
+
+    private static void SelectAgentCommand(JsonObject host, string command)
+    {
+        var agents = host["agents"] as JsonArray ?? new JsonArray();
+        var index = agents.OfType<JsonObject>().ToList().FindIndex(agent => Text(agent, "command") == command);
+        host["selected_agent"] = index >= 0 ? index : Math.Max(0, Math.Min(Int(host["selected_agent"], 0), Math.Max(0, agents.Count - 1)));
     }
 
     private static JsonObject BuildHostProfile(JsonObject host, JsonObject config)
     {
-        var agents = config["agents"] as JsonArray ?? new JsonArray();
+        var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
         var selected = Math.Max(0, Math.Min(Int(host["selected_agent"], 0), Math.Max(0, agents.Count - 1)));
         var command = agents.Count > 0 ? Text(agents[selected] as JsonObject ?? new JsonObject(), "command") : "";
         var lan = Text(host, "lan_address");
@@ -1284,7 +1327,7 @@ public partial class MainWindow : Window
             if (profile[key] is not null) host[key] = profile[key]!.DeepClone();
         host["address"] = Text(host, "external_address") is { Length: > 0 } external ? external : Text(host, "lan_address");
         var command = Text(profile, "selected_agent_command");
-        var agents = config["agents"] as JsonArray ?? new JsonArray();
+        var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
         var index = agents.OfType<JsonObject>().ToList().FindIndex(a => Text(a, "command") == command);
         if (index >= 0) host["selected_agent"] = index;
         host["directories"] ??= new JsonArray();
@@ -1793,16 +1836,37 @@ public partial class MainWindow : Window
         return start;
     }
 
-    private void ShowMcpInfo() => MessageBox.Show(this,
-        _mcpServer is null ? "MCP 服务未启动。请检查系统设置中的 MCP 开关。" : $"MCP HTTP 服务：\nhttp://127.0.0.1:{_mcpServer.Port}/mcp\n\n发现文件：\n{Path.Combine(Path.GetTempPath(), "remote-dev-terminal-mcp.json")}\n\nstdio 接入：RemoteDevTerminal.exe --mcp-stdio",
-        "MCP 接入说明", MessageBoxButton.OK, MessageBoxImage.Information);
+    private void ShowMcpInfo()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(ShowMcpInfo));
+            return;
+        }
+        var config = ConfigStore.Load();
+        if (_mcpServer is null && Bool(config, "mcp_enabled")) StartMcpServer();
+        var message = _mcpServer is null
+            ? "MCP 服务当前未启动。请在系统设置中启用 MCP，然后重启 Remote Dev Terminal。"
+            : $"MCP HTTP 服务：\nhttp://127.0.0.1:{_mcpServer.Port}/mcp\n\n发现文件：\n{Path.Combine(Path.GetTempPath(), "remote-dev-terminal-mcp.json")}\n\nstdio 接入：RemoteDevTerminal.exe --mcp-stdio";
+        MessageBox.Show(this, message, "MCP 接入说明", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     private void StartMcpServer()
     {
         try
         {
             if (!Bool(ConfigStore.Load(), "mcp_enabled")) return;
-            _mcpServer = new McpServer(this); _mcpServer.Start();
+            var server = new McpServer(this);
+            try
+            {
+                server.Start();
+                _mcpServer = server;
+            }
+            catch
+            {
+                server.Dispose();
+                throw;
+            }
         }
         catch (Exception ex) { Send(new { type = "notice", message = "MCP 服务启动失败：" + ex.Message }); }
     }
