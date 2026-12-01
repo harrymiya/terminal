@@ -17,6 +17,27 @@ def load_core(folder):
 
 
 class DesktopQuotaTest(unittest.TestCase):
+    def test_gnome_manual_proxy_is_read_without_printing_credentials(self):
+        core = load_core("ubuntu")
+        settings = {
+            ("org.gnome.system.proxy", "mode"): b"'manual'",
+            ("org.gnome.system.proxy", "use-same-proxy"): b"true",
+            ("org.gnome.system.proxy", "ignore-hosts"): b"['localhost', '127.0.0.1']",
+            ("org.gnome.system.proxy.http", "host"): b"'proxy.example.test'",
+            ("org.gnome.system.proxy.http", "port"): b"8080",
+            ("org.gnome.system.proxy.http", "use-authentication"): b"false",
+        }
+        def fake_gsettings(argv, **_kwargs):
+            return settings[(argv[2], argv[3])]
+
+        core.gnome_proxy_settings.cache_clear()
+        with patch.object(core.subprocess, "check_output", side_effect=fake_gsettings):
+            configured = core.gnome_proxy_settings()
+        self.assertEqual(configured["HTTP_PROXY"], "http://proxy.example.test:8080")
+        self.assertEqual(configured["HTTPS_PROXY"], configured["HTTP_PROXY"])
+        self.assertEqual(configured["NO_PROXY"], "localhost,127.0.0.1")
+        core.gnome_proxy_settings.cache_clear()
+
     def test_codex_quota_is_read_from_the_local_host_process(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "codex"
@@ -38,19 +59,19 @@ class DesktopQuotaTest(unittest.TestCase):
                     )
                     self.assertEqual([item[:2] for item in quota], [(300, 75), (10080, 40)])
 
-    def test_ubuntu_local_quota_finds_clis_added_to_interactive_bashrc_path(self):
+    def test_ubuntu_local_quota_uses_login_path_and_system_proxy(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / "home"
             bindir = home / "bin"
             bindir.mkdir(parents=True)
-            (home / ".bash_profile").write_text('. "$HOME/.bashrc"\n', encoding="utf-8")
-            (home / ".bashrc").write_text(
-                f'export PATH="{bindir}:$PATH"\nprintf "bashrc loaded\\n"\n', encoding="utf-8",
+            (home / ".profile").write_text(
+                f'export PATH="{bindir}:$PATH"\nprintf "profile loaded\\n"\n', encoding="utf-8",
             )
             codex = bindir / "codex"
             codex.write_text(
                 "#!/usr/bin/env python3\n"
-                "import json, sys\n"
+                "import json, os, sys\n"
+                "if not os.environ.get('HTTPS_PROXY'): sys.exit(13)\n"
                 "for line in sys.stdin:\n"
                 " request=json.loads(line)\n"
                 " if request.get('id') == 1: print(json.dumps({'id':1,'result':{}}), flush=True)\n"
@@ -62,16 +83,21 @@ class DesktopQuotaTest(unittest.TestCase):
             agy = bindir / "agy"
             agy.write_text(
                 "#!/usr/bin/env python3\n"
-                "import json\n"
+                "import json, os, sys\n"
+                "if not os.environ.get('HTTPS_PROXY'): sys.exit(13)\n"
                 f"print(json.dumps({{'command':{{'data':{{'groups':[{{'name':'Gemini Models','buckets':[{{'id':'gemini-5h','remaining_fraction':0.75}},{{'id':'gemini-weekly','remaining_fraction':0.4,'reset_time':'{future}'}}]}}]}}}}}}))\n",
                 encoding="utf-8",
             )
             agy.chmod(0o755)
             core = load_core("ubuntu")
-            with patch.dict(os.environ, {"HOME": str(home), "PATH": "/usr/bin:/bin"}):
-                host = {"id": "__local__", "is_local": True}
-                codex_quota = core.read_agent_quota(host, "codex")
-                agy_quota = core.read_agent_quota(host, "agy")
+            proxy = "http://proxy.example.invalid:8080"
+            with patch.dict(os.environ, {"HOME": str(home), "PATH": "/usr/bin:/bin", "USER": "quota-test"}, clear=True):
+                with patch.object(core, "gnome_proxy_settings", return_value={
+                    "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
+                }):
+                    host = {"id": "__local__", "is_local": True}
+                    codex_quota = core.read_agent_quota(host, "codex")
+                    agy_quota = core.read_agent_quota(host, "agy")
             self.assertEqual([item[:2] for item in codex_quota], [(300, 75), (10080, 40)])
             self.assertEqual([item[:2] for item in agy_quota], [(300, 75), (10080, 40)])
             self.assertEqual(dict((mins, days) for mins, _, days in agy_quota)[10080], "3d")

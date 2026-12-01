@@ -1,7 +1,9 @@
 """Persistent configuration and remote session command construction."""
+import ast
 import json
 import hashlib
 import base64
+from functools import lru_cache
 import os
 from pathlib import Path
 import shlex
@@ -1170,6 +1172,83 @@ def parse_cli_json_object(output):
     raise ValueError("CLI output did not contain a JSON object")
 
 
+@lru_cache(maxsize=1)
+def gnome_proxy_settings():
+    """Read manual GNOME proxy settings for child CLIs launched by the desktop app."""
+    def setting(schema, key, default=None):
+        try:
+            raw = subprocess.check_output(
+                ["gsettings", "get", schema, key], stderr=subprocess.DEVNULL, timeout=2,
+            ).decode("utf-8", errors="replace").strip()
+            if raw == "true":
+                return True
+            if raw == "false":
+                return False
+            return ast.literal_eval(raw)
+        except (OSError, subprocess.SubprocessError, ValueError, SyntaxError):
+            return default
+
+    if setting("org.gnome.system.proxy", "mode") != "manual":
+        return {}
+
+    def endpoint(schema):
+        host = setting(schema, "host", "")
+        port = setting(schema, "port", 0)
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            return None
+        if not host or not 0 < port < 65536:
+            return None
+        host = str(host).strip()
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return host, port
+
+    http_endpoint = endpoint("org.gnome.system.proxy.http")
+    https_endpoint = (http_endpoint if setting("org.gnome.system.proxy", "use-same-proxy", True)
+                      else endpoint("org.gnome.system.proxy.https"))
+    auth = ""
+    if setting("org.gnome.system.proxy.http", "use-authentication", False):
+        username = str(setting("org.gnome.system.proxy.http", "authentication-user", "") or "")
+        password = str(setting("org.gnome.system.proxy.http", "authentication-password", "") or "")
+        if username or password:
+            auth = f"{quote(username, safe='')}:{quote(password, safe='')}@"
+
+    def proxy_url(address):
+        return f"http://{auth}{address[0]}:{address[1]}" if address else None
+
+    http_proxy = proxy_url(http_endpoint)
+    https_proxy = proxy_url(https_endpoint)
+    result = {}
+    if http_proxy:
+        result["HTTP_PROXY"] = http_proxy
+    if https_proxy:
+        result["HTTPS_PROXY"] = https_proxy
+    if http_proxy or https_proxy:
+        result["ALL_PROXY"] = https_proxy or http_proxy
+    ignored = setting("org.gnome.system.proxy", "ignore-hosts", [])
+    if isinstance(ignored, (list, tuple)) and ignored:
+        result["NO_PROXY"] = ",".join(str(host) for host in ignored)
+    return result
+
+
+def local_quota_environment():
+    """Preserve process proxies and fill missing values from GNOME's manual proxy."""
+    env = os.environ.copy()
+    configured = gnome_proxy_settings()
+    for upper, lower in (("HTTP_PROXY", "http_proxy"), ("HTTPS_PROXY", "https_proxy"),
+                         ("ALL_PROXY", "all_proxy"), ("NO_PROXY", "no_proxy")):
+        value = env.get(upper) or env.get(lower) or configured.get(upper)
+        if value:
+            env[upper] = env[lower] = value
+    if not env.get("ALL_PROXY"):
+        fallback = env.get("HTTPS_PROXY") or env.get("HTTP_PROXY")
+        if fallback:
+            env["ALL_PROXY"] = env["all_proxy"] = fallback
+    return env
+
+
 
 def read_agent_quota(host, command, directory=None, control_path=None):
     """Read the selected account's limits locally or over SSH without using terminal input."""
@@ -1179,9 +1258,9 @@ def read_agent_quota(host, command, directory=None, control_path=None):
     local = bool(host.get("is_local"))
     cwd = directory if local and directory and Path(directory).is_dir() else None
     if local:
-        # Match remote quota reads: user-installed CLIs are often added to PATH in ~/.bashrc.
-        base = ["/bin/bash", "-l", "-i", "-c"]
-        env = os.environ.copy()
+        # Match Omarchy and preserve desktop proxy variables; login profiles still set the CLI PATH.
+        base = ["/bin/bash", "-l", "-c"]
+        env = local_quota_environment()
     else:
         address, port = ssh_address(host), ssh_port(host)
         if not address or not port:
