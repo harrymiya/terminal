@@ -202,6 +202,41 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
                 title2 = client.unique_session_title("Bash · proj", "b" * 32, [title1])
                 self.assertNotEqual(title1, title2)
 
+    def test_local_host_reconciliation_is_idempotent(self):
+        for platform in ("ubuntu", "omarchy"):
+            with self.subTest(platform=platform):
+                client = load_module(f"{platform}/remote-dev-terminal.py", f"client_{platform}_local_host")
+                local = {"id": "__local__", "name": "本机", "is_local": True}
+                remote = {"id": "remote-1", "name": "build host"}
+                current = [local, dict(local), remote, dict(remote)]
+
+                once = client.with_single_local_host(current, local)
+                twice = client.with_single_local_host(once, local)
+
+                self.assertEqual([host["id"] for host in once], ["__local__", "remote-1"])
+                self.assertEqual([host["id"] for host in twice], ["__local__", "remote-1"])
+
+    def test_restore_only_reports_missing_workspace_as_unrecoverable(self):
+        for platform in ("ubuntu", "omarchy"):
+            with self.subTest(platform=platform):
+                core = load_module(f"{platform}/core.py", f"core_{platform}_restore_missing_workspace")
+                argv, _ = core.ssh_argv(
+                    {"is_local": True}, "/missing/workspace", "bash -l",
+                    session_id="a" * 32, restore_only=True,
+                )
+                self.assertIn("if ! cd --", argv[-1])
+                self.assertIn("会话已不存在，无法恢复", argv[-1])
+
+    def test_local_host_metrics_are_sampled_without_ssh(self):
+        for platform in ("ubuntu", "omarchy"):
+            with self.subTest(platform=platform):
+                metrics = load_module(f"{platform}/host_metrics.py", f"metrics_{platform}_local")
+                with patch.object(metrics.subprocess, "check_output", return_value="RDT_METRICS 64.5 17.25\n") as run:
+                    values = metrics.read_host_metrics({"id": "__local__", "is_local": True})
+                self.assertEqual(values, (64.5, 17.25))
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][:2], ["/bin/bash", "-c"])
+
     def test_refresh_host_shared_inflow_preserves_parallel_instances(self):
         """A second remote session for the same workspace must be restored separately."""
         for platform in ("ubuntu", "omarchy"):

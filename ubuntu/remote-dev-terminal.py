@@ -136,6 +136,22 @@ def unique_session_title(title, session_id, existing_titles):
     return f"{title} · {normalized_id}"
 
 
+def with_single_local_host(hosts, local_host):
+    """Keep the reserved local host exactly once and preserve remote profiles."""
+    result = [local_host]
+    seen_ids = {local_host.get("id")}
+    for host in hosts or []:
+        if not isinstance(host, dict) or host.get("is_local") or host.get("id") == local_host.get("id"):
+            continue
+        host_id = host.get("id")
+        if host_id and host_id in seen_ids:
+            continue
+        if host_id:
+            seen_ids.add(host_id)
+        result.append(host)
+    return result
+
+
 def agent_icon_picker(selected):
     _, catalog = agent_icon_catalog()
     model = Gtk.ListStore(str, str, GdkPixbuf.Pixbuf)
@@ -1166,7 +1182,7 @@ class App(Gtk.Window):
                            "is_local": True, "port": 0, "selected_agent": self.data.get("local_selected_agent", 0),
                            "agents": [dict(agent) for agent in self.data.get("local_agents", self.data.get("agents", DEFAULT_AGENTS))],
                            "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
-        self.data["hosts"].insert(0, self.local_host)
+        self.data["hosts"] = with_single_local_host(self.data["hosts"], self.local_host)
         self.data.setdefault("auto_sync_enabled", False)
         self.data.setdefault("offline_mode", False)
         self.data.setdefault("sync_interval_seconds", 5)
@@ -3264,12 +3280,11 @@ class App(Gtk.Window):
             metrics.pack_start(memory, False, False, 0)
             metrics.pack_start(cpu, False, False, 0)
             content.pack_end(metrics, False, False, 0)
-            if not item.get("is_local"):
-                key = metrics_key(item)
-                self.metrics_rows[key] = (update_memory, update_cpu)
-                values = self.metrics_cache.get(key)
-                update_memory(values[0] if values else None)
-                update_cpu(values[1] if values else None)
+            key = metrics_key(item)
+            self.metrics_rows[key] = (update_memory, update_cpu)
+            values = self.metrics_cache.get(key)
+            update_memory(values[0] if values else None)
+            update_cpu(values[1] if values else None)
             button.add(content)
             row.pack_start(button, True, True, 0)
             if self.edit_mode and not item.get("is_local"):
@@ -4705,9 +4720,10 @@ class App(Gtk.Window):
                         reconciled.append(merged)
                     reconciled_ids = {host.get("id") for host in reconciled}
                     reconciled.extend(dict(host) for host in current_hosts
-                                      if host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
+                                      if not host.get("is_local") and host.get("id") != self.local_host.get("id")
+                                      and host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
                     self.data["dirty_host_profiles"] = sorted(self.dirty_host_profiles)
-                    reconciled.insert(0, self.local_host)
+                    reconciled = with_single_local_host(reconciled, self.local_host)
                     if reconciled != current_hosts:
                         self.data["hosts"] = reconciled
                         self.refresh()
@@ -5301,7 +5317,8 @@ class App(Gtk.Window):
             return
         socket_dir = tempfile.mkdtemp(prefix="rdt-")
         socket_path = os.path.join(socket_dir, "ssh")
-        argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id, control_path=socket_path, restore_only=(shared_item is not None and not attach_or_create))
+        restore_only = shared_item is not None and not attach_or_create
+        argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id, control_path=socket_path, restore_only=restore_only)
         display_name = session_display_name(shared_item, agent) if shared_item else f"{agent['name']} · {directory['name']}"
         existing_titles = [(s.get("item") or {}).get("display_name", s.get("display_name"))
                            for s in self.sessions if s.get("key", ())[:5] == key[:5]]
@@ -5611,6 +5628,10 @@ class App(Gtk.Window):
             if state["closed"]:
                 return
             code = os.waitstatus_to_exitcode(status)
+            if restore_only and code != 255:
+                # Delete server metadata when a reachable host cannot restore it.
+                close.clicked()
+                return
             if code == 255:
                 if state["connected_at"] and time.monotonic() - state["connected_at"] >= 30:
                     state["retry"] = 0

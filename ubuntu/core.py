@@ -761,7 +761,8 @@ def ssh_argv(host, directory, agent, session_id=None, control_path=None, restore
               f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; "
               f"else printf '\\n[提示] 未安装 tmux，断线后无法恢复会话\\n'; exec \"${{SHELL:-/bin/bash}}\" -l -i -c {command}; fi")
     if restore_only:
-        remote = (f"cd -- {directory} && if command -v tmux >/dev/null 2>&1 && tmux has-session -t {name} 2>/dev/null; then "
+        remote = (f"if ! cd -- {directory} 2>/dev/null; then printf '\\n[会话已不存在，无法恢复]\\n'; exit 1; fi; "
+                  f"if command -v tmux >/dev/null 2>&1 && tmux has-session -t {name} 2>/dev/null; then "
                   f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; else printf '\\n[会话已不存在，无法恢复]\\n'; exit 1; fi")
     if host.get("is_local"):
         return ["/bin/bash", "-lc", remote], session_id

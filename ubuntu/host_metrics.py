@@ -42,6 +42,11 @@ def parse_metrics(output):
 
 
 def read_host_metrics(host):
+    if host.get("is_local"):
+        output = subprocess.check_output(["/bin/bash", "-c", REMOTE_COMMAND],
+                                         stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         timeout=12, text=True)
+        return parse_metrics(output)
     address, port = ssh_address(host), ssh_port(host)
     if not address or not port:
         return None

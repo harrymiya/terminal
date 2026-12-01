@@ -20,7 +20,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
-from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, is_missing_remote_session_exit, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, DEFAULT_AGENTS
+from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, DEFAULT_AGENTS
 from version import VERSION
 from host_metrics import metrics_key, read_host_metrics
 from mcp_server import EmbeddedMCPServer
@@ -150,6 +150,22 @@ def unique_session_title(title, session_id, existing_titles):
         if candidate not in existing_titles:
             return candidate
     return f"{title} · {normalized_id}"
+
+
+def with_single_local_host(hosts, local_host):
+    """Keep the reserved local host exactly once and preserve remote profiles."""
+    result = [local_host]
+    seen_ids = {local_host.get("id")}
+    for host in hosts or []:
+        if not isinstance(host, dict) or host.get("is_local") or host.get("id") == local_host.get("id"):
+            continue
+        host_id = host.get("id")
+        if host_id and host_id in seen_ids:
+            continue
+        if host_id:
+            seen_ids.add(host_id)
+        result.append(host)
+    return result
 
 
 def agent_icon_picker(selected):
@@ -1183,7 +1199,7 @@ class App(Gtk.Window):
                            "is_local": True, "port": 0, "selected_agent": self.data.get("local_selected_agent", 0),
                            "agents": [dict(agent) for agent in self.data.get("local_agents", self.data.get("agents", DEFAULT_AGENTS))],
                            "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
-        self.data["hosts"].insert(0, self.local_host)
+        self.data["hosts"] = with_single_local_host(self.data["hosts"], self.local_host)
         self.data.setdefault("auto_sync_enabled", False)
         self.data.setdefault("offline_mode", False)
         self.data.setdefault("sync_interval_seconds", 5)
@@ -3256,12 +3272,11 @@ class App(Gtk.Window):
             metrics.pack_start(memory, False, False, 0)
             metrics.pack_start(cpu, False, False, 0)
             content.pack_end(metrics, False, False, 0)
-            if not item.get("is_local"):
-                key = metrics_key(item)
-                self.metrics_rows[key] = (update_memory, update_cpu)
-                values = self.metrics_cache.get(key)
-                update_memory(values[0] if values else None)
-                update_cpu(values[1] if values else None)
+            key = metrics_key(item)
+            self.metrics_rows[key] = (update_memory, update_cpu)
+            values = self.metrics_cache.get(key)
+            update_memory(values[0] if values else None)
+            update_cpu(values[1] if values else None)
             button.add(content)
             row.pack_start(button, True, True, 0)
             if self.edit_mode and not item.get("is_local"):
@@ -3450,7 +3465,7 @@ class App(Gtk.Window):
             return True
         now = time.monotonic()
         interval = min(max(int(self.data.get("host_metrics_interval_seconds", 5)), 5), 300)
-        hosts = {metrics_key(host): dict(host) for host in self.data["hosts"] if not host.get("is_local")}
+        hosts = {metrics_key(host): dict(host) for host in self.data["hosts"]}
         for key in list(self.metrics_cache):
             if key not in hosts:
                 self.metrics_cache.pop(key, None)
@@ -4651,9 +4666,10 @@ class App(Gtk.Window):
                         reconciled.append(merged)
                     reconciled_ids = {host.get("id") for host in reconciled}
                     reconciled.extend(dict(host) for host in current_hosts
-                                      if host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
+                                      if not host.get("is_local") and host.get("id") != self.local_host.get("id")
+                                      and host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
                     self.data["dirty_host_profiles"] = sorted(self.dirty_host_profiles)
-                    reconciled.insert(0, self.local_host)
+                    reconciled = with_single_local_host(reconciled, self.local_host)
                     if reconciled != current_hosts:
                         self.data["hosts"] = reconciled
                         self.refresh()
@@ -5267,7 +5283,8 @@ class App(Gtk.Window):
             return
         socket_dir = tempfile.mkdtemp(prefix="rdt-")
         socket_path = os.path.join(socket_dir, "ssh")
-        argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id, control_path=socket_path, restore_only=(shared_item is not None and not attach_or_create))
+        restore_only = shared_item is not None and not attach_or_create
+        argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id, control_path=socket_path, restore_only=restore_only)
         display_name = session_display_name(shared_item, agent) if shared_item else f"{agent['name']} · {directory['name']}"
         existing_titles = [(s.get("item") or {}).get("display_name", s.get("display_name"))
                            for s in self.sessions if s.get("key", ())[:5] == key[:5]]
@@ -5577,16 +5594,11 @@ class App(Gtk.Window):
             if state["closed"]:
                 return
             code = os.waitstatus_to_exitcode(status)
-            if shared_item is not None and code == 42:
-                try:
-                    terminal_text = terminal.get_text_format(Vte.Format.TEXT)
-                except (AttributeError, TypeError, ValueError):
-                    terminal_text = ""
-                if is_missing_remote_session_exit(code, terminal_text):
-                    # The remote tmux session was already removed. Delete its
-                    # shared metadata too, so other devices stop restoring it.
-                    close.clicked()
-                    return
+            if restore_only and code != 255:
+                # A reachable host that cannot restore the snapshot has stale
+                # shared metadata (including sessions whose workspace was removed).
+                close.clicked()
+                return
             if code == 255:
                 if state["connected_at"] and time.monotonic() - state["connected_at"] >= 30:
                     state["retry"] = 0
