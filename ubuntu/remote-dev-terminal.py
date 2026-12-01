@@ -321,8 +321,18 @@ def make_developer_quota_indicator():
         update_hourly(hourly_percent)
         update_weekly(weekly_percent)
         reset.set_text(days.removesuffix("d") if days else "--")
+        weekly.set_tooltip_text("周剩余额度" + quota_reset_text(days))
+        reset.set_tooltip_text("周额度重置天数" + quota_reset_text(days))
 
     return row, update
+
+
+def quota_reset_text(days):
+    if not days:
+        return ""
+    if days == "<1d":
+        return "，1天内重置"
+    return f"，{days.removesuffix('d')}天后重置" if days.endswith("d") else f"，{days}后重置"
 
 
 class FloatingSession(Gtk.Window):
@@ -2442,13 +2452,15 @@ class App(Gtk.Window):
         self.tab_header_image_button.set_visible(session.get("image_button") is not None)
         quota = session.get("quota_snapshot")
         if quota is None:
-            quota = (None, None, None)
-        hourly, weekly, minutes = quota
+            quota = (None, None, None, None)
+        quota = tuple(quota) + (None,) * max(0, 4 - len(quota))
+        hourly, weekly, minutes, weekly_days = quota[:4]
         self.update_tab_header_hourly(hourly)
         self.update_tab_header_weekly(weekly)
         period = f"{minutes // 60}小时" if minutes and minutes % 60 == 0 else f"{minutes}分钟" if minutes else "小时"
         self.tab_header_hourly.set_tooltip_text(f"{period}剩余 {'--' if hourly is None else f'{round(hourly)}%'}")
-        self.tab_header_weekly.set_tooltip_text("周剩余 --" if weekly is None else f"周剩余 {round(weekly)}%")
+        weekly_text = "周剩余 --" if weekly is None else f"周剩余 {round(weekly)}%"
+        self.tab_header_weekly.set_tooltip_text(weekly_text + quota_reset_text(weekly_days))
         self.tab_header_quota_box.set_visible(bool(session.get("quota_indicators")))
 
     def _click_tab_header_action(self, action):
@@ -5573,9 +5585,10 @@ class App(Gtk.Window):
             if not kind:
                 return
             minutes, percent, *_ = hourly_quota(result)
-            weekly = next((window[1] for window in result if window[0] == 10080), None)
-            current = (minutes, percent, weekly)
-            session["quota_snapshot"] = (percent, weekly, minutes)
+            weekly_window = next((window for window in result if window[0] == 10080), (10080, None, None))
+            weekly, weekly_days = weekly_window[1:3]
+            current = (minutes, percent, weekly, weekly_days)
+            session["quota_snapshot"] = (percent, weekly, minutes, weekly_days)
             if current == shown_quota:
                 return
             shown_quota = current
@@ -5584,7 +5597,8 @@ class App(Gtk.Window):
             period = f"{minutes // 60}小时" if minutes % 60 == 0 else f"{minutes}分钟"
             remaining = "--" if percent is None else f"{percent}%"
             hourly_img.set_tooltip_text(f"{period}剩余 {remaining}")
-            weekly_img.set_tooltip_text("周剩余 --" if weekly is None else f"周剩余 {weekly}%")
+            weekly_text = "周剩余 --" if weekly is None else f"周剩余 {weekly}%"
+            weekly_img.set_tooltip_text(weekly_text + quota_reset_text(weekly_days))
             if not self.tiled and self.tabs.get_nth_page(self.tabs.get_current_page()) is terminal:
                 self.update_tab_header(terminal)
 

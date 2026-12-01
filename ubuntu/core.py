@@ -1082,58 +1082,92 @@ def quota_remote_command(directory, executable, arguments):
 
 
 def quota_from_codex(message):
-    limits = message.get("result", {}).get("rateLimits", {})
-    now = time.time()
-    result = []
-    for name in ("primary", "secondary"):
-        w = limits.get(name)
-        if isinstance(w, dict) and w.get("windowDurationMins") and w.get("usedPercent") is not None:
-            mins = int(w["windowDurationMins"])
-            percent = max(0, min(100, 100 - int(w["usedPercent"])))
-            resets_at = w.get("resetsAt")
-            days_str = None
-            if resets_at is not None:
-                try:
-                    delta = float(resets_at) - now
-                    if delta >= 86400:
-                        days_str = f"{int(delta // 86400)}d"
-                    elif delta > 0:
-                        days_str = "<1d"
-                except (ValueError, TypeError):
-                    pass
-            result.append((mins, percent, days_str))
-    return result
+    response = message.get("result")
+    if not isinstance(response, dict):
+        return []
+    limit_sets = [response.get("rateLimits")]
+    by_limit_id = response.get("rateLimitsByLimitId")
+    if isinstance(by_limit_id, dict):
+        limit_sets.extend(by_limit_id.values())
+    result = {}
+    for limits in limit_sets:
+        if not isinstance(limits, dict):
+            continue
+        for name in ("primary", "secondary"):
+            window = limits.get(name)
+            if not isinstance(window, dict):
+                continue
+            try:
+                minutes = int(window.get("windowDurationMins"))
+                used = float(window.get("usedPercent"))
+            except (TypeError, ValueError):
+                continue
+            if minutes <= 0:
+                continue
+            percent = max(0, min(100, 100 - int(used)))
+            result.setdefault(minutes, (minutes, percent, quota_reset_days(window.get("resetsAt"))))
+    return [result[minutes] for minutes in sorted(result)]
+
+
+def quota_reset_days(reset_at):
+    """Convert CLI epoch or ISO reset times into a compact days-to-reset value."""
+    if reset_at is None:
+        return None
+    try:
+        try:
+            timestamp = float(reset_at)
+            if timestamp > 100_000_000_000:
+                timestamp /= 1000
+            reset = datetime.fromtimestamp(timestamp, timezone.utc)
+        except (TypeError, ValueError):
+            reset = datetime.fromisoformat(str(reset_at).replace("Z", "+00:00"))
+            if reset.tzinfo is None:
+                reset = reset.replace(tzinfo=timezone.utc)
+        delta = (reset - datetime.now(timezone.utc)).total_seconds()
+        if delta >= 86400:
+            return f"{int(delta // 86400)}d"
+        if delta > 0:
+            return "<1d"
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return None
 
 
 def quota_from_agy(message):
     result = {}
-    for group in message.get("command", {}).get("data", {}).get("groups", []):
+    command = message.get("command", {})
+    data = command.get("data", {}) if isinstance(command, dict) else {}
+    for group in data.get("groups", []) if isinstance(data, dict) else []:
         is_gemini_models = (group.get("name") or "").strip().casefold() == "gemini models"
         for bucket in group.get("buckets", []):
-            name = bucket.get("id", "").lower()
+            name = str(bucket.get("id", bucket.get("bucketId", ""))).lower()
             if "gemini" not in name:
                 continue
             minutes = 10080 if "weekly" in name or "7d" in name else 300 if "5h" in name or "session" in name else None
             if minutes == 10080 and not is_gemini_models:
                 continue
-            value = bucket.get("remaining_fraction")
+            value = bucket.get("remaining_fraction", bucket.get("remainingFraction"))
             if minutes and value is not None:
                 percent = max(0, min(100, int(float(value) * 100)))
-                reset_time_str = bucket.get("reset_time")
-                days_str = None
-                if reset_time_str:
-                    try:
-                        clean_ts = reset_time_str.replace("Z", "+00:00")
-                        dt = datetime.fromisoformat(clean_ts)
-                        delta = (dt - datetime.now(timezone.utc)).total_seconds()
-                        if delta >= 86400:
-                            days_str = f"{int(delta // 86400)}d"
-                        elif delta > 0:
-                            days_str = "<1d"
-                    except Exception:
-                        pass
+                days_str = quota_reset_days(bucket.get("reset_time", bucket.get("resetTime")))
                 result[minutes] = (percent, days_str)
     return [(mins, p, d) for mins, (p, d) in sorted(result.items())]
+
+
+def parse_cli_json_object(output):
+    """Find the first JSON object in CLI output that may include shell startup text."""
+    text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else str(output)
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text, index)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise ValueError("CLI output did not contain a JSON object")
 
 
 
@@ -1145,7 +1179,8 @@ def read_agent_quota(host, command, directory=None, control_path=None):
     local = bool(host.get("is_local"))
     cwd = directory if local and directory and Path(directory).is_dir() else None
     if local:
-        base = ["/bin/bash", "-lc"]
+        # Match remote quota reads: user-installed CLIs are often added to PATH in ~/.bashrc.
+        base = ["/bin/bash", "-l", "-i", "-c"]
         env = os.environ.copy()
     else:
         address, port = ssh_address(host), ssh_port(host)
@@ -1165,7 +1200,7 @@ def read_agent_quota(host, command, directory=None, control_path=None):
             args = base + [quota_remote_command(directory, executable, '-p "/usage" --output-format json')]
         output = subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          env=env, cwd=cwd, timeout=30)
-        return quota_from_agy(json.loads(output[output.index(b"{"):]))
+        return quota_from_agy(parse_cli_json_object(output))
 
     if local:
         args = base + ["exec " + shlex.join([executable, "app-server", "--listen", "stdio://"])]
@@ -1174,7 +1209,7 @@ def read_agent_quota(host, command, directory=None, control_path=None):
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, env=env, cwd=cwd, bufsize=0) as proc:
         try:
-            proc.stdin.write(b'{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal","version":"1.0"}}}\n')
+            proc.stdin.write(b'{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal","title":"Remote Dev Terminal","version":"1.0"}}}\n')
             deadline = time.monotonic() + 15
             pending = b""
             while time.monotonic() < deadline and len(pending) < 1_000_000:
@@ -1215,7 +1250,8 @@ def quota_key(host, command):
 
 
 def hourly_quota(quota):
-    return min((window for window in quota if 0 < window[0] < 1440), default=(300, None))
+    five_hour = next((window for window in quota if window[0] == 300), None)
+    return five_hour or min((window for window in quota if 0 < window[0] < 1440), default=(300, None))
 
 
 def format_quota(quota):
