@@ -477,7 +477,7 @@ RDT_PY
                    $"elif tmux has-session -t {target} 2>/dev/null; then {attach}; " +
                    $"else exit {MissingSessionExitCode}; fi";
         }
-        var inner = $"\"${{SHELL:-/bin/bash}}\" -l -i -c {qAgent}; code=$?; printf \\\"\\n[命令已退出，状态 %s；Shell 仍然可用]\\n\\\" \\\"$code\\\"; exec \\\"${{SHELL:-/bin/bash}}\\\" -l -i";
+        var inner = $"\"${{SHELL:-/bin/bash}}\" -l -i -c {qAgent}; code=$?; printf \\\"\\n[命令已退出，状态 %s；Shell 仍然可用]\\n\\\" \\\"$code\\\"; exec /bin/bash --noprofile --norc -i";
         return $"if command -v tmux >/dev/null 2>&1; then " +
                $"(tmux has-session -t {target} 2>/dev/null || (cd -- {qDirectory} && tmux new-session -d -s {session} -c {qDirectory} {ShellQuote(inner)}) || tmux has-session -t {target} 2>/dev/null) && " +
                $"{attach}; " +
