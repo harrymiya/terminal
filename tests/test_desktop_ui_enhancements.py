@@ -360,9 +360,9 @@ class DesktopThemeBuildTest(unittest.TestCase):
             neon_css = mod.build_theme_css("neon")
             light_css = mod.build_theme_css("light")
             if platform == "ubuntu":
-                self.assertEqual(mod.THEMES["cyberpunk"]["quota_ok"], "#22c55e")
+                self.assertEqual(mod.THEMES["cyberpunk"]["quota_ok"], "#00e676")
                 self.assertEqual(mod.THEMES["light"]["quota_ok"], "#15803d")
-                self.assertIn("background-color: #22c55e", cyber_css)
+                self.assertIn("background-color: #00e676", cyber_css)
             self.assertIn("#00f0ff", cyber_css)
             self.assertIn("#ff2a85", cyber_css)
             self.assertIn("@keyframes neon_breathe", glow_css)
