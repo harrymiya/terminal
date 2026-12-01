@@ -469,7 +469,10 @@ RDT_PY
         var session = "rdt_" + safeId;
         var target = "=" + session;
         var qDirectory = ShellQuote(directory);
-        var qAgent = ShellQuote(WrapAgentCommand(id, agent));
+        var agentScript = WrapAgentCommand(id, agent);
+        var encodedAgentScript = Convert.ToBase64String(Encoding.UTF8.GetBytes(agentScript));
+        var launchCommand = $"bash -lc \"$(printf '%s' {encodedAgentScript} | base64 -d)\"";
+        var persistentShell = ShellQuote("/bin/bash --noprofile --norc -i");
         var attach = $"tmux set-option -t {session} mouse on && printf '%s\\n' {ShellQuote(readyMarker + "T")} && exec tmux attach-session -t {target}";
         if (restoreOnly)
         {
@@ -477,9 +480,10 @@ RDT_PY
                    $"elif tmux has-session -t {target} 2>/dev/null; then {attach}; " +
                    $"else exit {MissingSessionExitCode}; fi";
         }
-        var inner = $"\"${{SHELL:-/bin/bash}}\" -l -i -c {qAgent}; code=$?; printf \\\"\\n[命令已退出，状态 %s；Shell 仍然可用]\\n\\\" \\\"$code\\\"; exec /bin/bash --noprofile --norc -i";
         return $"if command -v tmux >/dev/null 2>&1; then " +
-               $"(tmux has-session -t {target} 2>/dev/null || (cd -- {qDirectory} && tmux new-session -d -s {session} -c {qDirectory} {ShellQuote(inner)}) || tmux has-session -t {target} 2>/dev/null) && " +
+               $"if ! tmux has-session -t {target} 2>/dev/null; then " +
+               $"tmux new-session -d -s {session} -c {qDirectory} {persistentShell} && " +
+               $"tmux send-keys -t {target} {ShellQuote(launchCommand)} C-m; fi && " +
                $"{attach}; " +
                $"else cd -- {qDirectory} && printf '%s\\n' {ShellQuote(readyMarker + "D")} && " +
                $"printf '%s\\n' RDT_TMUX_MISSING && exec \"${{SHELL:-/bin/bash}}\" -l -i; fi";
