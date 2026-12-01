@@ -39,6 +39,21 @@ def load_module(rel_path, name):
 class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
     """Regression tests verifying session deduplication across PC clients."""
 
+    def test_missing_omarchy_restore_deletes_shared_session_metadata(self):
+        core = load_module("omarchy/core.py", "core_omarchy_restore_cleanup")
+        argv, _ = core.ssh_argv(
+            {"address": "127.0.0.1", "port": 22, "username": "dev"},
+            "/home/dev/project", "bash -l",
+            session_id="a" * 32, restore_only=True,
+        )
+        self.assertIn(core.REMOTE_SESSION_MISSING_MARKER, argv[-1])
+        self.assertIn("exit 42", argv[-1])
+        self.assertTrue(core.is_missing_remote_session_exit(
+            42, f"[会话已不存在，无法恢复]{core.REMOTE_SESSION_MISSING_MARKER}"
+        ))
+        self.assertFalse(core.is_missing_remote_session_exit(255, core.REMOTE_SESSION_MISSING_MARKER))
+        self.assertFalse(core.is_missing_remote_session_exit(42, "普通终端输出"))
+
     def test_omarchy_sync_omission_does_not_close_live_or_reconnecting_session(self):
         core = load_module("omarchy/core.py", "core_omarchy_missing_session")
         should_close = core.should_close_missing_shared_session

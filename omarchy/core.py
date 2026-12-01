@@ -813,6 +813,14 @@ else:
     return "python3 -c " + shlex.quote(python)
 
 
+REMOTE_SESSION_MISSING_MARKER = "RDT_REMOTE_SESSION_MISSING"
+
+
+def is_missing_remote_session_exit(exit_code, terminal_text):
+    """Identify the explicit missing-tmux response from a restore-only SSH command."""
+    return exit_code == 42 and REMOTE_SESSION_MISSING_MARKER in (terminal_text or "")
+
+
 def ssh_argv(host, directory, agent, session_id=None, control_path=None, restore_only=False):
     session_id = session_id or uuid.uuid4().hex
     if not session_id or any(c not in "0123456789abcdef" for c in session_id):
@@ -828,7 +836,8 @@ def ssh_argv(host, directory, agent, session_id=None, control_path=None, restore
               f"else printf '\\n[提示] 未安装 tmux，断线后无法恢复会话\\n'; exec \"${{SHELL:-/bin/bash}}\" -l -i -c {command}; fi")
     if restore_only:
         remote = (f"cd -- {directory} && if command -v tmux >/dev/null 2>&1 && tmux has-session -t {name} 2>/dev/null; then "
-                  f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; else printf '\\n[会话已不存在，无法恢复]\\n'; exit 1; fi")
+                  f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; "
+                  f"else printf '\\n[会话已不存在，无法恢复]\\n{REMOTE_SESSION_MISSING_MARKER}\\n'; exit 42; fi")
     options = ["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", "ControlPath=" + control_path] if control_path else []
     address = ssh_address(host)
     port = ssh_port(host)

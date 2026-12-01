@@ -20,7 +20,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
-from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, DEFAULT_AGENTS
+from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, is_missing_remote_session_exit, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, DEFAULT_AGENTS
 from version import VERSION
 from host_metrics import metrics_key, read_host_metrics
 from mcp_server import EmbeddedMCPServer
@@ -5539,6 +5539,16 @@ class App(Gtk.Window):
             if state["closed"]:
                 return
             code = os.waitstatus_to_exitcode(status)
+            if shared_item is not None and code == 42:
+                try:
+                    terminal_text = terminal.get_text_format(Vte.Format.TEXT)
+                except (AttributeError, TypeError, ValueError):
+                    terminal_text = ""
+                if is_missing_remote_session_exit(code, terminal_text):
+                    # The remote tmux session was already removed. Delete its
+                    # shared metadata too, so other devices stop restoring it.
+                    close.clicked()
+                    return
             if code == 255:
                 if state["connected_at"] and time.monotonic() - state["connected_at"] >= 30:
                     state["retry"] = 0
