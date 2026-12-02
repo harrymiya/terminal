@@ -65,6 +65,13 @@ function post(message) {
   if (window.chrome?.webview) window.chrome.webview.postMessage(message);
   else showError('请从 Remote Dev Terminal Windows 程序启动此界面。');
 }
+function copyTerminalSelection(session) {
+  if (!session?.term?.hasSelection()) return false;
+  const text = session.term.getSelection();
+  if (!text) return false;
+  post({ action: 'write-clipboard-text', text });
+  return true;
+}
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
 }
@@ -828,7 +835,7 @@ function renderSessions({ focus = true } = {}) {
     card.className='terminal-card';
     card.classList.toggle('active', s.id === activeSession);
     card.classList.toggle('inactive', !row && !s.floating);
-    card.innerHTML=`<div class="terminal-head"><svg class="terminal-running-outline" aria-hidden="true"><rect x="2.5" y="2.5" width="calc(100% - 5px)" height="calc(100% - 5px)" rx="2"></rect></svg><span class="terminal-card-title agent-label" title="双击重命名"><span class="terminal-card-name">${escapeHtml(s.title)}</span><button class="terminal-close rename-session" title="编辑实例名称">✎</button></span><span class="terminal-quota quota-batteries" hidden></span><span class="terminal-tools"><button type="button" class="terminal-close reconnect-session" title="重新连接 SSH">重新连接</button><button class="terminal-close image-session" title="发送图片或文件">▧</button><button class="terminal-close minimize-session" title="最小化">−</button><button class="terminal-close float-session" title="${s.floating ? '还原到工作区' : '浮动窗口'}">□</button><button class="terminal-close close-session" title="关闭终端">×</button></span></div><div class="terminal-body"></div>`;
+    card.innerHTML=`<div class="terminal-head"><svg class="terminal-running-outline" aria-hidden="true"><rect x="2.5" y="2.5" width="calc(100% - 5px)" height="calc(100% - 5px)" rx="2"></rect></svg><span class="terminal-card-title agent-label" title="双击重命名"><span class="terminal-card-name">${escapeHtml(s.title)}</span><button class="terminal-close rename-session" title="编辑实例名称">✎</button></span><span class="terminal-quota quota-batteries" hidden></span><span class="terminal-tools"><button type="button" class="terminal-close reconnect-session" title="重新连接 SSH">重新连接</button><button type="button" class="terminal-close copy-session" title="复制选中文字；按住 Shift 拖动可选择">⧉</button><button type="button" class="terminal-close image-session" title="发送图片或文件">▧</button><button type="button" class="terminal-close minimize-session" title="最小化">−</button><button type="button" class="terminal-close float-session" title="${s.floating ? '还原到工作区' : '浮动窗口'}">□</button><button type="button" class="terminal-close close-session" title="关闭终端">×</button></span></div><div class="terminal-body"></div>`;
     const head = card.querySelector('.terminal-head');
     const title = card.querySelector('.terminal-card-title');
     const icon = sessionAgentIcon(s);
@@ -838,6 +845,7 @@ function renderSessions({ focus = true } = {}) {
     reconnect.disabled = s.connecting;
     reconnect.textContent = s.connecting ? '连接中…' : '重新连接';
     reconnect.addEventListener('click', () => connectSession(s));
+    card.querySelector('.terminal-close.copy-session').addEventListener('click', () => copyTerminalSelection(s));
     card.querySelector('.terminal-close.close-session').addEventListener('click',()=>closeSession(s.id));
     card.querySelector('.terminal-close.rename-session').addEventListener('click',event=>{event.stopPropagation();renameSession(s);});
     card.querySelector('.terminal-close.rename-session').addEventListener('dblclick',event=>event.stopPropagation());
@@ -1254,9 +1262,9 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
   term.attachCustomKeyEventHandler((event) => {
     const key = String(event.key || '').toLowerCase();
     const copyShortcut = (event.ctrlKey || event.metaKey) && key === 'c';
-    if (event.type !== 'keydown' || !copyShortcut || !term.hasSelection()) return true;
-    const text = term.getSelection();
-    if (text) post({ action: 'write-clipboard-text', text });
+    if (event.type !== 'keydown' || !copyShortcut) return true;
+    if (term.hasSelection()) copyTerminalSelection(session);
+    else if (!event.shiftKey) return true;
     event.preventDefault();
     return false;
   });
