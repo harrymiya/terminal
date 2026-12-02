@@ -340,6 +340,11 @@ body.reader-active .page {
   white-space: nowrap;
 }
 
+#host-select {
+  text-align: center;
+  text-align-last: center;
+}
+
 .toolbar select option,
 #refresh-rate-select option {
   min-height: 48px;
