@@ -60,6 +60,7 @@
     var savedUsername = username;
     try { if (!savedUsername) savedUsername = localStorage.getItem(usernameKey) || ""; } catch (ignore) {}
     document.getElementById("username").value = savedUsername;
+    document.getElementById("ssh-password").value = cachedSshPassword(savedUsername);
     loginMessage.textContent = message || "";
     loginMessage.hidden = !message;
   }
@@ -71,6 +72,7 @@
     resumePanel.hidden = false;
     loginForm.hidden = true;
     document.getElementById("remembered-account").textContent = username;
+    document.getElementById("resume-ssh-password").value = cachedSshPassword(username);
     loginMessage.textContent = message || "";
     loginMessage.hidden = !message;
   }
@@ -89,6 +91,21 @@
   function savedState() {
     try { return JSON.parse(localStorage.getItem(stateKey) || "{}"); }
     catch (ignore) { return {}; }
+  }
+
+  function sshPasswordStorageKey(accountName) {
+    return "rdt-kindle-ssh-password-" + String(accountName || "").toLowerCase();
+  }
+
+  function cachedSshPassword(accountName) {
+    try { return sessionStorage.getItem(sshPasswordStorageKey(accountName)) || ""; }
+    catch (ignore) { return ""; }
+  }
+
+  function rememberSshPassword(accountName, password) {
+    if (!accountName || !password) return;
+    try { sessionStorage.setItem(sshPasswordStorageKey(accountName), password); }
+    catch (ignore) {}
   }
 
   function saveState() {
@@ -369,6 +386,7 @@
     }).then(function (data) {
       token = data.access_token;
       username = data.username || userField.value;
+      rememberSshPassword(username, sshPassword);
       try {
         localStorage.setItem(tokenKey, token);
         localStorage.setItem(usernameKey, username);
@@ -389,9 +407,11 @@
 
   document.getElementById("resume-button").addEventListener("click", function () {
     setMessage(loginMessage, "正在验证账号…");
-    var resumePassword = document.getElementById("resume-ssh-password").value;
+    var resumeField = document.getElementById("resume-ssh-password");
+    var resumePassword = resumeField.value || cachedSshPassword(username);
+    rememberSshPassword(username, resumePassword);
     var saveCredential = resumePassword ? request("/v1/reader/ssh-password", "POST", { password: resumePassword }) : Promise.resolve();
-    document.getElementById("resume-ssh-password").value = "";
+    resumeField.value = "";
     saveCredential.then(function () { return request("/v1/auth/me"); }).then(function (data) {
       username = data.username || username;
       showReader();
@@ -411,7 +431,12 @@
     resumePanel.hidden = true;
     loginForm.hidden = false;
     document.getElementById("username").value = username;
+    document.getElementById("ssh-password").value = cachedSshPassword(username);
     setMessage(loginMessage, "");
+  });
+
+  document.getElementById("username").addEventListener("change", function () {
+    document.getElementById("ssh-password").value = cachedSshPassword(this.value);
   });
 
   hostSelect.addEventListener("change", function () {
