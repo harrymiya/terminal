@@ -353,7 +353,7 @@
       for (var i = 0; i < hosts.length; i += 1) {
         var option = document.createElement("option");
         option.value = hosts[i].id;
-        option.textContent = (hosts[i].name || hosts[i].id) + (hosts[i].username ? " · " + hosts[i].username : "");
+        option.textContent = hosts[i].name || hosts[i].id;
         hostSelect.appendChild(option);
       }
       if (!hosts.length) {
