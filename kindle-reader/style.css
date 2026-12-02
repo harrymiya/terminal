@@ -135,12 +135,6 @@ h3 {
   font-weight: bold;
 }
 
-.toolbar select {
-  min-width: 0;
-  flex: 1 1 auto;
-  padding: 6px 8px;
-}
-
 .session-view h2 {
   overflow-wrap: anywhere;
 }
@@ -320,8 +314,7 @@ body.reader-active .page {
   padding: 0 0 6px;
 }
 
-.toolbar select,
-.session-select-button,
+.reader-picker-button,
 #refresh-button {
   width: 100%;
   min-height: 48px;
@@ -333,32 +326,19 @@ body.reader-active .page {
   color: #111;
 }
 
-.toolbar select {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-#host-select {
-  text-align: center;
-  text-align-last: center;
-}
-
-.toolbar select option,
 #refresh-rate-select option {
   min-height: 48px;
   height: 48px;
   padding: 10px 8px;
 }
 
-.session-picker {
+.reader-picker {
   position: relative;
   width: 100%;
   min-width: 0;
 }
 
-.session-select-button {
+.reader-picker-button {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -367,12 +347,12 @@ body.reader-active .page {
   cursor: pointer;
 }
 
-.session-select-button:disabled {
+.reader-picker-button:disabled {
   color: #555;
   cursor: default;
 }
 
-#session-select-label {
+.reader-picker-label {
   display: block;
   flex: 1 1 auto;
   min-width: 0;
@@ -381,11 +361,11 @@ body.reader-active .page {
   white-space: nowrap;
 }
 
-.session-picker-arrow {
+.reader-picker-arrow {
   flex: 0 0 auto;
 }
 
-.session-options {
+.reader-picker-options {
   position: fixed;
   z-index: 50;
   display: grid;
@@ -400,7 +380,7 @@ body.reader-active .page {
   -webkit-overflow-scrolling: touch;
 }
 
-.session-option {
+.reader-picker-option {
   display: block;
   width: 100%;
   min-width: 0;
@@ -413,20 +393,25 @@ body.reader-active .page {
   text-align: left;
 }
 
-.session-option:last-child {
+.reader-picker-option:last-child {
   border-bottom: 0;
 }
 
-.session-option[aria-selected="true"] {
+.reader-picker-option[aria-selected="true"] {
   font-weight: bold;
   background: #eee;
 }
 
-.session-option-label {
+.reader-picker-option-label {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+#host-picker .reader-picker-label,
+#host-picker .reader-picker-option {
+  text-align: center;
 }
 
 #refresh-button {

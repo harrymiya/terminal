@@ -76,13 +76,19 @@
 
     <section id="reader-panel" class="reader-panel" hidden>
       <div class="toolbar">
-        <select id="host-select" aria-label="主机"></select>
-        <div id="session-picker" class="session-picker">
-          <button id="session-select-button" class="session-select-button" type="button" aria-label="选择会话" aria-haspopup="listbox" aria-controls="session-options" aria-expanded="false" disabled>
-            <span id="session-select-label">选择会话</span>
-            <span class="session-picker-arrow" aria-hidden="true">▾</span>
+        <div id="host-picker" class="reader-picker">
+          <button class="reader-picker-button" type="button" aria-label="选择主机" aria-haspopup="listbox" aria-controls="host-options" aria-expanded="false" disabled>
+            <span class="reader-picker-label">选择主机</span>
+            <span class="reader-picker-arrow" aria-hidden="true">▾</span>
           </button>
-          <div id="session-options" class="session-options" role="listbox" aria-label="会话" hidden></div>
+          <div id="host-options" class="reader-picker-options" role="listbox" aria-label="主机" hidden></div>
+        </div>
+        <div id="session-picker" class="reader-picker">
+          <button class="reader-picker-button" type="button" aria-label="选择会话" aria-haspopup="listbox" aria-controls="session-options" aria-expanded="false" disabled>
+            <span class="reader-picker-label">选择会话</span>
+            <span class="reader-picker-arrow" aria-hidden="true">▾</span>
+          </button>
+          <div id="session-options" class="reader-picker-options" role="listbox" aria-label="会话" hidden></div>
         </div>
         <button id="refresh-button" class="plain-button" type="button">刷新</button>
       </div>

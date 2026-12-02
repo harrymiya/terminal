@@ -34,11 +34,6 @@
   var refreshRateSelect = document.getElementById("refresh-rate-select");
   var historyLimitSelect = document.getElementById("history-limit-select");
   var inputVisibleSwitch = document.getElementById("input-visible-switch");
-  var hostSelect = document.getElementById("host-select");
-  var sessionPicker = document.getElementById("session-picker");
-  var sessionSelectButton = document.getElementById("session-select-button");
-  var sessionSelectLabel = document.getElementById("session-select-label");
-  var sessionOptions = document.getElementById("session-options");
   var terminalOutput = document.getElementById("terminal-output");
   var terminalScrollbar = document.getElementById("terminal-scrollbar");
   var terminalScrollThumb = document.getElementById("terminal-scroll-thumb");
@@ -204,74 +199,72 @@
     return item.display_name || [item.directory_name, item.agent_name].filter(Boolean).join(" · ") || "未命名会话";
   }
 
-  function closeSessionOptions(restoreFocus) {
-    sessionOptions.hidden = true;
-    sessionSelectButton.setAttribute("aria-expanded", "false");
-    sessionPicker.classList.remove("is-open");
-    if (restoreFocus) sessionSelectButton.focus();
-  }
+  function createReaderPicker(id, emptyTitle, itemTitle, selectItem) {
+    var picker = document.getElementById(id);
+    var button = picker.querySelector(".reader-picker-button");
+    var buttonLabel = picker.querySelector(".reader-picker-label");
+    var menu = picker.querySelector(".reader-picker-options");
+    var name = menu.getAttribute("aria-label");
 
-  function positionSessionOptions() {
-    if (sessionOptions.hidden) return;
-    var anchor = sessionPicker.getBoundingClientRect();
-    var viewportWidth = Math.max(0, window.innerWidth - 32);
-    var viewportHeight = Math.max(0, window.innerHeight - 16);
-    sessionOptions.style.left = "-10000px";
-    sessionOptions.style.top = "0px";
-    sessionOptions.style.maxWidth = viewportWidth + "px";
-    sessionOptions.style.maxHeight = Math.min(viewportHeight, Math.max(160, window.innerHeight * 0.65)) + "px";
-    sessionOptions.style.width = "max-content";
-    var menuWidth = Math.min(Math.max(anchor.width, sessionOptions.scrollWidth), viewportWidth);
-    sessionOptions.style.width = menuWidth + "px";
-    var left = Math.min(Math.max(16, anchor.right - menuWidth), window.innerWidth - menuWidth - 16);
-    var maxHeight = Math.min(viewportHeight, Math.max(160, window.innerHeight * 0.65));
-    var menuHeight = Math.min(sessionOptions.scrollHeight, maxHeight);
-    var top = anchor.bottom + 4;
-    if (top + menuHeight > window.innerHeight - 8) top = Math.max(8, anchor.top - menuHeight - 4);
-    sessionOptions.style.left = left + "px";
-    sessionOptions.style.top = top + "px";
-  }
+    function close(restoreFocus) {
+      menu.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+      if (restoreFocus) button.focus();
+    }
 
-  function openSessionOptions() {
-    if (sessionSelectButton.disabled) return;
-    sessionOptions.hidden = false;
-    sessionSelectButton.setAttribute("aria-expanded", "true");
-    sessionPicker.classList.add("is-open");
-    positionSessionOptions();
-  }
+    function position() {
+      if (menu.hidden) return;
+      var anchor = picker.getBoundingClientRect();
+      var viewportWidth = Math.max(0, window.innerWidth - 32);
+      var viewportHeight = Math.max(0, window.innerHeight - 16);
+      var maxHeight = Math.min(viewportHeight, Math.max(160, window.innerHeight * 0.65));
+      menu.style.left = "-10000px";
+      menu.style.top = "0px";
+      menu.style.maxWidth = viewportWidth + "px";
+      menu.style.maxHeight = maxHeight + "px";
+      menu.style.width = "max-content";
+      var menuWidth = Math.min(Math.max(anchor.width, menu.scrollWidth), viewportWidth);
+      menu.style.width = menuWidth + "px";
+      var left = Math.min(Math.max(16, anchor.right - menuWidth), window.innerWidth - menuWidth - 16);
+      var menuHeight = Math.min(menu.scrollHeight, maxHeight);
+      var top = anchor.bottom + 4;
+      if (top + menuHeight > window.innerHeight - 8) top = Math.max(8, anchor.top - menuHeight - 4);
+      menu.style.left = left + "px";
+      menu.style.top = top + "px";
+    }
 
-  function renderSessionOptions() {
-    var selected = currentSession();
-    sessionOptions.innerHTML = "";
-    sessionOptions.hidden = true;
-    sessionSelectButton.disabled = !sessions.length;
-    sessionSelectLabel.textContent = selected ? sessionTitle(selected) : "此主机没有共享会话";
-    sessionSelectButton.title = selected ? sessionTitle(selected) : "此主机没有共享会话";
-    sessionSelectButton.setAttribute("aria-label", selected ? "会话：" + sessionTitle(selected) : "选择会话");
-    sessionSelectButton.setAttribute("aria-expanded", "false");
-    sessionPicker.classList.remove("is-open");
-    for (var i = 0; i < sessions.length; i += 1) {
-      (function (item) {
+    function open() {
+      if (button.disabled) return;
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      position();
+    }
+
+    function render(items, selected) {
+      close(false);
+      menu.innerHTML = "";
+      button.disabled = !items.length;
+      var title = selected ? itemTitle(selected) : emptyTitle;
+      buttonLabel.textContent = title;
+      button.title = title;
+      button.setAttribute("aria-label", selected ? name + "：" + title : "选择" + name);
+      items.forEach(function (item) {
         var option = document.createElement("button");
         var label = document.createElement("span");
         option.type = "button";
-        option.className = "session-option";
+        option.className = "reader-picker-option";
         option.setAttribute("role", "option");
-        option.setAttribute("aria-selected", item.id === activeSessionId ? "true" : "false");
-        label.className = "session-option-label";
-        label.textContent = sessionTitle(item);
-        option.title = sessionTitle(item);
+        option.setAttribute("aria-selected", item === selected ? "true" : "false");
+        label.className = "reader-picker-option-label";
+        label.textContent = itemTitle(item);
+        option.title = label.textContent;
         option.appendChild(label);
         option.addEventListener("click", function () {
-          closeSessionOptions(false);
-          if (activeSessionId === item.id) return;
-          stopConnection();
-          activeSessionId = item.id;
-          saveState();
-          renderCurrentSession();
+          close(true);
+          if (item !== selected) selectItem(item);
         });
         option.addEventListener("keydown", function (event) {
-          var options = sessionOptions.querySelectorAll("[role='option']");
+          var options = menu.querySelectorAll("[role='option']");
           var optionIndex = Array.prototype.indexOf.call(options, option);
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
@@ -279,12 +272,41 @@
             options[nextIndex].focus();
           } else if (event.key === "Escape") {
             event.preventDefault();
-            closeSessionOptions(true);
+            close(true);
           }
         });
-        sessionOptions.appendChild(option);
-      }(sessions[i]));
+        menu.appendChild(option);
+      });
     }
+
+    button.addEventListener("click", function () {
+      if (menu.hidden) open();
+      else close(false);
+    });
+    button.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowDown" && menu.hidden) {
+        event.preventDefault();
+        open();
+        var firstOption = menu.querySelector("[role='option']");
+        if (firstOption) firstOption.focus();
+      } else if (event.key === "Escape" && !menu.hidden) {
+        event.preventDefault();
+        close(true);
+      }
+    });
+    document.addEventListener("click", function (event) {
+      if (!picker.contains(event.target)) close(false);
+    });
+
+    return { render: render, position: position };
+  }
+
+  function renderSessionOptions() {
+    sessionPicker.render(sessions, currentSession());
+  }
+
+  function currentHost() {
+    return hosts.filter(function (host) { return host.id === activeHostId; })[0];
   }
 
   function renderCurrentSession() {
@@ -295,16 +317,8 @@
   }
 
   function loadSessions() {
-    var host = hosts[hostSelect.selectedIndex];
-    if (!host) {
-      stopConnection();
-      sessions = [];
-      renderSessionOptions();
-      terminalOutput.textContent = "账号下没有可用主机。";
-      return Promise.resolve();
-    }
-    if (activeHostId && activeHostId !== host.id) stopConnection();
-    activeHostId = host.id;
+    var host = currentHost();
+    if (!host) return Promise.resolve();
     var previousSessionId = activeSessionId;
     setMessage(readerMessage, "");
     var path = "/v1/hosts/" + encodeURIComponent(host.id) + "/users/" + encodeURIComponent(host.username || "") + "/sessions";
@@ -349,14 +363,8 @@
       hosts.sort(function (a, b) {
         return String(a.name || "").localeCompare(String(b.name || ""));
       });
-      hostSelect.innerHTML = "";
-      for (var i = 0; i < hosts.length; i += 1) {
-        var option = document.createElement("option");
-        option.value = hosts[i].id;
-        option.textContent = hosts[i].name || hosts[i].id;
-        hostSelect.appendChild(option);
-      }
       if (!hosts.length) {
+        hostPicker.render(hosts);
         stopConnection();
         activeHostId = "";
         activeSessionId = "";
@@ -367,9 +375,9 @@
       }
       var state = savedState();
       var preferredHostId = activeHostId || (state.username === username ? state.host_id : "");
-      var preferredIndex = hosts.map(function (host) { return host.id; }).indexOf(preferredHostId);
-      hostSelect.selectedIndex = preferredIndex >= 0 ? preferredIndex : 0;
-      activeHostId = hosts[hostSelect.selectedIndex].id;
+      var host = hosts.filter(function (item) { return item.id === preferredHostId; })[0] || hosts[0];
+      activeHostId = host.id;
+      hostPicker.render(hosts, host);
       return loadSessions();
     }).catch(function (error) {
       if (error.status === 401) {
@@ -511,7 +519,7 @@
 
   function connectSession() {
     if (connecting || connectionId) return;
-    var host = hosts[hostSelect.selectedIndex];
+    var host = currentHost();
     var session = currentSession();
     if (!host || !session) return;
     connecting = true;
@@ -625,12 +633,22 @@
     try { localStorage.setItem(inputVisibleKey, showTerminalInput ? "true" : "false"); } catch (ignore) {}
   });
 
-  hostSelect.addEventListener("change", function () {
+  var hostPicker = createReaderPicker("host-picker", "没有可用主机", function (host) {
+    return host.name || host.id;
+  }, function (host) {
     stopConnection();
-    activeHostId = hosts[hostSelect.selectedIndex] ? hosts[hostSelect.selectedIndex].id : "";
+    activeHostId = host.id;
     activeSessionId = "";
+    hostPicker.render(hosts, host);
     saveState();
     loadSessions();
+  });
+
+  var sessionPicker = createReaderPicker("session-picker", "此主机没有共享会话", sessionTitle, function (session) {
+    stopConnection();
+    activeSessionId = session.id;
+    saveState();
+    renderCurrentSession();
   });
 
   document.getElementById("refresh-button").addEventListener("click", function () {
@@ -638,24 +656,10 @@
     loadHosts();
   });
 
-  sessionSelectButton.addEventListener("click", function () {
-    if (sessionOptions.hidden) openSessionOptions();
-    else closeSessionOptions(false);
-  });
-  sessionSelectButton.addEventListener("keydown", function (event) {
-    if (event.key === "ArrowDown" && sessionOptions.hidden) {
-      event.preventDefault();
-      openSessionOptions();
-      var firstOption = sessionOptions.querySelector("[role='option']");
-      if (firstOption) firstOption.focus();
-    }
-  });
-  document.addEventListener("click", function (event) {
-    if (!sessionPicker.contains(event.target)) closeSessionOptions(false);
-  });
   function handleReaderViewportChange() {
     updateReaderViewportHeight();
-    positionSessionOptions();
+    hostPicker.position();
+    sessionPicker.position();
     updateTerminalScrollbar();
   }
   window.addEventListener("resize", handleReaderViewportChange);
