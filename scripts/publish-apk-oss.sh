@@ -9,9 +9,8 @@ PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 source "$SCRIPT_DIR/wish-apk-background.sh"
 trap 'wish_cleanup >/dev/null 2>&1 || true' EXIT
 
-VERSION_CODE="$(awk '/^[[:space:]]*versionCode[[:space:]]*=/ { gsub(/[^0-9]/, "", $0); print; exit }' "$PROJECT_ROOT/android/app/build.gradle.kts")"
-VERSION_NAME="$(awk -F'"' '/^[[:space:]]*versionName[[:space:]]*=/ { print $2; exit }' "$PROJECT_ROOT/android/app/build.gradle.kts")"
-APK_PATH="${1:-$PROJECT_ROOT/dist/RemoteDevTerminal-${VERSION_NAME}-debug.apk}"
+source "$SCRIPT_DIR/apk-build-info.sh"
+apk_load_build "${1:-}"
 BUCKET="${APK_OSS_BUCKET:-ruixinjiankang-remote-dev-terminal}"
 ENDPOINT="${APK_OSS_ENDPOINT:-oss-cn-wulanchabu.aliyuncs.com}"
 DOWNLOAD_HOST="${APK_WISH_DOWNLOAD_HOST:-rxapp.ruixinjiankang.com.cn}"
@@ -31,8 +30,8 @@ wish_stage_file "$APK_PATH" "$REMOTE_APK"
 wish_start_task publish \
   --apk "$REMOTE_APK" --bucket "$BUCKET" --endpoint "$ENDPOINT" \
   --download-host "$DOWNLOAD_HOST" --version-code "$VERSION_CODE" \
-  --version-name "$VERSION_NAME" --update-log "$UPDATE_LOG"
+  --version-name "$VERSION_NAME" --build-time "$BUILD_TIME" --sha256 "$APK_SHA256" --update-log "$UPDATE_LOG"
 wish_start_task verify --download-host "$DOWNLOAD_HOST" \
-  --version-code "$VERSION_CODE" --version-name "$VERSION_NAME"
+  --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --sha256 "$APK_SHA256"
 printf '[terminal-apk] Fixed Wish HTTPS manifest: https://%s/downloads/remote-dev-terminal/version.json\n' "$DOWNLOAD_HOST"
 printf '[terminal-apk] Fixed Wish HTTPS APK: https://%s/downloads/remote-dev-terminal/RemoteDevTerminal.apk\n' "$DOWNLOAD_HOST"

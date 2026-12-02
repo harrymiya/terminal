@@ -25,7 +25,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, SshTerminalSession> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject> _sessionHosts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _mcpCalls = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<(string Address, int Port)>> _sshEndpointCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<(string Address, int Port, DateTime ExpiresAt)>> _sshEndpointCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _announcedSshEndpoints = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private McpServer? _mcpServer;
@@ -122,6 +122,21 @@ public partial class MainWindow : Window
         try
         {
             var config = ConfigStore.Load();
+            if (config["local_host"] is not JsonObject)
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                config["local_host"] = new JsonObject
+                {
+                    ["id"] = "__local__",
+                    ["name"] = "本机",
+                    ["username"] = Environment.UserName,
+                    ["is_local"] = true,
+                    ["selected_agent"] = 0,
+                    ["agents"] = config["agents"]?.DeepClone(),
+                    ["directories"] = new JsonArray(new JsonObject { ["name"] = "用户目录", ["path"] = home }),
+                    ["hidden"] = false
+                };
+            }
             if (config["hosts"] is JsonArray hosts)
             {
                 foreach (var node in hosts.OfType<JsonObject>())
@@ -144,6 +159,19 @@ public partial class MainWindow : Window
         var previousConfig = ConfigStore.Load();
         var node = JsonNode.Parse(message.GetProperty("config").GetRawText()) as JsonObject
             ?? throw new InvalidDataException("收到的配置格式无效。");
+        if (Bool(node, "offline_mode") != Bool(previousConfig, "offline_mode"))
+        {
+            if (Bool(node, "offline_mode")) ConfigStore.ActivateOffline();
+            else ConfigStore.ActivateLastAccount();
+            var target = ConfigStore.Load();
+            target["offline_mode"] = Bool(node, "offline_mode");
+            if (Text(target, "sync_url").Length == 0) target["sync_url"] = Text(node, "sync_url");
+            ConfigStore.Save(target);
+            Send(new { type = "saved" });
+            SendConfig();
+            ConfigureSyncTimer();
+            return;
+        }
         if (node["hosts"] is JsonArray hosts)
         {
             var previousHosts = (previousConfig["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
@@ -205,7 +233,7 @@ public partial class MainWindow : Window
         ConfigureSyncTimer();
         if ((StringSet(node["dirty_workspaces"]).Count > 0
                 || StringSet(node["dirty_host_profiles"]).Count > 0
-                || Bool(node, "agents_dirty"))
+                || StringSet(node["dirty_agent_hosts"]).Count > 0)
             && Bool(node, "auto_sync_enabled")
             && !Bool(node, "offline_mode")
             && Text(node, "sync_token").Length > 0)
@@ -240,13 +268,14 @@ public partial class MainWindow : Window
         var workspace = message.GetProperty("workspace");
         var agent = message.GetProperty("agent");
         var username = Text(host, "username");
-        var (address, port) = ResolveSshEndpoint(host, forceReprobe);
-        Send(new { type = "endpoint-selected", id, attempt, address, port });
+        var isLocal = host.TryGetProperty("is_local", out var localValue) && localValue.ValueKind == JsonValueKind.True;
+        var (address, port) = isLocal ? ("本机", 0) : ResolveSshEndpoint(host, forceReprobe);
+        if (!isLocal) Send(new { type = "endpoint-selected", id, attempt, address, port });
 
         var session = new SshTerminalSession(id);
         var hostNode = JsonNode.Parse(host.GetRawText()) as JsonObject ?? new JsonObject();
         _sessionHosts[id] = hostNode;
-        var savedPassword = currentHost is not null ? ReadHostPassword(Text(currentHost, "credential_id"), username) : "";
+        var savedPassword = !isLocal && currentHost is not null ? ReadHostPassword(Text(currentHost, "credential_id"), username) : "";
         session.DataReceived += bytes => Dispatcher.BeginInvoke(() =>
         {
             if (_sessions.TryGetValue(id, out var current) && ReferenceEquals(current, session))
@@ -271,8 +300,11 @@ public partial class MainWindow : Window
         _sessions[id] = session;
         try
         {
-            session.Start(username, address, port, Text(workspace, "path"), Text(agent, "command"),
-                Number(message, "cols", 100), Number(message, "rows", 30), savedPassword, restoreOnly);
+            if (isLocal)
+                session.StartLocal(Text(workspace, "path"), Text(agent, "command"), Number(message, "cols", 100), Number(message, "rows", 30));
+            else
+                session.Start(username, address, port, Text(workspace, "path"), Text(agent, "command"),
+                    Number(message, "cols", 100), Number(message, "rows", 30), savedPassword, restoreOnly);
         }
         catch
         {
@@ -303,7 +335,7 @@ public partial class MainWindow : Window
         _sessionHosts.TryGetValue(id, out var host);
         _sessionHosts.Remove(id);
         session.Dispose();
-        if (terminateRemote && host is not null)
+        if (terminateRemote && host is not null && !Bool(host, "is_local"))
         {
             var hostClone = Clone(host);
             var remoteCommand = SshTerminalSession.BuildCloseRemoteSessionCommand(id);
@@ -350,8 +382,10 @@ public partial class MainWindow : Window
                 var root = document.RootElement;
                 var token = Text(root, "access_token");
                 if (token.Length == 0) throw new InvalidDataException("同步服务没有返回登录令牌。");
-                config = ReloadSyncConfig(url);
                 var account = Text(root, "username");
+                ConfigStore.ActivateAccount(account);
+                config = ConfigStore.Load();
+                config["sync_url"] = url;
                 CredentialStore.Write("RemoteDevTerminal:sync:" + account.ToLowerInvariant(), account, password);
                 config["sync_token"] = token;
                 config["sync_username"] = account;
@@ -411,25 +445,24 @@ public partial class MainWindow : Window
             var token = syncToken = Text(config, "sync_token");
             if (url.Length == 0 || token.Length == 0) throw new InvalidOperationException("请先填写同步服务地址并登录账号。");
             var syncResult = await SynchronizeAccountAsync(config, url, token).ConfigureAwait(false);
+            var remoteTheme = "";
             try
             {
                 var pref = ParseObject(await SyncRequestAsync(url + "/v1/preferences", "GET", token, null).ConfigureAwait(false));
-                var remoteTheme = Text(pref, "theme");
-                if (remoteTheme.Length > 0)
-                {
-                    var latest = ConfigStore.Load();
-                    if (Text(latest, "theme") != remoteTheme)
-                    {
-                        latest["theme"] = remoteTheme;
-                        ConfigStore.Save(latest);
-                    }
-                }
+                remoteTheme = Text(pref, "theme");
             }
             catch { }
             if (_disposed || Dispatcher.HasShutdownStarted) return;
             await Dispatcher.InvokeAsync(() =>
             {
                 if (_disposed) return;
+                var latest = ConfigStore.Load();
+                if (Bool(latest, "offline_mode") || SyncServiceUrl(latest) != url || Text(latest, "sync_token") != token) return;
+                if (remoteTheme.Length > 0 && Text(latest, "theme") != remoteTheme)
+                {
+                    latest["theme"] = remoteTheme;
+                    ConfigStore.Save(latest);
+                }
                 if (manual) Send(new { type = "sync-auth-result", success = true, manual = true, message = "主机、Agent、工作区和共享会话已同步。" });
                 SendConfig();
                 Send(new { type = "sync-sessions", hosts = syncResult.SyncedSessions, remapped_hosts = syncResult.RemappedHostIds });
@@ -603,11 +636,16 @@ public partial class MainWindow : Window
         {
             var config = ConfigStore.Load();
             var hostList = config["hosts"] as JsonArray;
-            var host = hostList?.OfType<JsonObject>().FirstOrDefault(item => Text(item, "id") == Text(config, "current_host_id")) ?? hostList?.OfType<JsonObject>().FirstOrDefault();
+            var localHost = config["local_host"] as JsonObject;
+            var host = Text(config, "current_host_id") == Text(localHost ?? new JsonObject(), "id") && localHost is not null
+                ? localHost
+                : hostList?.OfType<JsonObject>().FirstOrDefault(item => Text(item, "id") == Text(config, "current_host_id"))
+                    ?? localHost
+                    ?? hostList?.OfType<JsonObject>().FirstOrDefault();
             if (host is null) return;
             var hostId = Text(host, "id");
             var hostAgents = host["agents"] as JsonArray;
-            var agents = hostAgents is { Count: > 0 } ? hostAgents : config["agents"] as JsonArray ?? new JsonArray();
+            var agents = hostAgents ?? config["agents"] as JsonArray ?? new JsonArray();
             using var throttle = new SemaphoreSlim(4);
             var jobs = agents.OfType<JsonObject>().Select(async agent =>
             {
@@ -715,8 +753,9 @@ public partial class MainWindow : Window
 
     private async Task<JsonArray?> ReadCodexQuotaAsync(JsonObject host, string executable)
     {
-        var remote = BuildQuotaCommand(executable, "app-server --listen stdio://");
-        var start = CreateSshStartInfo(host, remote);
+        var start = Bool(host, "is_local")
+            ? CreateLocalAgentCommandStartInfo(executable, "app-server --listen stdio://")
+            : CreateSshStartInfo(host, BuildQuotaCommand(executable, "app-server --listen stdio://"));
         using var process = new Process { StartInfo = start };
         if (!process.Start()) return null;
         _ = process.StandardError.ReadToEndAsync();
@@ -823,25 +862,14 @@ public partial class MainWindow : Window
 
     private async Task<(JsonObject SyncedSessions, JsonObject RemappedHostIds)> SynchronizeAccountAsync(JsonObject config, string url, string token)
     {
+        var initialHostSettings = HostSettingsSnapshot(config);
         using var me = JsonDocument.Parse(await SyncRequestAsync(url + "/v1/auth/me", "GET", token, null).ConfigureAwait(false));
         var username = Text(me.RootElement, "username");
         var account = username.Trim().ToLowerInvariant();
         config["sync_username"] = username;
         config["sync_is_admin"] = me.RootElement.TryGetProperty("is_admin", out var isAdmin) && isAdmin.ValueKind == JsonValueKind.True;
-        var previousAgents = (config["agents"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Select(Clone).ToList();
-        var initialAgentsJson = (config["agents"] as JsonArray)?.ToJsonString() ?? "[]";
-        var syncedAgents = await SyncAgentsAsync(config, url, token, username).ConfigureAwait(false);
-        foreach (var host in (config["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-        {
-            var oldIndex = Int(host["selected_agent"], 0);
-            if (oldIndex < 0 || oldIndex >= previousAgents.Count) continue;
-            var command = Text(previousAgents[oldIndex], "command");
-            var newIndex = syncedAgents.OfType<JsonObject>().ToList().FindIndex(agent => Text(agent, "command") == command);
-            if (newIndex >= 0) host["selected_agent"] = newIndex;
-        }
-        config["agents"] = syncedAgents;
-
         var dirtyHosts = StringSet(config["dirty_host_profiles"]);
+        var dirtyAgents = StringSet(config["dirty_agent_hosts"]);
         var deletedHosts = StringSet(config["deleted_host_profiles"]);
         foreach (var hostId in deletedHosts)
             await SyncRequestAsync(url + "/v1/hosts/" + Uri.EscapeDataString(hostId), "DELETE", token, null).ConfigureAwait(false);
@@ -859,6 +887,7 @@ public partial class MainWindow : Window
         var mergedHosts = new JsonArray();
         var matchedProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var initialDirsByHostId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var initialAgentsByHostId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var originalHostIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var remappedHostIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var syncedSessionsByHost = new Dictionary<string, JsonArray>(StringComparer.OrdinalIgnoreCase);
@@ -870,25 +899,28 @@ public partial class MainWindow : Window
             var id = Text(host, "id");
             profileById.TryGetValue(id, out var remote);
             var isDirty = dirtyHosts.Contains(id);
-            if (remote is null && !isDirty && deletedProfileById.TryGetValue(id, out var tombstone))
+            if (remote is null && !isDirty)
             {
-                var canonicalFromTombstone = Text(tombstone, "canonical_id");
-                if (canonicalFromTombstone.Length > 0 && profileById.TryGetValue(canonicalFromTombstone, out var canonicalRemote))
+                if (deletedProfileById.TryGetValue(id, out var tombstone))
                 {
-                    host["id"] = canonicalFromTombstone;
-                    originalHostIds[canonicalFromTombstone] = id;
-                    remappedHostIds[id] = canonicalFromTombstone;
-                    var dirtyWorkspaces = StringSet(config["dirty_workspaces"]);
-                    if (dirtyWorkspaces.Remove(id))
-                    {
-                        dirtyWorkspaces.Add(canonicalFromTombstone);
-                        config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
-                    }
-                    remote = canonicalRemote;
+                    if (!profileById.TryGetValue(Text(tombstone, "canonical_id"), out remote)) continue;
                 }
                 else
                 {
-                    continue;
+                    remote = FindLegacyHostProfile(host, profileById.Values);
+                }
+                if (remote is not null)
+                {
+                    var canonicalId = Text(remote, "id");
+                    host["id"] = canonicalId;
+                    originalHostIds[canonicalId] = id;
+                    remappedHostIds[id] = canonicalId;
+                    var dirtyWorkspaces = StringSet(config["dirty_workspaces"]);
+                    if (dirtyWorkspaces.Remove(id))
+                    {
+                        dirtyWorkspaces.Add(canonicalId);
+                        config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
+                    }
                 }
             }
             if (remote is null || isDirty)
@@ -910,7 +942,7 @@ public partial class MainWindow : Window
                             config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
                         }
                     }
-                    if (profileById.TryGetValue(newId, out var canonicalProfile)) remote = canonicalProfile;
+                    remote = JsonNode.Parse(canonical.GetRawText()) as JsonObject;
                     dirtyHosts.Remove(id);
                 }
             }
@@ -923,7 +955,12 @@ public partial class MainWindow : Window
             var hostIdNow = Text(host, "id");
             if (mergedHosts.OfType<JsonObject>().Any(h => string.Equals(Text(h, "id"), hostIdNow, StringComparison.OrdinalIgnoreCase)))
                 continue;
+            var selectedAgentCommand = SelectedAgentCommand(host, config);
+            initialAgentsByHostId[hostIdNow] = (host["agents"] as JsonArray ?? config["agents"] as JsonArray)?.ToJsonString() ?? "[]";
             initialDirsByHostId[hostIdNow] = (host["directories"] as JsonArray)?.ToJsonString() ?? "[]";
+            host["agents"] = await SyncAgentsAsync(host, config, url, token, username, dirtyAgents.Contains(hostIdNow)).ConfigureAwait(false);
+            SelectAgentCommand(host, selectedAgentCommand);
+            dirtyAgents.Remove(hostIdNow);
             host["directories"] = await SyncWorkspacesAsync(host, config, url, token, username).ConfigureAwait(false);
             originalHostIds.TryGetValue(hostIdNow, out var originalIdForHost);
             var hostSessions = await SyncHostSessionsAsync(host, originalIdForHost, config, url, token, account, completedMutationIds).ConfigureAwait(false);
@@ -937,6 +974,11 @@ public partial class MainWindow : Window
             if (matchedProfiles.Contains(id) || mergedHosts.OfType<JsonObject>().Any(h => string.Equals(Text(h, "id"), id, StringComparison.OrdinalIgnoreCase))) continue;
             var host = new JsonObject();
             ApplyHostProfile(host, profile, config);
+            var selectedAgentCommand = SelectedAgentCommand(host, config);
+            initialAgentsByHostId[id] = (host["agents"] as JsonArray ?? config["agents"] as JsonArray)?.ToJsonString() ?? "[]";
+            host["agents"] = await SyncAgentsAsync(host, config, url, token, username, dirtyAgents.Contains(id)).ConfigureAwait(false);
+            SelectAgentCommand(host, selectedAgentCommand);
+            dirtyAgents.Remove(id);
             host["directories"] = await SyncWorkspacesAsync(host, config, url, token, username).ConfigureAwait(false);
             var hostSessions = await SyncHostSessionsAsync(host, null, config, url, token, account, completedMutationIds).ConfigureAwait(false);
             if (hostSessions is not null) syncedSessionsByHost[id] = hostSessions;
@@ -945,6 +987,7 @@ public partial class MainWindow : Window
 
         var finalSynced = new JsonObject();
         var remappedJson = new JsonObject();
+        config["dirty_agent_hosts"] = JsonArrayFrom(dirtyAgents);
         foreach (var pair in remappedHostIds) remappedJson[pair.Key] = pair.Value;
 
         if (_disposed || Dispatcher.HasShutdownStarted) return (finalSynced, remappedJson);
@@ -953,9 +996,15 @@ public partial class MainWindow : Window
         {
             if (_disposed) return;
             var latest = ConfigStore.Load();
+            if (Bool(latest, "offline_mode") || SyncServiceUrl(latest) != url || Text(latest, "sync_token") != token)
+                throw new InvalidOperationException("同步账号已更改，请重新同步。");
+            if (initialHostSettings != HostSettingsSnapshot(latest))
+                throw new InvalidOperationException("本次同步期间主机设置已更改，已保留本机设置。");
             var localHosts = (latest["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
             var latestDirtyWorkspaces = StringSet(latest["dirty_workspaces"]);
             var pushedDirtyWorkspaces = StringSet(config["dirty_workspaces"]);
+            var latestDirtyAgents = StringSet(latest["dirty_agent_hosts"]);
+            var pushedDirtyAgents = StringSet(config["dirty_agent_hosts"]);
             foreach (var host in mergedHosts.OfType<JsonObject>())
             {
                 var id = Text(host, "id");
@@ -964,6 +1013,7 @@ public partial class MainWindow : Window
                 {
                     local = localHosts.FirstOrDefault(item => Text(item, "id") == originalId);
                     if (Text(latest, "current_host_id") == originalId) latest["current_host_id"] = id;
+                    if (Text(latest, "default_host_id") == originalId) latest["default_host_id"] = id;
                 }
                 var latestDirsJson = (local?["directories"] as JsonArray)?.ToJsonString() ?? "[]";
                 var modifiedInFlight = local is not null && latestDirtyWorkspaces.Contains(id)
@@ -972,6 +1022,14 @@ public partial class MainWindow : Window
                 {
                     if (local!["directories"] is JsonArray localDirs) host["directories"] = localDirs.DeepClone();
                     pushedDirtyWorkspaces.Add(id);
+                }
+                var latestAgentsJson = (local?["agents"] as JsonArray)?.ToJsonString() ?? "[]";
+                var agentsModifiedInFlight = local is not null && latestDirtyAgents.Contains(id)
+                    && (!initialAgentsByHostId.TryGetValue(id, out var initialAgentsJson) || latestAgentsJson != initialAgentsJson);
+                if (agentsModifiedInFlight)
+                {
+                    if (local!["agents"] is JsonArray localAgents) host["agents"] = localAgents.DeepClone();
+                    pushedDirtyAgents.Add(id);
                 }
                 // A password can be saved or cleared while the sync requests are running.
                 host.Remove("credential_id");
@@ -989,19 +1047,14 @@ public partial class MainWindow : Window
                 latestShared[hostId] = merged;
                 finalSynced[hostId] = merged.DeepClone();
             }
-            var latestAgentsJson = (latest["agents"] as JsonArray)?.ToJsonString() ?? "[]";
-            var agentsModifiedInFlight = Bool(latest, "agents_dirty") && latestAgentsJson != initialAgentsJson;
             latest["hosts"] = mergedHosts;
-            if (!agentsModifiedInFlight)
-            {
-                latest["agents"] = config["agents"]?.DeepClone();
-                latest["agents_dirty"] = config["agents_dirty"]?.DeepClone() ?? JsonValue.Create(false);
-            }
+            latest["agents_dirty"] = false;
             latest["sync_username"] = username;
             latest["sync_is_admin"] = config["sync_is_admin"]?.DeepClone();
             latest["dirty_host_profiles"] = JsonArrayFrom(dirtyHosts);
             latest["deleted_host_profiles"] = new JsonArray();
             latest["dirty_workspaces"] = JsonArrayFrom(pushedDirtyWorkspaces);
+            latest["dirty_agent_hosts"] = JsonArrayFrom(pushedDirtyAgents);
             latest["workspace_sync_revisions"] = config["workspace_sync_revisions"]?.DeepClone() ?? new JsonObject();
             latest["agent_sync_revisions"] = config["agent_sync_revisions"]?.DeepClone() ?? new JsonObject();
             latest["pending_session_sync"] = filteredPending;
@@ -1095,6 +1148,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private static ProcessStartInfo CreateLocalAgentCommandStartInfo(string executable, string arguments)
+    {
+        var commandProcessor = Environment.GetEnvironmentVariable("ComSpec");
+        if (string.IsNullOrWhiteSpace(commandProcessor)) commandProcessor = "cmd.exe";
+        var executableName = executable.Trim().Trim('"');
+        return new ProcessStartInfo(commandProcessor)
+        {
+            Arguments = "/d /s /c \"\"" + executableName + "\" " + arguments + "\"",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        };
+    }
+
     private Task SyncOperationLogsActionAsync()
     {
         var config = ConfigStore.Load();
@@ -1158,15 +1230,18 @@ public partial class MainWindow : Window
         var sessionData = ParseObject(await SyncRequestAsync(sharedUrl, "GET", token, null).ConfigureAwait(false));
         var remoteItems = sessionData["sessions"] as JsonArray ?? new JsonArray();
         var pending = PendingMutationsForHost(config["pending_session_sync"] as JsonArray, account, hostId, hostUser, originalHostId);
+        var applicable = new List<JsonObject>();
         foreach (var mutation in pending)
         {
-            if (await PushSessionMutationAsync(url, token, hostId, hostUser, mutation).ConfigureAwait(false))
+            var result = await PushSessionMutationAsync(url, token, hostId, hostUser, mutation).ConfigureAwait(false);
+            if (result != SessionMutationResult.Retry)
             {
                 var mutationId = Text(mutation, "mutation_id");
                 if (mutationId.Length > 0) completedMutationIds.Add(mutationId);
             }
+            if (result != SessionMutationResult.Rejected) applicable.Add(mutation);
         }
-        return MergeSessionSyncItems(remoteItems, pending);
+        return MergeSessionSyncItems(remoteItems, applicable);
     }
 
     private async Task<JsonArray> SyncWorkspacesAsync(JsonObject host, JsonObject config, string url, string token, string username)
@@ -1216,24 +1291,31 @@ public partial class MainWindow : Window
         return normalized;
     }
 
-    private async Task<JsonArray> SyncAgentsAsync(JsonObject config, string url, string token, string username)
+    private async Task<JsonArray> SyncAgentsAsync(JsonObject host, JsonObject config, string url, string token, string username, bool dirty)
     {
-        const string path = "/v1/agents/account";
+        var hostId = Text(host, "id");
+        var path = "/v1/agents/" + Uri.EscapeDataString(hostId);
+        var identity = username.Trim().ToLowerInvariant() + ":" + hostId.ToLowerInvariant();
+        var revisions = GetObject(config, "agent_sync_revisions");
+        var hasRevision = revisions.ContainsKey(identity);
         var remote = ParseObject(await SyncRequestAsync(url + path, "GET", token, null).ConfigureAwait(false));
         var revision = Int(remote["revision"], 0);
-        var identity = username + ":account";
-        var revisions = GetObject(config, "agent_sync_revisions");
-        var baseRevision = Int(revisions[identity], revision);
-        var local = new JsonArray();
-        foreach (var agent in (config["agents"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+        var local = NormalizeAgentList(host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray());
+        var legacyImported = false;
+        if (!Bool(remote, "configured") && !hasRevision)
         {
-            var item = new JsonObject { ["id"] = Hash(Text(agent, "command")), ["name"] = Text(agent, "name"), ["command"] = Text(agent, "command"), ["icon"] = Text(agent, "icon") is { Length: > 0 } icon ? icon : "✳" };
-            if (Text(item, "name").Length > 0 && Text(item, "command").Length > 0) local.Add(item);
+            var legacy = ParseObject(await SyncRequestAsync(url + "/v1/agents/account", "GET", token, null).ConfigureAwait(false));
+            if (Bool(legacy, "configured") && !dirty)
+            {
+                local = NormalizeAgentList(legacy["agents"] as JsonArray ?? new JsonArray());
+                legacyImported = true;
+            }
         }
+
         JsonArray result;
-        if (!Bool(remote, "configured") || Bool(config, "agents_dirty"))
+        if (!Bool(remote, "configured") || dirty || legacyImported)
         {
-            var body = new JsonObject { ["agents"] = local, ["base_revision"] = baseRevision };
+            var body = new JsonObject { ["agents"] = local.DeepClone(), ["base_revision"] = revision };
             JsonObject? response = null;
             for (var attempt = 0; attempt < 3; attempt++)
             {
@@ -1245,46 +1327,106 @@ public partial class MainWindow : Window
             revision = Int(response["revision"], revision);
         }
         else result = remote["agents"] as JsonArray ?? new JsonArray();
-        revisions[identity] = revision; config["agents_dirty"] = false;
+        revisions[identity] = revision;
+        return NormalizeAgentList(result);
+    }
+
+    private static JsonArray NormalizeAgentList(JsonArray agents)
+    {
         var normalized = new JsonArray();
-        foreach (var item in result.OfType<JsonObject>()) normalized.Add(new JsonObject { ["name"] = Text(item, "name"), ["command"] = Text(item, "command"), ["icon"] = Text(item, "icon"), ["id"] = Text(item, "id") });
+        foreach (var agent in agents.OfType<JsonObject>())
+        {
+            var name = Text(agent, "name");
+            var command = Text(agent, "command");
+            if (name.Length == 0 || command.Length == 0) continue;
+            normalized.Add(new JsonObject
+            {
+                ["id"] = Text(agent, "id") is { Length: > 0 } id ? id : Hash(command),
+                ["name"] = name,
+                ["command"] = command,
+                ["icon"] = Text(agent, "icon") is { Length: > 0 } icon ? icon : "✳"
+            });
+        }
         return normalized;
+    }
+
+    private static string SelectedAgentCommand(JsonObject host, JsonObject config)
+    {
+        var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
+        var selected = Int(host["selected_agent"], 0);
+        return selected >= 0 && selected < agents.Count ? Text(agents[selected] as JsonObject ?? new JsonObject(), "command") : "";
+    }
+
+    private static void SelectAgentCommand(JsonObject host, string command)
+    {
+        var agents = host["agents"] as JsonArray ?? new JsonArray();
+        var index = agents.OfType<JsonObject>().ToList().FindIndex(agent => Text(agent, "command") == command);
+        host["selected_agent"] = index >= 0 ? index : Math.Max(0, Math.Min(Int(host["selected_agent"], 0), Math.Max(0, agents.Count - 1)));
+    }
+
+    private static string HostSettingsSnapshot(JsonObject config)
+    {
+        var hosts = (config["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>();
+        var keys = new[] { "id", "name", "username", "lan_address", "lan_port", "external_address",
+            "external_port", "legacy_address", "address", "port", "sync_id", "icon", "selected_agent" };
+        return JsonSerializer.Serialize(new
+        {
+            Hosts = hosts.Select(host => keys.Select(key => host[key]?.ToString() ?? "").ToArray()).ToArray(),
+            Dirty = StringSet(config["dirty_host_profiles"]).OrderBy(id => id, StringComparer.Ordinal).ToArray(),
+            Deleted = StringSet(config["deleted_host_profiles"]).OrderBy(id => id, StringComparer.Ordinal).ToArray()
+        });
     }
 
     private static JsonObject BuildHostProfile(JsonObject host, JsonObject config)
     {
-        var agents = config["agents"] as JsonArray ?? new JsonArray();
+        var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
         var selected = Math.Max(0, Math.Min(Int(host["selected_agent"], 0), Math.Max(0, agents.Count - 1)));
         var command = agents.Count > 0 ? Text(agents[selected] as JsonObject ?? new JsonObject(), "command") : "";
-        var lan = Text(host, "lan_address");
-        var external = Text(host, "external_address");
-        if (lan.Length == 0 && external.Length == 0) external = Text(host, "address");
-        var port = Int(host["port"], 22);
-        var lanPort = Int(host["lan_port"], port);
-        var externalPort = Int(host["external_port"], port);
-        if (port is < 1 or > 65535 || lanPort is < 1 or > 65535 || externalPort is < 1 or > 65535)
-            throw new InvalidDataException("主机端口必须在 1 到 65535 之间，无法同步此主机。");
-        var keys = new JsonArray();
-        var syncId = Text(host, "sync_id");
-        if (syncId.Length > 0) keys.Add(Hash("manual:" + syncId));
-        var fingerprint = Text(host, "_sync_fingerprint");
-        if (fingerprint.Length > 0) keys.Add(Hash(fingerprint));
-        foreach (var address in new[] { Text(host, "legacy_address"), Text(host, "address"), lan, external }) if (address.Length > 0) keys.Add(Hash(address.ToLowerInvariant()));
+        var ((lan, lanPort), (external, externalPort)) = ConfiguredSshEndpoints(JsonSerializer.SerializeToElement(host));
+        var port = lan.Length > 0 ? lanPort : externalPort;
+        if ((lan.Length == 0 && external.Length == 0) || port == 0 || (external.Length > 0 && externalPort == 0))
+            throw new InvalidDataException("每个已填写的 SSH 地址都必须配置 1 到 65535 之间的端口。");
         return new JsonObject
         {
             ["id"] = Text(host, "id"), ["name"] = Text(host, "name"), ["lan_address"] = lan, ["external_address"] = external,
-            ["lan_port"] = lanPort, ["external_port"] = externalPort, ["port"] = port, ["username"] = Text(host, "username"),
-            ["icon"] = Text(host, "icon") is { Length: > 0 } icon ? icon : "⌘", ["selected_agent_command"] = command, ["legacy_keys"] = keys
+            ["lan_port"] = lan.Length > 0 ? lanPort : port, ["external_port"] = external.Length > 0 ? externalPort : port,
+            ["port"] = port, ["username"] = Text(host, "username"), ["icon"] = Text(host, "icon") is { Length: > 0 } icon ? icon : "⌘",
+            ["selected_agent_command"] = command, ["legacy_keys"] = JsonArrayFrom(LegacyHostKeys(host))
         };
+    }
+
+    private static IEnumerable<string> LegacyHostKeys(JsonObject host)
+    {
+        var syncId = Text(host, "sync_id").Trim();
+        if (syncId.Length > 0) yield return Hash("manual:" + syncId);
+        var fingerprint = Text(host, "_sync_fingerprint");
+        if (fingerprint.Length > 0) yield return Hash(fingerprint);
+        var ((lan, _), (external, _)) = ConfiguredSshEndpoints(JsonSerializer.SerializeToElement(host));
+        foreach (var address in new[] { Text(host, "legacy_address"), Text(host, "address"), lan, external }.Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+            yield return Hash(address.ToLowerInvariant());
+    }
+
+    private static JsonObject? FindLegacyHostProfile(JsonObject host, IEnumerable<JsonObject> profiles)
+    {
+        var keys = new HashSet<string>(LegacyHostKeys(host), StringComparer.Ordinal);
+        var localEndpoints = SshCandidates(JsonSerializer.SerializeToElement(host));
+        var matches = profiles.Where(profile =>
+            string.Equals(Text(profile, "username"), Text(host, "username"), StringComparison.OrdinalIgnoreCase)
+            && keys.Overlaps(StringSet(profile["legacy_keys"]))
+            && SshCandidates(JsonSerializer.SerializeToElement(profile)).Any(remote => localEndpoints.Any(local =>
+                string.Equals(local.Address, remote.Address, StringComparison.OrdinalIgnoreCase) && local.Port == remote.Port)))
+            .Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
     }
 
     private static void ApplyHostProfile(JsonObject host, JsonObject profile, JsonObject config)
     {
+        host["legacy_address"] ??= Text(host, "address");
         foreach (var key in new[] { "id", "name", "lan_address", "external_address", "lan_port", "external_port", "port", "username", "icon" })
             if (profile[key] is not null) host[key] = profile[key]!.DeepClone();
         host["address"] = Text(host, "external_address") is { Length: > 0 } external ? external : Text(host, "lan_address");
         var command = Text(profile, "selected_agent_command");
-        var agents = config["agents"] as JsonArray ?? new JsonArray();
+        var agents = host["agents"] as JsonArray ?? config["agents"] as JsonArray ?? new JsonArray();
         var index = agents.OfType<JsonObject>().ToList().FindIndex(a => Text(a, "command") == command);
         if (index >= 0) host["selected_agent"] = index;
         host["directories"] ??= new JsonArray();
@@ -1371,7 +1513,8 @@ public partial class MainWindow : Window
             var completedIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var mutation in toPush)
             {
-                if (await PushSessionMutationAsync(url, token, Text(mutation, "host_id"), Text(mutation, "username"), mutation).ConfigureAwait(false))
+                var result = await PushSessionMutationAsync(url, token, Text(mutation, "host_id"), Text(mutation, "username"), mutation).ConfigureAwait(false);
+                if (result != SessionMutationResult.Retry)
                 {
                     var mutationId = Text(mutation, "mutation_id");
                     if (mutationId.Length > 0) completedIds.Add(mutationId);
@@ -1391,32 +1534,34 @@ public partial class MainWindow : Window
         finally { _syncLock.Release(); }
     }
 
-    private static async Task<bool> PushSessionMutationAsync(string url, string token, string hostId, string username, JsonObject mutation)
+    private enum SessionMutationResult { Applied, Rejected, Retry }
+
+    private static async Task<SessionMutationResult> PushSessionMutationAsync(string url, string token, string hostId, string username, JsonObject mutation)
     {
         var sessionId = Text(mutation, "session_id").Replace("-", "").ToLowerInvariant();
         var method = Text(mutation, "method");
-        if (hostId.Length == 0 || username.Length == 0 || sessionId.Length == 0) return true;
+        if (hostId.Length == 0 || username.Length == 0 || sessionId.Length == 0) return SessionMutationResult.Rejected;
         var endpoint = url + "/v1/hosts/" + Uri.EscapeDataString(hostId) + "/users/" + Uri.EscapeDataString(username) + "/sessions/" + Uri.EscapeDataString(sessionId);
         try
         {
             if (method == "PUT")
             {
-                if (mutation["item"] is not JsonObject item) return true;
+                if (mutation["item"] is not JsonObject item) return SessionMutationResult.Rejected;
                 var payload = Clone(item);
                 payload["id"] = sessionId;
                 await SyncRequestAsync(endpoint, "PUT", token, payload).ConfigureAwait(false);
-                return true;
+                return SessionMutationResult.Applied;
             }
             if (method == "DELETE")
             {
                 await SyncRequestAsync(endpoint, "DELETE", token, null).ConfigureAwait(false);
-                return true;
+                return SessionMutationResult.Applied;
             }
-            return true;
+            return SessionMutationResult.Rejected;
         }
         catch (SyncHttpException ex) when (ex.StatusCode is 400 or 404)
         {
-            return true;
+            return SessionMutationResult.Rejected;
         }
         catch (SyncHttpException ex) when (ex.StatusCode == 401)
         {
@@ -1424,7 +1569,7 @@ public partial class MainWindow : Window
         }
         catch
         {
-            return false;
+            return SessionMutationResult.Retry;
         }
     }
 
@@ -1793,16 +1938,37 @@ public partial class MainWindow : Window
         return start;
     }
 
-    private void ShowMcpInfo() => MessageBox.Show(this,
-        _mcpServer is null ? "MCP 服务未启动。请检查系统设置中的 MCP 开关。" : $"MCP HTTP 服务：\nhttp://127.0.0.1:{_mcpServer.Port}/mcp\n\n发现文件：\n{Path.Combine(Path.GetTempPath(), "remote-dev-terminal-mcp.json")}\n\nstdio 接入：RemoteDevTerminal.exe --mcp-stdio",
-        "MCP 接入说明", MessageBoxButton.OK, MessageBoxImage.Information);
+    private void ShowMcpInfo()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(ShowMcpInfo));
+            return;
+        }
+        var config = ConfigStore.Load();
+        if (_mcpServer is null && Bool(config, "mcp_enabled")) StartMcpServer();
+        var message = _mcpServer is null
+            ? "MCP 服务当前未启动。请在系统设置中启用 MCP，然后重启 Remote Dev Terminal。"
+            : $"MCP HTTP 服务：\nhttp://127.0.0.1:{_mcpServer.Port}/mcp\n\n发现文件：\n{Path.Combine(Path.GetTempPath(), "remote-dev-terminal-mcp.json")}\n\nstdio 接入：RemoteDevTerminal.exe --mcp-stdio";
+        MessageBox.Show(this, message, "MCP 接入说明", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     private void StartMcpServer()
     {
         try
         {
             if (!Bool(ConfigStore.Load(), "mcp_enabled")) return;
-            _mcpServer = new McpServer(this); _mcpServer.Start();
+            var server = new McpServer(this);
+            try
+            {
+                server.Start();
+                _mcpServer = server;
+            }
+            catch
+            {
+                server.Dispose();
+                throw;
+            }
         }
         catch (Exception ex) { Send(new { type = "notice", message = "MCP 服务启动失败：" + ex.Message }); }
     }
@@ -1833,25 +1999,74 @@ public partial class MainWindow : Window
     private static string SshExecutable() => SshTerminalSession.ResolveSshExecutable();
     private (string Address, int Port) ResolveSshEndpoint(JsonElement host, bool forceReprobe = false)
     {
-        var lan = Text(host, "lan_address");
-        var external = Text(host, "external_address");
-        if (lan.Length == 0 && external.Length == 0) external = Text(host, "address");
-        var lanPort = ParsePort(Text(host, "lan_port"), ParsePort(Text(host, "port"), 22));
-        var externalPort = ParsePort(Text(host, "external_port"), ParsePort(Text(host, "port"), 22));
-        var candidates = new List<(string Address, int Port)>();
-        if (lan.Length > 0) candidates.Add((lan, lanPort));
-        if (external.Length > 0 && (external != lan || externalPort != lanPort)) candidates.Add((external, externalPort));
-        if (candidates.Count == 0) throw new ArgumentException("请填写主机 SSH 地址。");
+        var candidates = SshCandidates(host);
+        if (candidates.Count == 0) throw new ArgumentException("请输入有效的主机 SSH 地址和端口。");
+        var ((lan, lanPort), (external, externalPort)) = ConfiguredSshEndpoints(host);
+        var key = string.Join("\u001f", Text(host, "id"), Text(host, "username"), lan, lanPort.ToString(CultureInfo.InvariantCulture),
+            external, externalPort.ToString(CultureInfo.InvariantCulture));
+        if (candidates.Count == 1)
+        {
+            AnnounceSshEndpoint(host, key, candidates[0]);
+            return candidates[0];
+        }
 
-        var key = string.Join("\u001f", Text(host, "id"), Text(host, "username"), lan, lanPort.ToString(CultureInfo.InvariantCulture), external, externalPort.ToString(CultureInfo.InvariantCulture));
         if (forceReprobe) _sshEndpointCache.TryRemove(key, out _);
-        var resolution = _sshEndpointCache.GetOrAdd(key, _ => new Lazy<(string Address, int Port)>(
-            () => ProbeSshEndpoint(candidates), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-        // The lazy entry is shared by startup probing, terminal connects, and other SSH operations,
-        // so a host's address is probed only once for this application launch.
-        var remembered = resolution;
-        AnnounceSshEndpoint(host, key, remembered);
-        return remembered;
+        Lazy<(string Address, int Port, DateTime ExpiresAt)> NewProbe() =>
+            new(() => ProbeSshEndpoint(candidates), LazyThreadSafetyMode.ExecutionAndPublication);
+        var probe = _sshEndpointCache.GetOrAdd(key, _ => NewProbe());
+        var resolution = probe.Value;
+        if (resolution.ExpiresAt <= DateTime.UtcNow)
+        {
+            var refreshed = NewProbe();
+            if (!_sshEndpointCache.TryUpdate(key, refreshed, probe))
+                refreshed = _sshEndpointCache.GetOrAdd(key, _ => refreshed);
+            resolution = refreshed.Value;
+        }
+        var endpoint = (resolution.Address, resolution.Port);
+        AnnounceSshEndpoint(host, key, endpoint);
+        return endpoint;
+    }
+
+    private static List<(string Address, int Port)> SshCandidates(JsonElement host)
+    {
+        var (lan, external) = ConfiguredSshEndpoints(host);
+        var candidates = new List<(string Address, int Port)>();
+        if (lan.Address.Length > 0 && lan.Port > 0 && !lan.Address.StartsWith("-", StringComparison.Ordinal))
+            candidates.Add(lan);
+        if (external.Address.Length > 0 && external.Port > 0 && !external.Address.StartsWith("-", StringComparison.Ordinal)
+            && !candidates.Contains(external))
+            candidates.Add(external);
+        return candidates;
+    }
+
+    private static ((string Address, int Port) Lan, (string Address, int Port) External) ConfiguredSshEndpoints(JsonElement host)
+    {
+        var sharedPort = ParsePort(Text(host, "port"), 0);
+        int RoutePort(string key)
+        {
+            var value = Text(host, key);
+            return value.Length == 0 || (value == "0" && host.GetProperty(key).ValueKind == JsonValueKind.Number)
+                ? sharedPort : ParsePort(value, 0);
+        }
+
+        var lan = SplitSshAddress(Text(host, "lan_address"), RoutePort("lan_port"));
+        var oldAddress = Text(host, "address");
+        var externalAddress = host.TryGetProperty("external_address", out var value) && value.ValueKind != JsonValueKind.Null
+            ? Text(host, "external_address") : oldAddress;
+        var external = SplitSshAddress(externalAddress, RoutePort("external_port"));
+        if (lan.Address.Length == 0 && external.Address.Length == 0)
+            external = SplitSshAddress(oldAddress, sharedPort);
+        return (lan, external);
+    }
+
+    private static (string Address, int Port) SplitSshAddress(string value, int port)
+    {
+        var address = value.Trim();
+        var inline = Regex.Match(address, @"^(?:\[([^\]]+)\](?::(\d+))?|([^:\s/]+):(\d+))$");
+        if (!inline.Success) return (address, port);
+        var bracketed = inline.Groups[1].Success;
+        var inlinePort = inline.Groups[bracketed ? 2 : 4].Value;
+        return (inline.Groups[bracketed ? 1 : 3].Value, inlinePort.Length > 0 ? ParsePort(inlinePort, 0) : port);
     }
 
     private void AnnounceSshEndpoint(JsonElement host, string signature, (string Address, int Port) endpoint)
@@ -1875,70 +2090,27 @@ public partial class MainWindow : Window
         });
     }
 
-    private static (string Address, int Port) ProbeSshEndpoint(List<(string Address, int Port)> candidates)
+    private static (string Address, int Port, DateTime ExpiresAt) ProbeSshEndpoint(List<(string Address, int Port)> candidates)
     {
-        // Prefer an endpoint already in known_hosts when both routes are available.
-        // OpenSSH still verifies the server's actual key on every connection.
-        var ordered = candidates.Count > 1
-            ? candidates.OrderByDescending(candidate => HasKnownHostEntry(candidate.Address, candidate.Port))
-            : (IEnumerable<(string Address, int Port)>)candidates;
-        foreach (var candidate in ordered)
-            if (CanConnect(candidate.Address, candidate.Port)) return candidate;
-        return candidates[candidates.Count - 1];
+        foreach (var candidate in candidates)
+            if (CanConnect(candidate.Address, candidate.Port))
+                return (candidate.Address, candidate.Port, DateTime.UtcNow.AddSeconds(30));
+        var fallback = candidates[0];
+        return (fallback.Address, fallback.Port, DateTime.UtcNow.AddSeconds(2));
     }
 
-    private static bool HasKnownHostEntry(string address, int port)
-    {
-        try
-        {
-            var sshDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
-            var keygen = Path.Combine(Path.GetDirectoryName(SshExecutable())!, "ssh-keygen.exe");
-            var lookup = port == 22 ? address : $"[{address}]:{port}";
-            foreach (var name in new[] { "known_hosts", "known_hosts2" })
-            {
-                var file = Path.Combine(sshDirectory, name);
-                if (!File.Exists(file)) continue;
-                using var process = Process.Start(new ProcessStartInfo(keygen)
-                {
-                    Arguments = $"-F {QuoteArgument(lookup)} -f {QuoteArgument(file)}",
-                    UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardOutput = true, RedirectStandardError = true
-                });
-                if (process is null) continue;
-                _ = process.StandardOutput.ReadToEndAsync();
-                _ = process.StandardError.ReadToEndAsync();
-                if (!process.WaitForExit(1000)) { process.Kill(); continue; }
-                if (process.ExitCode == 0) return true;
-            }
-        }
-        catch (Exception) { }
-        return false;
-    }
     private static int ParsePort(string value, int fallback) => int.TryParse(value, out var port) && port is >= 1 and <= 65535 ? port : fallback;
     private static bool CanConnect(string address, int port)
     {
         try
         {
             using var client = new TcpClient();
-            if (!client.ConnectAsync(address, port).Wait(TimeSpan.FromMilliseconds(900)) || !client.Connected) return false;
-            client.ReceiveTimeout = 900;
-            using var stream = client.GetStream();
-            var line = new List<byte>(128);
-            for (var count = 0; count < 1024; count++)
-            {
-                var value = stream.ReadByte();
-                if (value < 0) return false;
-                if (value == '\n')
-                {
-                    if (Encoding.ASCII.GetString(line.ToArray()).StartsWith("SSH-", StringComparison.Ordinal)) return true;
-                    line.Clear();
-                }
-                else if (value != '\r') line.Add((byte)value);
-            }
-            return false;
+            return client.ConnectAsync(address, port).Wait(TimeSpan.FromMilliseconds(1200)) && client.Connected;
         }
-        catch { return false; }
+        catch (AggregateException) { return false; }
+        catch (ArgumentException) { return false; }
     }
+
     private static string QuoteShell(string value) => "'" + value.Replace("'", "'\"'\"'") + "'";
     private static string QuoteArgument(string value) => SshTerminalSession.QuoteArgument(value);
 

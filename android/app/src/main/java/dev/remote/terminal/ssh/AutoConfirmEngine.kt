@@ -90,8 +90,10 @@ object AutoConfirmEngine {
     }
 
     fun loadDecisionRecords(): List<AutoConfirmRecord> = runCatching {
-        val prefs = appContext?.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE) ?: return emptyList()
-        val array = JSONArray(prefs.getString("auto_confirm_records", "[]"))
+        val ctx = appContext ?: return emptyList()
+        val prefs = ctx.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE)
+        val key = dev.remote.terminal.data.LocalStore(ctx).accountScopedPreferenceKey("auto_confirm_records")
+        val array = JSONArray(prefs.getString(key, "[]"))
         (0 until array.length()).mapNotNull { i ->
             val item = array.optJSONObject(i) ?: return@mapNotNull null
             AutoConfirmRecord(item.optString("id"), item.optLong("created_at"), item.optString("task_name"),
@@ -100,13 +102,16 @@ object AutoConfirmEngine {
     }.getOrDefault(emptyList())
 
     fun clearDecisionRecords() {
-        appContext?.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE)
-            ?.edit()?.remove("auto_confirm_records")?.apply()
+        val ctx = appContext ?: return
+        val key = dev.remote.terminal.data.LocalStore(ctx).accountScopedPreferenceKey("auto_confirm_records")
+        ctx.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE).edit().remove(key).apply()
     }
 
     private fun recordDecision(taskName: String, prompt: String, selection: String, promptType: String) {
-        val prefs = appContext?.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE) ?: return
+        val ctx = appContext ?: return
+        val prefs = ctx.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE)
         synchronized(recordLock) {
+            val key = dev.remote.terminal.data.LocalStore(ctx).accountScopedPreferenceKey("auto_confirm_records")
             val records = (listOf(AutoConfirmRecord(java.util.UUID.randomUUID().toString(), System.currentTimeMillis(),
                 taskName, prompt.take(5_000), selection.take(500), promptType)) + loadDecisionRecords()).take(200)
             val json = JSONArray().apply {
@@ -114,19 +119,14 @@ object AutoConfirmEngine {
                     .put("task_name", r.taskName).put("prompt", r.prompt).put("selection", r.selection)
                     .put("prompt_type", r.promptType)) }
             }
-            prefs.edit().putString("auto_confirm_records", json.toString()).apply()
+            prefs.edit().putString(key, json.toString()).apply()
         }
-    }
-
-    fun recordExternalDecision(taskName: String, prompt: String, selection: String, promptType: String = "监工自动确认") {
-        recordDecision(taskName, prompt, selection, promptType)
     }
 
     fun playStallRingtone() {
         val context = appContext ?: return
         runCatching {
-            val rawUri = context.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE)
-                .getString("jarvis_stall_ringtone_uri", null)
+            val rawUri = dev.remote.terminal.data.LocalStore(context).loadJarvisStallRingtoneUri()
             val uri = rawUri?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             val ringtone = RingtoneManager.getRingtone(context, uri) ?: return

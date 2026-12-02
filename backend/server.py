@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small authenticated, persistent registry of remote terminal sessions."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import hmac
 import hashlib
@@ -8,7 +9,10 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -26,6 +30,233 @@ WORKSPACE_FIELDS = ("id", "name", "path", "icon")
 AGENT_FIELDS = ("id", "name", "command", "icon")
 MEMORY_CATEGORIES = {"profile", "preference", "project", "decision", "goal", "environment", "general"}
 MEM0_DEFAULT_URL = "http://192.168.20.45:8888"
+READER_CONNECTIONS = {}
+READER_CONNECTIONS_LOCK = threading.RLock()
+READER_CREDENTIALS = {}
+READER_CONNECTION_TTL = 15 * 60
+
+# Run on the SSH host. Only use the thread bound to this shared session.
+READER_CODEX_HISTORY_SCRIPT = r"""
+from collections import deque
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+home = Path.home()
+mapping = home / ".remote-dev-terminal" / "agent-sessions" / sys.argv[1]
+try:
+    thread = mapping.read_text(encoding="utf-8").strip().replace("-", "").lower()
+except OSError:
+    sys.exit(0)
+if not re.fullmatch(r"[0-9a-f]{32}", thread):
+    sys.exit(0)
+thread = "-".join((thread[:8], thread[8:12], thread[12:16], thread[16:20], thread[20:]))
+homes = [home / ".codex", *home.glob(".codex-*")]
+if os.environ.get("CODEX_HOME"):
+    homes.insert(0, Path(os.environ["CODEX_HOME"]).expanduser())
+for root in homes:
+    for path in (root / "sessions").glob("*/*/*/rollout-*-" + thread + ".jsonl"):
+        lines = deque(maxlen=600)
+        try:
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("type") != "response_item":
+                        continue
+                    message = row.get("payload")
+                    if not isinstance(message, dict) or message.get("type") != "message":
+                        continue
+                    role = message.get("role")
+                    if role not in ("user", "assistant"):
+                        continue
+                    parts = message.get("content")
+                    if not isinstance(parts, list):
+                        continue
+                    kind = "input_text" if role == "user" else "output_text"
+                    body = "\n".join(part["text"] for part in parts if isinstance(part, dict)
+                                     and part.get("type") == kind and isinstance(part.get("text"), str)).strip()
+                    if body:
+                        lines.append("用户" if role == "user" else "Codex")
+                        lines.extend(body.split("\n"))
+                        lines.append("")
+        except OSError:
+            continue
+        print("\n".join(lines))
+        sys.exit(0)
+"""
+
+
+def reader_tmux_target(session_id):
+    normalized = str(session_id or "").replace("-", "").lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", normalized):
+        raise ValueError("invalid session id")
+    return "rdt_" + normalized[:18]
+
+
+def reader_ssh_endpoints(host):
+    endpoints = []
+    for address_key, port_key in (("lan_address", "lan_port"), ("external_address", "external_port")):
+        address = str(host.get(address_key, "")).strip()
+        if not address or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:.%_-]{0,252}", address):
+            continue
+        try:
+            port = int(host.get(port_key, host.get("port")))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535 and (address, port) not in endpoints:
+            endpoints.append((address, port))
+    if not endpoints:
+        raise ValueError("主机没有可用的 SSH 地址和端口")
+    return endpoints
+
+
+def reader_ssh(connection, remote_command):
+    username = connection["username"]
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", username):
+        return 255, "SSH 用户名格式不支持"
+    errors = []
+    password = connection.get("password", "")
+    endpoints = connection["endpoints"]
+    preferred = connection.get("preferred_endpoint", 0)
+    order = list(range(len(endpoints)))
+    if preferred in order:
+        order.remove(preferred)
+        order.insert(0, preferred)
+    for endpoint_index in order:
+        address, port = endpoints[endpoint_index]
+        env = os.environ.copy()
+        askpass_path = ""
+        args = [
+            "ssh", "-T", "-p", str(port),
+            "-o", "ControlMaster=auto",
+            "-o", "ControlPath=" + connection["control_path"],
+            "-o", "ControlPersist=900",
+            "-o", "ConnectTimeout=8",
+            "-o", "ConnectionAttempts=1",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3",
+        ]
+        if password:
+            try:
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", prefix="rdt-reader-askpass-", delete=False) as helper:
+                    askpass_path = helper.name
+                    helper.write("#!/bin/sh\nprintf '%s\\n' \"$RDT_READER_SSH_PASSWORD\"\n")
+                os.chmod(askpass_path, 0o700)
+            except OSError:
+                return 500, "无法准备 SSH 登录"
+            env["SSH_ASKPASS"] = askpass_path
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["DISPLAY"] = "rdt-reader"
+            env["RDT_READER_SSH_PASSWORD"] = password
+            args += ["-o", "BatchMode=no", "-o", "PreferredAuthentications=password,keyboard-interactive,publickey", "-o", "NumberOfPasswordPrompts=1"]
+        else:
+            args += ["-o", "BatchMode=yes"]
+        args += [username + "@" + address, remote_command]
+        try:
+            result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=18, env=env, check=False)
+        except subprocess.TimeoutExpired:
+            errors.append("SSH 连接超时")
+            continue
+        except OSError:
+            return 500, "系统没有可用的 SSH 客户端"
+        finally:
+            if askpass_path:
+                try:
+                    os.unlink(askpass_path)
+                except OSError:
+                    pass
+        if result.returncode == 0:
+            connection["preferred_endpoint"] = endpoint_index
+            return 0, result.stdout.decode("utf-8", "replace")
+        error_text = result.stderr.decode("utf-8", "replace")[-2048:]
+        if "Permission denied" in error_text or "Authentication failed" in error_text:
+            errors.append("SSH 认证失败，请检查登录页填写的主机 SSH 密码")
+        elif "RDT_SESSION_NOT_FOUND" in error_text:
+            errors.append("这个共享 tmux 实例已不存在")
+        elif "Could not resolve hostname" in error_text:
+            errors.append("无法解析主机地址 " + address)
+        elif "Connection timed out" in error_text or "Connection refused" in error_text or "No route to host" in error_text:
+            errors.append("无法连接 " + address + ":" + str(port))
+        else:
+            errors.append(error_text.strip() or "SSH 连接失败")
+    return 502, errors[-1] if errors else "SSH 连接失败"
+
+
+def reader_capture(connection, target):
+    status, screen = reader_ssh(connection, "tmux has-session -t " + target +
+                               " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; "
+                               "tmux capture-pane -p -S - -t " + target)
+    if status:
+        return status, screen, ""
+    now = time.monotonic()
+    if now >= connection.get("history_refresh_at", 0):
+        command = "python3 -c " + shlex.quote(READER_CODEX_HISTORY_SCRIPT) + " " + shlex.quote(connection["session_id"])
+        history_status, history = reader_ssh(connection, command)
+        if not history_status:
+            connection["history"] = history
+        connection["history_refresh_at"] = time.monotonic() + 15
+    return 0, screen, connection.get("history", "")
+
+
+def reader_close_ssh(connection):
+    endpoint_index = connection.get("preferred_endpoint", 0)
+    if endpoint_index >= len(connection.get("endpoints", [])):
+        return
+    address, port = connection["endpoints"][endpoint_index]
+    try:
+        subprocess.run(
+            ["ssh", "-S", connection["control_path"], "-O", "exit", "-p", str(port),
+             "-o", "BatchMode=yes", connection["username"] + "@" + address],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=3, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        os.unlink(connection["control_path"])
+    except OSError:
+        pass
+
+
+def reader_connection_for(user_id, connection_id):
+    now = time.time()
+    expired = []
+    with READER_CONNECTIONS_LOCK:
+        for old_id in [key for key, item in READER_CONNECTIONS.items() if item["expires_at"] < now]:
+            expired.append(READER_CONNECTIONS.pop(old_id, None))
+        item = READER_CONNECTIONS.get(connection_id)
+        if not item or item["user_id"] != user_id:
+            result = None
+        else:
+            item["expires_at"] = now + READER_CONNECTION_TTL
+            result = item
+            credential = READER_CREDENTIALS.get(user_id)
+            if credential and credential["expires_at"] >= now:
+                credential["expires_at"] = now + READER_CONNECTION_TTL
+    for connection in expired:
+        if connection:
+            reader_close_ssh(connection)
+    return result
+
+
+def reader_credential_for(user_id):
+    now = time.time()
+    with READER_CONNECTIONS_LOCK:
+        credential = READER_CREDENTIALS.get(user_id)
+        if not credential:
+            return ""
+        if credential["expires_at"] < now:
+            READER_CREDENTIALS.pop(user_id, None)
+            return ""
+        credential["expires_at"] = now + READER_CONNECTION_TTL
+        return credential["password"]
 
 
 def call_mem0(method, path, payload=None):
@@ -211,7 +442,6 @@ def merge_duplicate_host_profiles(db, user_id, *args):
                     db.execute("UPDATE account_host_state SET revision=?, payload=? WHERE user_id=? AND host_id=?", (old_state[0], old_state[1], user_id, canonical_id))
             db.execute("INSERT OR IGNORE INTO account_sessions(user_id, host_id, username, id, payload) SELECT user_id, ?, username, id, payload FROM account_sessions WHERE user_id=? AND host_id=?", (canonical_id, user_id, duplicate_id))
             db.execute("DELETE FROM account_sessions WHERE user_id=? AND host_id=?", (user_id, duplicate_id))
-            deduplicate_sessions_by_workspace(db, user_id, canonical_id)
             old_agents = db.execute("SELECT payload FROM account_agents WHERE user_id=? AND host_id=?", (user_id, duplicate_id)).fetchone()
             current_agents = db.execute("SELECT payload FROM account_agents WHERE user_id=? AND host_id=?", (user_id, canonical_id)).fetchone()
             if old_agents and not current_agents:
@@ -220,24 +450,6 @@ def merge_duplicate_host_profiles(db, user_id, *args):
                 db.execute("INSERT OR IGNORE INTO agent_history VALUES (?, ?, ?, ?)", (user_id, canonical_id, revision, agent_payload))
             duplicate["canonical_id"] = canonical_id
             db.execute("UPDATE account_hosts SET payload=?, deleted=1 WHERE user_id=? AND host_id=?", (json.dumps(duplicate, ensure_ascii=False), user_id, duplicate_id))
-
-
-def deduplicate_sessions_by_workspace(db, user_id, host_id):
-    rows = db.execute("SELECT rowid, payload FROM account_sessions WHERE user_id=? AND host_id=? ORDER BY rowid DESC", (user_id, host_id)).fetchall()
-    seen = set()
-    for rowid, payload_str in rows:
-        try:
-            payload = json.loads(payload_str)
-            d_path = payload.get("directory_path")
-            a_cmd = payload.get("agent_command")
-            if d_path is not None and a_cmd is not None:
-                ws_key = (d_path, a_cmd)
-                if ws_key in seen:
-                    db.execute("DELETE FROM account_sessions WHERE rowid=?", (rowid,))
-                else:
-                    seen.add(ws_key)
-        except Exception:
-            pass
 
 
 def workspace_revision(payload):
@@ -419,6 +631,32 @@ def create_server(address, database, token=None):
         threading.Thread(target=worker, name="jarvis-memory-consolidation", daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
+        def serve_reader_asset(self, path):
+            reader_assets = {
+                "/reader": ("index.html", "text/html; charset=utf-8"),
+                "/reader/": ("index.html", "text/html; charset=utf-8"),
+                "/reader/app.js": ("app.js", "application/javascript; charset=utf-8"),
+                "/reader/style.css": ("style.css", "text/css; charset=utf-8"),
+            }
+            asset = reader_assets.get(path)
+            if asset is None:
+                return False
+            filename, content_type = asset
+            try:
+                body = (Path(__file__).resolve().parent.parent / "kindle-reader" / filename).read_bytes()
+            except OSError:
+                self.send_error(404)
+                return True
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
         def issue_token(self, user_id):
             raw = secrets.token_urlsafe(36)
             digest = hashlib.sha256(raw.encode()).digest()
@@ -452,6 +690,7 @@ def create_server(address, database, token=None):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -509,6 +748,23 @@ def create_server(address, database, token=None):
                                    "theme": (account[1] or "") if account else ""})
 
         def do_GET(self):
+            if self.serve_reader_asset(urlsplit(self.path).path):
+                return
+            if urlsplit(self.path).path == "/v1/reader/screen":
+                if not self.authorized(): return
+                query = dict(parse_qsl(urlsplit(self.path).query))
+                connection_id = query.get("id", "")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", connection_id):
+                    return self.reply(400, {"error": "无效的终端连接"})
+                connection = reader_connection_for(self.user_id, connection_id)
+                if not connection:
+                    return self.reply(410, {"error": "终端连接已过期，请重新连接"})
+                target = reader_tmux_target(connection["session_id"])
+                with connection["io_lock"]:
+                    status, screen, history = reader_capture(connection, target)
+                if status != 0:
+                    return self.reply(status, {"error": screen or "无法读取终端画面"})
+                return self.reply(200, {"screen": screen, "history": history, "updated_at": int(time.time() * 1000)})
             if urlsplit(self.path).path == "/v1/hosts":
                 if not self.authorized(): return
                 with sqlite3.connect(database) as db:
@@ -678,7 +934,132 @@ def create_server(address, database, token=None):
                 if bearer:
                     with sqlite3.connect(database) as db:
                         db.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (hashlib.sha256(bearer.encode()).digest(),))
+                with READER_CONNECTIONS_LOCK:
+                    dropped = [READER_CONNECTIONS.pop(connection_id) for connection_id in [key for key, item in READER_CONNECTIONS.items() if item["user_id"] == self.user_id]]
+                    READER_CREDENTIALS.pop(self.user_id, None)
+                for connection in dropped:
+                    with connection["io_lock"]:
+                        reader_close_ssh(connection)
                 return self.reply(200, {"logged_out": True})
+            if path.startswith("/v1/reader/"):
+                if not self.authorized(): return
+                try:
+                    length = int(self.headers.get("Content-Length", "-1"))
+                    if length < 0 or length > 8192: raise ValueError()
+                    data = json.loads(self.rfile.read(length))
+                    if not isinstance(data, dict): raise ValueError()
+                except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                    return self.reply(400, {"error": "无效的终端请求"})
+
+                if path == "/v1/reader/ssh-password":
+                    password = data.get("password", "")
+                    if not isinstance(password, str) or len(password) > 1024 or "\x00" in password:
+                        return self.reply(400, {"error": "主机 SSH 密码无效"})
+                    with READER_CONNECTIONS_LOCK:
+                        if password:
+                            READER_CREDENTIALS[self.user_id] = {"password": password, "expires_at": time.time() + READER_CONNECTION_TTL}
+                        else:
+                            READER_CREDENTIALS.pop(self.user_id, None)
+                    return self.reply(200, {"stored_in_memory": bool(password), "expires_in": READER_CONNECTION_TTL})
+
+                if path == "/v1/reader/connect":
+                    host_id = str(data.get("host_id", ""))
+                    session_id = str(data.get("session_id", "")).replace("-", "").lower()
+                    try:
+                        target = reader_tmux_target(session_id)
+                    except ValueError:
+                        return self.reply(400, {"error": "无效的会话 ID"})
+                    if not host_id or len(host_id) > 256:
+                        return self.reply(400, {"error": "主机无效"})
+                    with sqlite3.connect(database) as db:
+                        host_row = db.execute("SELECT payload FROM account_hosts WHERE user_id=? AND host_id=? AND deleted=0", (self.user_id, host_id)).fetchone()
+                    if not host_row:
+                        return self.reply(404, {"error": "账号下没有这个主机或共享实例"})
+                    host = json.loads(host_row[0])
+                    username = str(host.get("username", ""))
+                    with sqlite3.connect(database) as db:
+                        session_row = db.execute("SELECT 1 FROM account_sessions WHERE user_id=? AND host_id=? AND username=? AND id=?", (self.user_id, host_id, username, session_id)).fetchone()
+                    if not session_row:
+                        return self.reply(404, {"error": "账号下没有这个主机或共享实例"})
+                    try:
+                        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", username): raise ValueError()
+                        endpoints = reader_ssh_endpoints(host)
+                    except ValueError as exc:
+                        return self.reply(400, {"error": str(exc) or "主机 SSH 配置无效"})
+                    now = time.time()
+                    expired = []
+                    with READER_CONNECTIONS_LOCK:
+                        for old_id in [key for key, item in READER_CONNECTIONS.items() if item["expires_at"] < now]:
+                            expired.append(READER_CONNECTIONS.pop(old_id, None))
+                        user_connections = sum(1 for item in READER_CONNECTIONS.values() if item["user_id"] == self.user_id)
+                    for old_connection in expired:
+                        if old_connection:
+                            reader_close_ssh(old_connection)
+                    if user_connections >= 4:
+                        return self.reply(429, {"error": "同时最多连接 4 个共享实例"})
+                    connection = {
+                        "user_id": self.user_id,
+                        "host_id": host_id,
+                        "session_id": session_id,
+                        "username": username,
+                        "endpoints": endpoints,
+                        "preferred_endpoint": 0,
+                        "password": reader_credential_for(self.user_id),
+                        "control_path": os.path.join(tempfile.gettempdir(), "rdt-" + secrets.token_hex(12)),
+                        "expires_at": now + READER_CONNECTION_TTL,
+                        "io_lock": threading.Lock(),
+                    }
+                    with connection["io_lock"]:
+                        status, screen, history = reader_capture(connection, target)
+                    if status != 0:
+                        reader_close_ssh(connection)
+                        return self.reply(status, {"error": screen or "无法读取终端画面"})
+                    connection_id = secrets.token_urlsafe(24)
+                    with READER_CONNECTIONS_LOCK:
+                        READER_CONNECTIONS[connection_id] = connection
+                    return self.reply(200, {"id": connection_id, "screen": screen, "history": history, "updated_at": int(time.time() * 1000)})
+
+                connection_id = str(data.get("id", ""))
+                if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", connection_id):
+                    return self.reply(400, {"error": "无效的终端连接"})
+                if path == "/v1/reader/disconnect":
+                    with READER_CONNECTIONS_LOCK:
+                        connection = READER_CONNECTIONS.get(connection_id)
+                        if connection and connection["user_id"] == self.user_id:
+                            READER_CONNECTIONS.pop(connection_id, None)
+                        else:
+                            connection = None
+                    if connection:
+                        with connection["io_lock"]:
+                            reader_close_ssh(connection)
+                    return self.reply(200, {"disconnected": True})
+                if path == "/v1/reader/input":
+                    connection = reader_connection_for(self.user_id, connection_id)
+                    if not connection:
+                        return self.reply(410, {"error": "终端连接已过期，请重新连接"})
+                    target = reader_tmux_target(connection["session_id"])
+                    key = str(data.get("key", ""))
+                    key_map = {"enter": "Enter", "tab": "Tab", "escape": "Escape", "backspace": "BSpace", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "page_up": "PageUp", "page_down": "PageDown", "ctrl_c": "C-c"}
+                    text = data.get("text", "")
+                    enter = data.get("enter", True)
+                    if key:
+                        if key not in key_map: return self.reply(400, {"error": "不支持的按键"})
+                        command = "tmux send-keys -t " + target + " " + key_map[key]
+                    else:
+                        if not isinstance(text, str) or len(text) > 4096 or "\x00" in text or not isinstance(enter, bool):
+                            return self.reply(400, {"error": "输入内容无效"})
+                        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+                        command = "true"
+                        if encoded:
+                            command = "printf '%s' '" + encoded + "' | base64 -d | tmux load-buffer - && tmux paste-buffer -d -t " + target
+                        if enter:
+                            command += " && tmux send-keys -t " + target + " Enter"
+                    with connection["io_lock"]:
+                        status, result = reader_ssh(connection, command)
+                    if status != 0:
+                        return self.reply(status, {"error": result or "发送输入失败"})
+                    return self.reply(200, {"sent": True})
+                return self.reply(404, {"error": "未知的终端接口"})
             if path.startswith("/v1/jarvis/"):
                 if not self.authorized(): return
                 try:
@@ -980,7 +1361,6 @@ def create_server(address, database, token=None):
                         if old_state: db.execute("INSERT OR IGNORE INTO account_host_state VALUES (?, ?, ?, ?)", (self.user_id, host_id, old_state[0], old_state[1]))
                         db.execute("INSERT OR IGNORE INTO account_sessions(user_id, host_id, username, id, payload) SELECT user_id, ?, username, id, payload FROM account_sessions WHERE user_id=? AND host_id=?", (host_id, self.user_id, old_id))
                         db.execute("DELETE FROM account_sessions WHERE user_id=? AND host_id=?", (self.user_id, old_id))
-                    deduplicate_sessions_by_workspace(db, self.user_id, host_id)
                     for duplicate_id in duplicate_host_ids:
                         row = db.execute("SELECT payload FROM account_hosts WHERE user_id=? AND host_id=?", (self.user_id, duplicate_id)).fetchone()
                         if row:
@@ -1071,18 +1451,6 @@ def create_server(address, database, token=None):
                 except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
                     return self.reply(400, {"error": "invalid session"})
                 with sqlite3.connect(database) as db:
-                    rows = db.execute("SELECT id, payload FROM account_sessions WHERE user_id=? AND host_id=?", (self.user_id, host_id)).fetchall()
-                    target_dir = item.get("directory_path")
-                    target_cmd = item.get("agent_command")
-                    for row_id, payload_str in rows:
-                        if row_id == session_id:
-                            continue
-                        try:
-                            parsed = json.loads(payload_str)
-                            if parsed.get("directory_path") == target_dir and parsed.get("agent_command") == target_cmd:
-                                db.execute("DELETE FROM account_sessions WHERE user_id=? AND host_id=? AND id=?", (self.user_id, host_id, row_id))
-                        except Exception:
-                            pass
                     db.execute("INSERT INTO account_sessions VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, host_id, username, id) DO UPDATE SET payload=excluded.payload", (self.user_id, host_id, username, session_id, json.dumps(item, ensure_ascii=False)))
                 return self.reply(200, item)
             if path.startswith("/v1/agents/"):

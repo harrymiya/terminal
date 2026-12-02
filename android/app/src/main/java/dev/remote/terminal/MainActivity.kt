@@ -1,6 +1,7 @@
 package dev.remote.terminal
 
 import android.content.Context
+import android.content.Intent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.BitmapFactory
@@ -119,6 +120,11 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Wifi
+import dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer
+import dev.remote.terminal.jarvis.watcher.WatchNotifications
+import dev.remote.terminal.jarvis.watcher.WorkspaceTaskPhase
+import dev.remote.terminal.jarvis.watcher.WorkspaceTaskStatus
+import dev.remote.terminal.jarvis.watcher.WorkspaceTaskTracker
 import dev.remote.terminal.jarvis.ui.AgentCyberVector
 import dev.remote.terminal.jarvis.ui.JarvisQuickToggleButton
 import androidx.compose.material3.AlertDialog
@@ -233,6 +239,8 @@ import dev.remote.terminal.ssh.TerminalKeepAliveService
 import dev.remote.terminal.ssh.AutoConfirmEngine
 import dev.remote.terminal.ssh.AgentQuotaReader
 import dev.remote.terminal.ssh.terminalColor
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -445,6 +453,8 @@ private fun alertConfirmation(context: Context) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val requestedWatchSession = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -454,11 +464,18 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
-        setContent { RemoteTerminalApp(LocalStore(applicationContext)) }
+        requestedWatchSession.value = intent.getStringExtra(WatchNotifications.SESSION_EXTRA)
+        setContent { RemoteTerminalApp(LocalStore(applicationContext), requestedWatchSession) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requestedWatchSession.value = intent.getStringExtra(WatchNotifications.SESSION_EXTRA)
     }
 
     override fun onDestroy() {
         if (isFinishing) {
+            JarvisWatchOverseer.stopWatching()
             dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.stop()
             if (!TerminalConnectionRegistry.hasActiveConnections()) {
                 TerminalKeepAliveService.stop(applicationContext)
@@ -483,8 +500,6 @@ private class TerminalSessionState(
     var autoEnterEligible by mutableStateOf(false)
     var autoEnterPromptSignature by mutableStateOf<String?>(null)
     var handledPromptSignature by mutableStateOf<String?>(null)
-    var autoEnterAwaitingResponse = false
-    var lastOutputAt by mutableStateOf(0L)
     val startedAt = android.os.SystemClock.elapsedRealtime()
     var isStreaming by mutableStateOf(false)
     val quota get() = quotaFor(task)
@@ -495,10 +510,11 @@ private class TerminalSessionState(
     var autoEnterDeadline by mutableStateOf<Long?>(null)
         private set
     @Volatile var isSessionConnected = false
-    @Volatile private var streamActiveStartedAt = 0L
-    @Volatile private var receivedChunkBytes = 0L
-    @Volatile private var lastReportedTailSignature: String? = null
-    private var idleCompletionCheckRunnable: Runnable? = null
+    private val workspaceTask = WorkspaceTaskTracker()
+    private val settleOutput = Runnable {
+        isStreaming = false
+        sampleWorkspaceTask(notifyCompletion = true)
+    }
     lateinit var controller: SshTerminalController
 
     override fun isConnected(): Boolean = isSessionConnected && controller.isConnected()
@@ -510,17 +526,16 @@ private class TerminalSessionState(
         autoEnterDeadline = deadlineUptimeMillis
         autoEnterPromptSignature = promptSignature
         autoEnterEligible = true
+        JarvisWatchOverseer.onSessionChanged(task.id)
     }
 
     override fun onAutoEnterCancelled() {
         autoEnterDeadline = null
         autoEnterEligible = false
-        autoEnterAwaitingResponse = false
     }
 
     override fun onAutoEnterTriggered(promptSignature: String) {
         autoEnterDeadline = null
-        autoEnterAwaitingResponse = true
         handledPromptSignature = promptSignature
     }
 
@@ -534,7 +549,6 @@ private class TerminalSessionState(
         AutoConfirmEngine.cancel(task.id)
         autoEnterDeadline = null
         autoEnterEligible = false
-        autoEnterAwaitingResponse = false
     }
 
     fun pauseAutoEnter() {
@@ -542,76 +556,50 @@ private class TerminalSessionState(
         autoEnterDeadline = null
         autoEnterEligible = false
         autoEnterPromptSignature = null
-        autoEnterAwaitingResponse = false
     }
 
     fun onConnectionUnavailable() {
-        idleCompletionCheckRunnable?.let { mainHandler.removeCallbacks(it) }
-        idleCompletionCheckRunnable = null
-        streamActiveStartedAt = 0L
-        receivedChunkBytes = 0L
+        mainHandler.removeCallbacks(settleOutput)
+        isStreaming = false
         pauseAutoEnter()
         handledPromptSignature = null
     }
 
-    fun noteOutputChunk(byteCount: Int) {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (streamActiveStartedAt == 0L) {
-            streamActiveStartedAt = now
-        }
-        receivedChunkBytes += byteCount
-        idleCompletionCheckRunnable?.let { mainHandler.removeCallbacks(it) }
-        val check = Runnable { evaluateTaskCompletionReport() }
-        idleCompletionCheckRunnable = check
-        mainHandler.postDelayed(check, 2_800L)
+    fun noteOutputChunk() {
+        isStreaming = true
+        mainHandler.removeCallbacks(settleOutput)
+        mainHandler.postDelayed(settleOutput, 1_150L)
     }
 
-    private fun evaluateTaskCompletionReport() {
-        val now = android.os.SystemClock.elapsedRealtime()
-        val activeDuration = if (streamActiveStartedAt > 0L) now - streamActiveStartedAt else 0L
-        val totalBytes = receivedChunkBytes
-        val awaiting = autoEnterAwaitingResponse
-        streamActiveStartedAt = 0L
-        receivedChunkBytes = 0L
+    fun beginWorkspaceTask(): Long {
+        workspaceTask.beginTask(buffer.visibleTextTail(60))
+        JarvisWatchOverseer.onSessionChanged(task.id)
+        return workspaceTask.status.revision
+    }
 
-        if (!isConnected() || isClosed() || needsAction) return
-        if (now - startedAt < 5_000L) return
-        if (!awaiting && (activeDuration < 2_500L || totalBytes < 256L)) return
-
-        val tail = buffer.visibleTextTail(30)
-        val nonBlankLines = tail.lineSequence()
-            .map { it.trim().trim('│', '┃', '║', '|', ' ') }
-            .filter { line ->
-                line.isNotBlank() &&
-                    !line.all { ch -> ch in "─━═╭╮╰╯┌┐└┘+·• " }
-            }
-            .toList()
-        if (nonBlankLines.isEmpty()) return
-
-        val readyPromptRegex = Regex("""(?:^|[\s\]\)~])(?:\$|#|%|❯|›|>)\s*$""")
-        val hasPromptReady = awaiting || nonBlankLines.takeLast(3).any { readyPromptRegex.containsMatchIn(it) }
-        if (!hasPromptReady) return
-
-        val normalizedSig = AutoConfirmEngine.normalizeSignature(nonBlankLines.takeLast(8).joinToString("\n"))
-        if (normalizedSig.isBlank() || normalizedSig == lastReportedTailSignature) return
-        lastReportedTailSignature = normalizedSig
-        autoEnterAwaitingResponse = false
-
-        val summaryLines = nonBlankLines
-            .filterNot { readyPromptRegex.matches(it) }
-            .filterNot { it.startsWith("$ ") || it.startsWith("> ") || it.startsWith("❯ ") }
-        val summary = (if (summaryLines.isNotEmpty()) summaryLines.takeLast(2) else nonBlankLines.takeLast(1))
-            .joinToString("，")
-            .replace(Regex("""[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+"""), "")
-            .trim()
-            .take(70)
-            .ifBlank { "已执行完成并回到待命状态" }
-
-        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.onTaskCompleted(
-            workspace = "${task.directory.name}（${task.agent.name}）",
-            status = summary
+    fun sampleWorkspaceTask(notifyCompletion: Boolean = false): WorkspaceTaskStatus {
+        val previous = workspaceTask.status
+        val current = workspaceTask.observe(
+            screen = buffer.visibleTextTail(60),
+            connected = isSessionConnected,
+            shellSession = controller.isShellSession(),
+            connectionStatus = status,
+            pendingHostKey = hostFingerprint != null,
+            autoEnterPending = autoEnterDeadline?.let { it >= android.os.SystemClock.elapsedRealtime() } == true
         )
+        if (previous != current) {
+            JarvisWatchOverseer.onSessionChanged(task.id)
+            if (notifyCompletion && current.phase == WorkspaceTaskPhase.COMPLETED && !JarvisWatchOverseer.isWatching(task.id)) {
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.onTaskCompleted(
+                    workspace = task.directory.name
+                )
+            }
+        }
+        return current
     }
+
+    fun hasPendingConfirmation(): Boolean = needsAction || autoEnterDeadline != null ||
+        sampleWorkspaceTask().phase == WorkspaceTaskPhase.CONFIRMATION
 
     fun clearAttention() {
         AutoConfirmEngine.markHandled(task.id, autoEnterPromptSignature)
@@ -619,7 +607,6 @@ private class TerminalSessionState(
         needsAction = false
         autoEnterEligible = false
         autoEnterPromptSignature = null
-        autoEnterAwaitingResponse = false
         unread = false
     }
 
@@ -637,7 +624,10 @@ private class TerminalSessionState(
 private enum class AppRoute { HOME, MANAGE, TERMINAL, AGENTS, LOGS, SETTINGS, LOGIN }
 
 @Composable
-private fun RemoteTerminalApp(store: LocalStore) {
+private fun RemoteTerminalApp(
+    store: LocalStore,
+    requestedWatchSession: kotlinx.coroutines.flow.MutableStateFlow<String?>
+) {
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val uiContext = LocalContext.current
@@ -698,6 +688,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
         var route by rememberSaveable { mutableStateOf(if (!store.loadOfflineMode() && store.loadSyncUrl().isNotBlank() && store.loadSyncToken().isBlank()) AppRoute.LOGIN else AppRoute.HOME) }
         var activePage by rememberSaveable { mutableIntStateOf(0) }
         val sessionStore = remember { SessionStore(appContext) }
+        SideEffect { sessionStore.switchAccount(store.loadSyncUsername()) }
         var sessionsRestored by remember { mutableStateOf(false) }
         // Sessions live in memory and cannot be restored from saved instance state.
         // A restored terminal route without a session would otherwise render a blank screen.
@@ -709,7 +700,6 @@ private fun RemoteTerminalApp(store: LocalStore) {
         }
         var autoEnterEnabled by remember { mutableStateOf(store.loadAutoEnterEnabled()) }
         var autoEnterDelaySeconds by remember { mutableIntStateOf(store.loadAutoEnterDelaySeconds()) }
-        var jarvisWatchAutoConfirmEnabled by remember { mutableStateOf(store.loadJarvisWatchAutoConfirmEnabled()) }
         var quotaIntervalSeconds by remember { mutableIntStateOf(store.loadQuotaIntervalSeconds()) }
         var deviceLayoutMode by remember { mutableStateOf(store.loadDeviceLayoutMode()) }
         var tiledMode by remember { mutableStateOf(store.loadTiledMode()) }
@@ -721,12 +711,47 @@ private fun RemoteTerminalApp(store: LocalStore) {
             else -> isTablet
         }
         AutoConfirmEngine.init(appContext)
+        WatchNotifications.init(appContext)
         AutoConfirmEngine.globalEnabled = autoEnterEnabled
         AutoConfirmEngine.globalDelaySeconds = autoEnterDelaySeconds
-        dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.autoConfirmEnabled = jarvisWatchAutoConfirmEnabled
 
         val snackbars = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
+
+        fun showWatchedSession(id: String): Boolean {
+            val index = sessions.indexOfFirst { it.task.id.replace("-", "").equals(id, true) }
+            if (index < 0) return false
+            activePage = index
+            route = AppRoute.TERMINAL
+            return true
+        }
+
+        LaunchedEffect(Unit) {
+            WatchNotifications.alerts.collect { alert ->
+                launch {
+                    val result = snackbars.showSnackbar(alert.message, actionLabel = "查看终端")
+                    if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                        showWatchedSession(alert.sessionId)
+                    }
+                }
+            }
+        }
+        LaunchedEffect(Unit) {
+            requestedWatchSession.collectLatest { id ->
+                if (id != null) {
+                    kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                        androidx.compose.runtime.snapshotFlow { sessions.map { it.task.id } }.first { ids ->
+                            ids.any { it.replace("-", "").equals(id, true) }
+                        }
+                    }
+                    requestedWatchSession.compareAndSet(id, null)
+                    if (!showWatchedSession(id)) launch {
+                        snackbars.showSnackbar("这条提醒对应的终端已关闭。")
+                    }
+                }
+            }
+        }
+
         var jarvisEnabled by remember { mutableStateOf(store.loadJarvisEnabled()) }
         val jarvisState by dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.state.collectAsState()
         var pendingContactCallName by remember { mutableStateOf("") }
@@ -1381,6 +1406,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
             TerminalConnectionRegistry.unregister(session.task.id, session.controller)
             session.controller.close(terminateRemote = terminateRemote)
             sessions.removeAt(index)
+            JarvisWatchOverseer.onSessionClosed(session.task.id)
             if (sessions.isEmpty()) {
                 route = AppRoute.HOME
                 if (!dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.enabled) {
@@ -1392,6 +1418,65 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     index == activePage -> (index - 1).coerceAtLeast(0)
                     else -> activePage
                 }.coerceIn(0, sessions.lastIndex)
+            }
+        }
+
+        fun switchToAccount(username: String, password: String, token: String, rememberPassword: Boolean) {
+            scope.launch {
+                // Stop old-account sync before replacing credentials, then let any in-flight request finish.
+                offlineMode = true
+                store.saveOfflineMode(true)
+                syncToken = ""
+                SyncClient.configure(syncUrl, "")
+                withContext(SyncClient.dispatcher) { }
+                JarvisWatchOverseer.resetForAccountSwitch()
+                sessions.toList().forEach { closeSession(it, syncDeletion = false, terminateRemote = false) }
+                dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.stop()
+                dev.remote.terminal.jarvis.meeting.MeetingRecordingService.stop(appContext)
+
+                store.saveSyncCredentials(username, password, rememberPassword)
+                store.saveSyncSettings(syncUrl, token)
+                sessionStore.switchAccount(username)
+                hosts.clear(); hosts.addAll(store.loadHosts())
+                agents.clear(); agents.addAll(store.loadAgents())
+                operationLogs.clear(); operationLogs.addAll(store.loadOperationLogs(username))
+                selectedHostId = hosts.firstOrNull()?.id.orEmpty()
+                selectedAgentId = agents.firstOrNull()?.id.orEmpty()
+                dirtyWorkspaces.clear(); dirtyWorkspaces.addAll(store.loadDirtyWorkspaces())
+                dirtyHostProfiles.clear(); dirtyHostProfiles.addAll(store.loadDirtyHostProfiles())
+                workspaceVersions.clear(); workspaceSyncInFlight.clear()
+                agentVersions.clear(); agentSaves.clear()
+                sessionSyncErrors.clear()
+                quotas.clear(); quotaAttempts.clear(); quotaSuccesses.clear(); quotaJobs.clear()
+                sharedSessions = null; sharedHost = null; startupShared = emptyList()
+                activePage = 0
+                sessionsRestored = true
+                autoEnterEnabled = store.loadAutoEnterEnabled()
+                autoEnterDelaySeconds = store.loadAutoEnterDelaySeconds()
+                quotaIntervalSeconds = store.loadQuotaIntervalSeconds()
+                deviceLayoutMode = store.loadDeviceLayoutMode()
+                tiledMode = store.loadTiledMode()
+                jarvisEnabled = store.loadJarvisEnabled()
+                AutoConfirmEngine.globalEnabled = autoEnterEnabled
+                AutoConfirmEngine.globalDelaySeconds = autoEnterDelaySeconds
+                val jarvisConfig = dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config
+                jarvisConfig.enabled = jarvisEnabled
+                jarvisConfig.wakeWord = store.loadJarvisWakeWord()
+                jarvisConfig.autoWhisperConfirm = store.loadJarvisAutoConfirm()
+                jarvisConfig.notifyOnTaskFinished = store.loadJarvisNotifyFinished()
+                jarvisConfig.bluetoothScoEnabled = store.loadJarvisBluetoothSco()
+                jarvisConfig.asrEngineMode = store.loadJarvisAsrMode()
+                jarvisConfig.targetHostId = store.loadJarvisTargetHostId()
+                jarvisConfig.targetAgentCommand = store.loadJarvisTargetAgentCommand()
+                jarvisConfig.targetModel = store.loadJarvisModel()
+                jarvisConfig.targetEffort = store.loadJarvisEffort()
+                if (jarvisEnabled) dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.start()
+                autoSyncEnabled = store.loadAutoSyncEnabled()
+                syncIntervalSeconds = store.loadSyncIntervalSeconds()
+                offlineMode = false
+                store.saveOfflineMode(false)
+                syncToken = token
+                route = AppRoute.HOME
             }
         }
 
@@ -1449,13 +1534,36 @@ private fun RemoteTerminalApp(store: LocalStore) {
             }
         }
 
+        fun uniqueTaskTitle(
+            host: HostProfile,
+            directory: ProjectDirectory,
+            agent: AgentPreset,
+            sessionId: String,
+            title: String,
+        ): String {
+            val siblings = sessions.filter {
+                it.task.id != sessionId && it.task.host.id == host.id &&
+                    it.task.directory.path.equals(directory.path, true) && it.task.agent.command == agent.command
+            }.map { it.task.displayName }.toSet()
+            if (title !in siblings) return title
+            val suffix = sessionId.replace("-", "").takeLast(6).ifBlank { "session" }
+            var candidate = "$title · $suffix"
+            var length = 8
+            while (candidate in siblings && length <= sessionId.length) {
+                candidate = "$title · ${sessionId.replace("-", "").takeLast(length)}"
+                length += 2
+            }
+            return candidate
+        }
+
         fun applySessionTitle(session: TerminalSessionState, title: String, source: String) {
             val cleanTitle = title.trim().replace(Regex("[\\u0000-\\u001f\\u007f]"), " ").take(512)
-            if (cleanTitle.isBlank()
+            val uniqueTitle = uniqueTaskTitle(session.task.host, session.task.directory, session.task.agent, session.task.id, cleanTitle)
+            if (uniqueTitle.isBlank()
                 || (session.task.titleSource == "manual" && source != "manual")
                 || (session.task.titleSource == "agent" && source == "default")) return
-            if (cleanTitle == session.task.displayName && source == session.task.titleSource) return
-            val updated = session.task.copy(displayName = cleanTitle, titleSource = source)
+            if (uniqueTitle == session.task.displayName && source == session.task.titleSource) return
+            val updated = session.task.copy(displayName = uniqueTitle, titleSource = source)
             session.task = updated
             sessionStore.save(updated)
             if (!offlineMode) store.enqueueSessionSync(updated, "PUT", SyncClient.sessionItem(updated))
@@ -1468,7 +1576,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     }
                 }
             }
-            val updatedLogs = store.updateOperationLogSessionTitle(updated.id, cleanTitle, source)
+            val updatedLogs = store.updateOperationLogSessionTitle(updated.id, uniqueTitle, source)
             operationLogs.clear()
             operationLogs.addAll(store.loadOperationLogs())
             if (!offlineMode && syncUrl.isNotBlank() && syncToken.isNotBlank() && updatedLogs.isNotEmpty()) {
@@ -1498,9 +1606,12 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 .onFailure { error -> scope.launch { snackbars.showSnackbar("后台 SSH 保活未能启动：${error.message ?: "系统拒绝启动服务"}") } }
             val same = sessions.count { it.task.host.id == host.id && it.task.directory.id == directory.id && it.task.agent.id == agent.id }
             val agentLabel = if (same == 0) agent.name else "${agent.name} ${same + 1}"
-            val displayName = if (directory.name.isNotBlank()) "${directory.name} · $agentLabel" else agentLabel
+            val baseDisplayName = if (directory.name.isNotBlank()) "${directory.name} · $agentLabel" else agentLabel
             val taskHost = if (host.password.isNotBlank()) host else host.copy(password = store.loadHostPassword(host.id))
-            val task = (restoredTask ?: TerminalTask(UUID.randomUUID().toString().replace("-", ""), taskHost, directory, agent, displayName))
+            val sessionId = restoredTask?.id ?: UUID.randomUUID().toString().replace("-", "")
+            val displayName = uniqueTaskTitle(host, directory, agent, sessionId, restoredTask?.displayName ?: baseDisplayName)
+            val task = (restoredTask?.copy(displayName = displayName)
+                ?: TerminalTask(sessionId, taskHost, directory, agent, displayName))
                 .let { if (it.host.password.isBlank() && taskHost.password.isNotBlank()) it.copy(host = taskHost) else it }
             if (restoredTask == null || attachOrCreate) {
                 sessionStore.save(task)
@@ -1536,20 +1647,13 @@ private fun RemoteTerminalApp(store: LocalStore) {
             state.controller = SshTerminalController(
                 task = task, store = store, restoreOnly = restoredTask != null && !attachOrCreate,
                 onStatus = { value ->
-                    state.isSessionConnected = value.startsWith("已连接")
                     mainHandler.post {
+                        state.isSessionConnected = value.startsWith("已连接")
                         state.status = value
                         if (value.contains("重连") || value.contains("恢复 SSH") || value == "已断开" || value.startsWith("远端终端已结束")) {
                             state.onConnectionUnavailable()
                         }
-                        if (value.startsWith("远端终端已结束") &&
-                            android.os.SystemClock.elapsedRealtime() - state.startedAt >= 5_000L
-                        ) {
-                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.onTaskCompleted(
-                                workspace = "${state.task.directory.name}（${state.task.agent.name}）",
-                                status = value
-                            )
-                        }
+                        state.sampleWorkspaceTask(notifyCompletion = true)
                         if (value.startsWith("已连接")) state.resumeAutoEnter(autoEnterDelaySeconds, autoEnterEnabled)
                     }
                 },
@@ -1557,12 +1661,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     state.buffer.feed(bytes)
                     AutoConfirmEngine.onOutputReceived(task.id)
                     mainHandler.post {
-                        state.lastOutputAt = android.os.SystemClock.elapsedRealtime()
-                        state.isStreaming = true
-                        state.noteOutputChunk(bytes.length)
-                        mainHandler.postDelayed({
-                            if (android.os.SystemClock.elapsedRealtime() - state.lastOutputAt >= 1_100L) state.isStreaming = false
-                        }, 1_150L)
+                        state.noteOutputChunk()
                         if (route != AppRoute.TERMINAL || sessions.getOrNull(activePage) !== state) {
                             state.unread = true
                         }
@@ -1570,7 +1669,8 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 },
                 onHostKey = { address, port, fingerprint, resolver -> mainHandler.post {
                     state.hostKeyAddress = address; state.hostKeyPort = port; state.hostFingerprint = fingerprint; state.resolveHostKey = resolver
-                    alertConfirmation(appContext)
+                    state.sampleWorkspaceTask()
+                    if (!JarvisWatchOverseer.isWatching(task.id)) alertConfirmation(appContext)
                 } },
             )
             TerminalConnectionRegistry.register(task.id, state.controller)
@@ -1644,9 +1744,10 @@ private fun RemoteTerminalApp(store: LocalStore) {
             if (updatedHost != currentHost) saveHosts(hosts.map { if (it.id == currentHost.id) updatedHost else it })
             val agent = agents.firstOrNull { it.command == command }
                 ?: AgentPreset(UUID.randomUUID().toString(), item.getString("agent_name"), command, "✳").also { agents.add(it); store.saveAgents(agents) }
-            val displayName = item.optString("display_name").ifBlank {
+            val baseDisplayName = item.optString("display_name").ifBlank {
                 if (directory.name.isNotBlank()) "${directory.name} · ${agent.name}" else agent.name
             }
+            val displayName = uniqueTaskTitle(updatedHost, directory, agent, id, baseDisplayName)
             val titleSource = item.optString("title_source", "default").takeIf { it in setOf("default", "agent", "manual") } ?: "default"
             val task = TerminalTask(id, updatedHost, directory, agent, displayName, titleSource)
             sessionStore.save(task)
@@ -1658,9 +1759,9 @@ private fun RemoteTerminalApp(store: LocalStore) {
             val account = store.loadSyncUsername()
             val pendingBeforePull = store.loadPendingSessionSync(account, host)
             val batch = withContext(SyncClient.dispatcher) { SyncClient.syncSessions(host, pendingBeforePull) }
+            store.clearPendingSessionSync(batch.completedMutationIds)
             val pendingAfterPush = store.loadPendingSessionSync(account, host)
-            val mergedPending = pendingBeforePull + pendingAfterPush
-            val items = SyncClient.mergeSessionItems(batch.remoteItems, mergedPending)
+            val items = SyncClient.mergeSessionItems(batch.remoteItems, pendingAfterPush)
             startupShared = startupShared.filterNot { it.first.id == host.id } + items.map { host to it }
             val remoteIds = items.map { it.optString("id").replace("-", "") }.toSet()
             sessions.toList().filter { session ->
@@ -1670,7 +1771,6 @@ private fun RemoteTerminalApp(store: LocalStore) {
             // Keep the remote list visible without attaching every remote tmux session automatically.
             // The user can choose an instance from HomeScreen when they want to take it over.
             if (sharedHost?.id == host.id && sharedSessions != null) sharedSessions = items
-            store.clearPendingSessionSync(batch.completedMutationIds)
         }
 
         refreshShared = { host ->
@@ -1720,6 +1820,21 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 val pathKey = selector.workspacePath?.trim().orEmpty()
                 val hostKey = selector.hostName?.trim().orEmpty()
                 val agentKey = selector.agentName?.trim().orEmpty()
+
+                val exactPathMatches = if (pathKey.isNotEmpty()) sessions.filter { s ->
+                    s.task.directory.path.equals(pathKey, true) &&
+                        (hostKey.isEmpty() || s.task.host.id.equals(hostKey, true) || s.task.host.name.equals(hostKey, true)) &&
+                        (agentKey.isEmpty() || s.task.agent.name.equals(agentKey, true) || s.task.agent.command.equals(agentKey, true))
+                } else emptyList()
+                if (exactPathMatches.size > 1) return null
+                if (exactPathMatches.size == 1) return exactPathMatches.single()
+                val exactWorkspaceMatches = if (wsKey.isNotEmpty()) sessions.filter { s ->
+                    (s.task.directory.name.equals(wsKey, true) || s.task.directory.path.equals(wsKey, true) || s.task.displayName.equals(wsKey, true)) &&
+                        (hostKey.isEmpty() || s.task.host.id.equals(hostKey, true) || s.task.host.name.equals(hostKey, true)) &&
+                        (agentKey.isEmpty() || s.task.agent.name.equals(agentKey, true) || s.task.agent.command.equals(agentKey, true))
+                } else emptyList()
+                if (exactWorkspaceMatches.size > 1) return null
+                if (exactWorkspaceMatches.size == 1) return exactWorkspaceMatches.single()
 
                 val scored = sessions.mapIndexed { idx, s ->
                     var score = 0
@@ -1771,7 +1886,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
 
             fun openSessionsHint(): String {
                 if (sessions.isEmpty()) return "当前没有已打开的工作区终端实例"
-                return sessions.mapIndexed { i, s -> "${i}:${s.task.directory.name}(${s.task.agent.name})" }.joinToString(", ")
+                return sessions.mapIndexed { i, s -> "${i}:${s.task.directory.name}(${s.task.agent.name},${s.task.id.takeLast(6)})" }.joinToString(", ")
             }
 
             fun formatExecResult(
@@ -1933,7 +2048,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                                 put("is_streaming", s.isStreaming)
                                 put("auto_enter_pending", s.autoEnterDeadline != null)
                                 put("pending_host_key", s.hostFingerprint != null)
-                                put("needs_action", s.needsAction)
+                                put("needs_action", s.hasPendingConfirmation())
                                 quotaKey(s.task.host, s.task.agent.command)?.let { qKey ->
                                     quotas[qKey]?.let { qList ->
                                         put("quotas", org.json.JSONArray().apply {
@@ -2073,15 +2188,20 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     } else if (targetAgent == null) {
                         dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "No agent configured", "未配置可用开发者预设。")
                     } else {
-                        val existingIdx = if (reuseExisting) {
-                            sessions.indexOfFirst { s ->
-                                s.task.host.id == targetHost.id &&
-                                    s.task.directory.path == targetDir.path &&
-                                    (cmd == null && agentName == null || s.task.agent.id == targetAgent.id)
-                            }
-                        } else -1
+                        val existingMatches = if (reuseExisting) sessions.withIndex().filter { (_, s) ->
+                            s.task.host.id == targetHost.id && s.task.directory.path == targetDir.path &&
+                                (cmd == null && agentName == null || s.task.agent.id == targetAgent.id)
+                        } else emptyList()
+                        val existingIdx = existingMatches.singleOrNull()?.index ?: -1
 
-                        if (existingIdx >= 0) {
+                        if (reuseExisting && existingMatches.size > 1) {
+                            val choices = existingMatches.joinToString("、") { (_, s) -> "${s.task.displayName}(${s.task.id})" }
+                            dev.remote.terminal.jarvis.mcp.ToolOpResult(
+                                false,
+                                "Multiple matching sessions: $choices",
+                                "同一工作区有多个实例，请指定 session_id 或关闭复用后新建。"
+                            )
+                        } else if (existingIdx >= 0) {
                             val existing = sessions[existingIdx]
                             if (focus) {
                                 activePage = existingIdx
@@ -2261,64 +2381,13 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     val targetAgent = when {
                         requestedAgentId != null -> availableAgents.firstOrNull { it.id == requestedAgentId }
                         requestedAgentName != null -> dev.remote.terminal.jarvis.intent.JarvisEntityResolver.resolveAgent(requestedAgentName, availableAgents)
-                        else -> {
-                            val existingForWorkspace = sessions.filter {
-                                it.task.host.id == targetHost.id && it.task.directory.path.equals(effectiveDirectory.path, true)
-                            }
-                            when {
-                                existingForWorkspace.size == 1 -> existingForWorkspace.first().task.agent
-                                existingForWorkspace.size > 1 -> existingForWorkspace.firstOrNull { sessions.indexOf(it) == activePage }?.task?.agent
-                                    ?: dev.remote.terminal.data.hostSelectedAgent(targetHost, availableAgents, store)
-                                else -> dev.remote.terminal.data.hostSelectedAgent(targetHost, availableAgents, store)
-                            }
-                        }
+                        else -> dev.remote.terminal.data.hostSelectedAgent(targetHost, availableAgents, store)
                     }
                     if ((requestedAgentId != null || requestedAgentName != null) && targetAgent == null) {
                         val options = availableAgents.joinToString("、") { "${it.name}(${it.command})" }
                         return@withContext failure("Developer not found or ambiguous. Available: $options", "目标主机上没有找到指定开发者。")
                     }
                     if (targetAgent == null) return@withContext failure("No developer configured for ${targetHost.name}", "目标主机没有配置可用开发者。")
-
-                    val openMatches = sessions.filter {
-                        it.task.host.id == targetHost.id &&
-                            it.task.directory.path.equals(effectiveDirectory.path, true) &&
-                            it.task.agent.id == targetAgent.id
-                    }
-                    if (openMatches.size > 1) {
-                        val focused = openMatches.firstOrNull { sessions.indexOf(it) == activePage }
-                        if (focused != null) {
-                            if (focus) {
-                                activePage = sessions.indexOf(focused).coerceAtLeast(0)
-                                route = AppRoute.TERMINAL
-                            }
-                            return@withContext Triple(focused, null, false)
-                        }
-                        val options = openMatches.joinToString("、") { "${it.task.displayName}(${it.task.id})" }
-                        return@withContext failure("Multiple matching sessions: $options", "同一工作区有多个开发者会话，请指定 session_id。")
-                    }
-                    if (openMatches.size == 1) {
-                        val existing = openMatches.first()
-                        if (focus) {
-                            activePage = sessions.indexOf(existing)
-                            route = AppRoute.TERMINAL
-                        }
-                        return@withContext Triple(existing, null, false)
-                    }
-
-                    val sharedMatch = startupShared.firstOrNull { (host, item) ->
-                        host.id == targetHost.id &&
-                            item.optString("directory_path").equals(effectiveDirectory.path, true) &&
-                            item.optString("agent_command").equals(targetAgent.command, true)
-                    }
-                    if (sharedMatch != null) {
-                        openSharedSession(sharedMatch.first, sharedMatch.second, activate = focus)
-                        val attached = sessions.firstOrNull {
-                            it.task.host.id == targetHost.id &&
-                                it.task.directory.path.equals(effectiveDirectory.path, true) &&
-                                it.task.agent.command.equals(targetAgent.command, true)
-                        }
-                        if (attached != null) return@withContext Triple(attached, null, false)
-                    }
 
                     openTask(targetHost, effectiveDirectory, targetAgent, navigateToTerminal = focus)
                     val opened = sessions.lastOrNull { it.task.host.id == targetHost.id && it.task.directory.path.equals(effectiveDirectory.path, true) && it.task.agent.id == targetAgent.id }
@@ -2360,6 +2429,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                     )
                 }
 
+                val taskRevision = withContext(kotlinx.coroutines.Dispatchers.Main) { target.beginWorkspaceTask() }
                 val sent = dispatchTextToSession(target, taskPrompt, pressEnter = true, sync = false)
                 if (!sent.ok) {
                     return@dispatch dev.remote.terminal.jarvis.mcp.ToolOpResult(
@@ -2368,15 +2438,17 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         sent.voiceSummary ?: "任务派发失败。"
                     )
                 }
-                dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.startWatching(
+                val watch = JarvisWatchOverseer.startWatching(
                     selector = dev.remote.terminal.jarvis.mcp.SessionSelector(
                         sessionId = target.task.id,
                         workspaceName = target.task.directory.name,
                         agentName = target.task.agent.name
-                    )
+                    ),
+                    afterRevision = taskRevision
                 )
                 val payload = org.json.JSONObject().apply {
                     put("dispatched", true)
+                    put("is_watching", watch.first)
                     put("session_id", target.task.id)
                     put("host_id", target.task.host.id)
                     put("host", target.task.host.name)
@@ -2389,7 +2461,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 dev.remote.terminal.jarvis.mcp.ToolOpResult(
                     true,
                     payload.toString(),
-                    "已将任务派发给 ${target.task.agent.name}，工作区 ${target.task.directory.name}，会话 ID ${target.task.id}。我会继续监工。",
+                    "已将任务派发给 ${target.task.agent.name}，工作区 ${target.task.directory.name}，会话 ID ${target.task.id}。${watch.second}",
                     expectsFollowUp = true
                 )
             }
@@ -2708,7 +2780,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         return@confirm dev.remote.terminal.jarvis.mcp.ToolOpResult(true, "Rejected host key $addr:$port", "已取消连接该主机。")
                     }
                 }
-                val pending = if (selector.hasAnyFilter()) emptyList() else sessions.filter { it.needsAction || it.autoEnterDeadline != null }
+                val pending = if (selector.hasAnyFilter()) emptyList() else sessions.filter { it.hostFingerprint == null && it.hasPendingConfirmation() }
                 if (pending.size > 1) {
                     return@confirm dev.remote.terminal.jarvis.mcp.ToolOpResult(
                         false, "Multiple sessions are awaiting confirmation", "有多个实例等待确认，请指定实例名称。"
@@ -2831,30 +2903,24 @@ private fun RemoteTerminalApp(store: LocalStore) {
                 }
             }
 
-            dev.remote.terminal.jarvis.mcp.JarvisToolRegistry.watchSnapshotHandler = { selector, lines ->
-                val target = if (!selector.hasAnyFilter()) {
-                    sessions.firstOrNull { it.hostFingerprint != null }
-                        ?: sessions.firstOrNull { it.needsAction && it.autoEnterDeadline == null }
-                        ?: resolveSessionMatch(selector)
+            dev.remote.terminal.jarvis.mcp.JarvisToolRegistry.watchSnapshotHandler = { selector, attach ->
+                val id = selector.sessionId?.replace("-", "")
+                val target = if (attach) {
+                    resolveOrAttachShared(if (id == null) selector else selector.copy(
+                        sessionIndex = null, workspaceName = null, workspacePath = null, query = null, agentName = null
+                    ), waitMs = 550L)
                 } else {
-                    resolveOrAttachShared(selector, waitMs = 550L)
+                    sessions.firstOrNull { it.task.id.replace("-", "").equals(id, true) }
                 }
-                target?.let { s ->
-                    val tail = s.buffer.visibleTextTail(lines.coerceIn(1, 100))
-                        .lines()
-                        .filter { it.isNotBlank() }
-                        .takeLast(lines.coerceIn(1, 100))
-                        .joinToString("\n")
+                target?.let { session ->
                     dev.remote.terminal.jarvis.mcp.WatchSessionSnapshot(
-                        sessionId = s.task.id,
-                        workspace = s.task.directory.name,
-                        agent = s.task.agent.name,
-                        connected = s.isSessionConnected,
-                        isStreaming = s.isStreaming,
-                        needsAction = s.needsAction,
-                        autoEnterPending = s.autoEnterDeadline != null,
-                        pendingHostKey = s.hostFingerprint != null,
-                        screenTail = tail
+                        sessionId = session.task.id,
+                        workspace = session.task.directory.name,
+                        agent = session.task.agent.name,
+                        taskStatus = session.sampleWorkspaceTask(),
+                        terminalEnded = session.status.startsWith("远端终端已结束"),
+                        autoEnterPending = session.autoEnterDeadline?.let { it >= android.os.SystemClock.elapsedRealtime() } == true,
+                        pendingHostKey = session.hostFingerprint != null
                     )
                 }
             }
@@ -2956,9 +3022,12 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         put("agent", s.task.agent.name)
                         put("agent_command", s.task.agent.command)
                         put("status", s.status)
+                        val taskStatus = s.sampleWorkspaceTask()
+                        put("task_phase", taskStatus.phase.name.lowercase())
+                        put("task_summary", taskStatus.phase.summary)
                         put("connected", s.isSessionConnected)
                         put("is_streaming", s.isStreaming)
-                        put("needs_action", s.needsAction)
+                        put("needs_action", s.hasPendingConfirmation())
                         put("auto_enter_pending", s.autoEnterDeadline != null)
                         put("minimized", s.isMinimized)
                         put("pending_host_key", s.hostFingerprint != null)
@@ -3984,12 +4053,6 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         onLogin = { route = AppRoute.LOGIN },
                         enabled = autoEnterEnabled,
                         delaySeconds = autoEnterDelaySeconds,
-                        monitorAutoConfirmEnabled = jarvisWatchAutoConfirmEnabled,
-                        onMonitorAutoConfirmChange = { enabled ->
-                            jarvisWatchAutoConfirmEnabled = enabled
-                            store.saveJarvisWatchAutoConfirmEnabled(enabled)
-                            dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.autoConfirmEnabled = enabled
-                        },
                         quotaIntervalSeconds = quotaIntervalSeconds,
                         onQuotaIntervalChange = { seconds ->
                             quotaIntervalSeconds = seconds
@@ -4031,12 +4094,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                             route = AppRoute.HOME
                         },
                         onSuccess = { username, password, token, remember ->
-                            offlineMode = false
-                            store.saveOfflineMode(false)
-                            syncToken = token
-                            store.saveSyncSettings(syncUrl, token)
-                            store.saveSyncCredentials(username, password, remember)
-                            route = AppRoute.HOME
+                            switchToAccount(username, password, token, remember)
                         },
                     )
                     AppRoute.TERMINAL -> TerminalWorkspace(
@@ -4079,12 +4137,6 @@ private fun RemoteTerminalApp(store: LocalStore) {
                         onLogin = { route = AppRoute.LOGIN },
                         enabled = autoEnterEnabled,
                         delaySeconds = autoEnterDelaySeconds,
-                        monitorAutoConfirmEnabled = jarvisWatchAutoConfirmEnabled,
-                        onMonitorAutoConfirmChange = { enabled ->
-                            jarvisWatchAutoConfirmEnabled = enabled
-                            store.saveJarvisWatchAutoConfirmEnabled(enabled)
-                            dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.autoConfirmEnabled = enabled
-                        },
                         quotaIntervalSeconds = quotaIntervalSeconds,
                         onQuotaIntervalChange = { seconds ->
                             quotaIntervalSeconds = seconds
@@ -4126,12 +4178,7 @@ private fun RemoteTerminalApp(store: LocalStore) {
                             route = AppRoute.HOME
                         },
                         onSuccess = { username, password, token, remember ->
-                            offlineMode = false
-                            store.saveOfflineMode(false)
-                            syncToken = token
-                            store.saveSyncSettings(syncUrl, token)
-                            store.saveSyncCredentials(username, password, remember)
-                            route = AppRoute.HOME
+                            switchToAccount(username, password, token, remember)
                         },
                     )
                     AppRoute.LOGS -> OperationLogsScreen(
@@ -6194,15 +6241,18 @@ private fun SyncLoginScreen(
     onSuccess: (String, String, String, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var username by rememberSaveable { mutableStateOf(initialUsername) }
-    var password by rememberSaveable { mutableStateOf(initialPassword) }
+    var username by rememberSaveable(initialUsername) { mutableStateOf(initialUsername) }
+    var password by rememberSaveable(initialUsername) { mutableStateOf(initialPassword) }
     var rememberPassword by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("同步账号登录", color = White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Text(syncUrl, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
-        OutlinedTextField(username, { username = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(username, {
+            if (!it.equals(username, ignoreCase = true)) password = ""
+            username = it
+        }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(password, { password = it }, label = { Text("密码") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -7447,8 +7497,6 @@ private fun SettingsScreen(
     onLogin: () -> Unit,
     enabled: Boolean,
     delaySeconds: Int,
-    monitorAutoConfirmEnabled: Boolean,
-    onMonitorAutoConfirmChange: (Boolean) -> Unit,
     quotaIntervalSeconds: Int,
     onQuotaIntervalChange: (Int) -> Unit,
     onEnabledChange: (Boolean) -> Unit,
@@ -7470,6 +7518,13 @@ private fun SettingsScreen(
     var draftSyncInterval by remember(syncIntervalSeconds) { mutableStateOf(syncIntervalSeconds.toFloat()) }
     var draftDelay by remember(delaySeconds) { mutableStateOf(delaySeconds.toFloat()) }
     var draftQuotaInterval by remember(quotaIntervalSeconds) { mutableStateOf(quotaIntervalSeconds.toFloat()) }
+    var watchSpeakEnabled by remember(store) { mutableStateOf(store.loadJarvisWatchSpeakEnabled()) }
+    var watchNotificationsEnabled by remember {
+        mutableStateOf(androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    val watchPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        watchNotificationsEnabled = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
     var stallRingtoneUri by remember(store) { mutableStateOf(store.loadJarvisStallRingtoneUri()) }
     val stallRingtonePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
@@ -7484,6 +7539,12 @@ private fun SettingsScreen(
     }
     var localJarvisEnabled by remember(jarvisEnabled) { mutableStateOf(jarvisEnabled) }
     var jarvisWakeWord by remember { mutableStateOf(store.loadJarvisWakeWord()) }
+    fun updateWakeWord(value: String) {
+        jarvisWakeWord = value
+        val word = value.trim().ifBlank { "贾维斯" }
+        store.saveJarvisWakeWord(word)
+        dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.wakeWord = word
+    }
     var jarvisNotifyFinished by remember { mutableStateOf(store.loadJarvisNotifyFinished()) }
     var jarvisBluetoothSco by remember { mutableStateOf(store.loadJarvisBluetoothSco()) }
     var jarvisTargetHostId by remember { mutableStateOf(store.loadJarvisTargetHostId()) }
@@ -7582,7 +7643,7 @@ private fun SettingsScreen(
                                 ) { selectedSection = SettingsSection.MEETINGS.name }
                                 SettingsLink(
                                     SettingsSection.MONITOR,
-                                    if (monitorAutoConfirmEnabled) "自动确认已开启 · 卡住提醒铃音" else "手动确认 · 卡住提醒铃音",
+                                    if (watchSpeakEnabled) "蓝牙耳机播报" else "手机响铃／震动",
                                     Icons.Default.Settings,
                                 ) { selectedSection = SettingsSection.MONITOR.name }
                             }
@@ -7646,6 +7707,9 @@ private fun SettingsScreen(
                                     badge = if (appUpdateState.downloading) "${appUpdateState.progress}%" else appUpdateState.offer?.versionName,
                                 )
                                 Text("当前版本：v${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 12.sp)
+                                if (BuildConfig.APP_BUILD_TIME.isNotBlank()) {
+                                    Text("构建时间：${BuildConfig.APP_BUILD_TIME}", color = Muted, fontSize = 12.sp)
+                                }
                                 appUpdateState.offer?.let { update ->
                                     Text("可更新版本：v${update.versionName}", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
@@ -7676,18 +7740,24 @@ private fun SettingsScreen(
                             SettingsCard {
                                 SettingsCardHeader(
                                     title = "监工模式",
-                                    description = "管理自动确认和任务卡住时的声音提醒。",
-                                    badge = if (monitorAutoConfirmEnabled) "自动确认" else "手动确认",
+                                    description = "任务完成、等待操作、卡住或报错时主动提醒。"
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("监工模式自动确认", color = White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                        Text("关闭后，需人工处理的确认会响铃提醒。", color = Muted, fontSize = 11.sp)
+                                SettingsSwitchRow(
+                                    title = "蓝牙耳机语音播报",
+                                    description = "关闭时使用手机响铃／震动。语音不可用时也使用手机提醒。",
+                                    checked = watchSpeakEnabled,
+                                    onCheckedChange = {
+                                        watchSpeakEnabled = it
+                                        store.saveJarvisWatchSpeakEnabled(it)
                                     }
-                                    Switch(checked = monitorAutoConfirmEnabled, onCheckedChange = onMonitorAutoConfirmChange)
+                                )
+                                if (!watchNotificationsEnabled && android.os.Build.VERSION.SDK_INT >= 33) {
+                                    OutlinedButton(onClick = {
+                                        watchPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                    }) { Text("允许系统通知") }
                                 }
                                 Text(
-                                    "卡住提醒铃音：" + (stallRingtoneUri?.let { runCatching { android.media.RingtoneManager.getRingtone(context, Uri.parse(it))?.getTitle(context) }.getOrNull() }
+                                    "监工提醒铃音：" + (stallRingtoneUri?.let { runCatching { android.media.RingtoneManager.getRingtone(context, Uri.parse(it))?.getTitle(context) }.getOrNull() }
                                         ?: "系统默认通知铃音"),
                                     color = Muted, fontSize = 12.sp,
                                 )
@@ -7695,7 +7765,7 @@ private fun SettingsScreen(
                                     OutlinedButton(onClick = {
                                         val intent = android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
                                             putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
-                                            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择任务卡住提醒铃音")
+                                            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择监工提醒铃音")
                                             putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
                                             putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                                             putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
@@ -7929,16 +7999,26 @@ private fun SettingsScreen(
                                     val jarvisDiagStatus by dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.diagnosticStatus.collectAsState()
                                     OutlinedTextField(
                                         value = jarvisWakeWord,
-                                        onValueChange = {
-                                            jarvisWakeWord = it
-                                            store.saveJarvisWakeWord(it)
-                                            dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.config.wakeWord = it
-                                        },
-                                        label = { Text("唤醒词 (默认：贾维斯)") },
+                                        onValueChange = ::updateWakeWord,
+                                        label = { Text("唤醒词") },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = settingsTextFieldColors()
                                     )
+                                    OutlinedButton(onClick = { updateWakeWord("老六") }) { Text("使用“老六”") }
+                                    val coordinator = dev.remote.terminal.jarvis.coordinator.JarvisCoordinator
+                                    val speakerEnrollment by coordinator.speakerEnrollment.collectAsState()
+                                    val hasSpeaker = remember(speakerEnrollment) { store.loadJarvisSpeakerProfile() != null }
+                                    Text("录入本人声纹后，自动筛掉明显不匹配的旁人语音。", color = Muted, fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = coordinator::enrollSpeaker) {
+                                            Text(if (hasSpeaker) "重新录入声纹" else "录入本人声纹")
+                                        }
+                                        if (hasSpeaker) OutlinedButton(onClick = coordinator::clearSpeaker) { Text("删除声纹") }
+                                    }
+                                    if (speakerEnrollment.isNotBlank()) {
+                                        Text(speakerEnrollment, color = Muted, fontSize = 12.sp)
+                                    }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Box(Modifier.size(8.dp).clip(CircleShape).background(Mint))
                                         Text("监听状态：$jarvisDiagStatus", color = Mint, fontSize = 12.sp)

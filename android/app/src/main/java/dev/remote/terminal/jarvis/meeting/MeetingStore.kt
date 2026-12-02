@@ -29,15 +29,32 @@ data class MeetingRecord(
 
 /** Local meeting persistence. Final transcript segments are appended and synced immediately. */
 class MeetingStore(context: Context) {
-    private val root = File(context.filesDir, "meeting-records").apply { mkdirs() }
+    private val appContext = context.applicationContext
     private val preferences = context.getSharedPreferences("meeting_records", Context.MODE_PRIVATE)
+    private val accountName: String get() = dev.remote.terminal.data.LocalStore(appContext).loadSyncUsername().trim().lowercase(java.util.Locale.ROOT).ifBlank { "local" }
+    private val accountKey: String get() = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(accountName.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(24)
+    private val root: File get() = File(appContext.filesDir, "meeting-records/$accountKey").apply { mkdirs() }
+    private fun scoped(key: String) = "account_${accountKey}_$key"
 
-    fun loadSummaryProvider(): String = preferences.getString("summary_provider", "cli")
+    init {
+        if (!preferences.getBoolean("meeting_account_migration_v1", false)) {
+            val legacyRoot = File(appContext.filesDir, "meeting-records")
+            legacyRoot.listFiles()?.filter { it.isDirectory && File(it, META_FILE).isFile }?.forEach { legacy ->
+                val target = File(root, legacy.name)
+                if (!target.exists()) legacy.renameTo(target)
+            }
+            preferences.getString("summary_provider", null)?.let { preferences.edit().putString(scoped("summary_provider"), it).apply() }
+            preferences.edit().remove("summary_provider").putBoolean("meeting_account_migration_v1", true).apply()
+        }
+    }
+
+    fun loadSummaryProvider(): String = preferences.getString(scoped("summary_provider"), "cli")
         ?.takeIf { it == "cli" || it == "deepseek" } ?: "cli"
 
     fun saveSummaryProvider(provider: String) {
         require(provider == "cli" || provider == "deepseek")
-        preferences.edit().putString("summary_provider", provider).apply()
+        preferences.edit().putString(scoped("summary_provider"), provider).apply()
     }
 
     @Synchronized

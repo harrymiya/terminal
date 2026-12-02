@@ -23,18 +23,25 @@ class JarvisSpeaker(
 
     private var activeSynthesizer: VoiceSynthesizer = NativeJarvisSynthesizer()
 
+    @Volatile var isReady = false
+        private set
+
     init {
         rebuildSynthesizer()
     }
 
     fun rebuildSynthesizer() {
+        isReady = false
         activeSynthesizer.release()
         activeSynthesizer = if (config.ttsEngineMode == "cloud") {
             CloudJarvisSynthesizer()
         } else {
             NativeJarvisSynthesizer()
         }
-        activeSynthesizer.initialize(context) { ready ->
+        val synthesizer = activeSynthesizer
+        synthesizer.initialize(context) { ready ->
+            if (activeSynthesizer !== synthesizer) return@initialize
+            isReady = ready
             if (ready) {
                 activeSynthesizer.updateParams(config.speechPitch, config.speechRate)
             }
@@ -68,6 +75,7 @@ class JarvisSpeaker(
     }
 
     fun release() {
+        isReady = false
         activeSynthesizer.release()
     }
 }

@@ -1,7 +1,9 @@
 """Persistent configuration and remote session command construction."""
+import ast
 import json
 import hashlib
 import base64
+from functools import lru_cache
 import os
 from pathlib import Path
 import shlex
@@ -10,6 +12,7 @@ import time
 from datetime import datetime, timezone
 import uuid
 import re
+import shutil
 import subprocess
 import select
 import socket
@@ -97,11 +100,71 @@ def upload_file(host, control_path, file_bytes, filename=""):
 
 
 def config_path():
-    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal" / "config.json"
+    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal"
+    selector = root / "active-profile"
+    try:
+        profile = selector.read_text(encoding="utf-8").strip()
+    except OSError:
+        profile = ""
+    if not profile:
+        return root / "config.json"
+    if profile == "offline":
+        return root / "profiles" / "offline" / "config.json"
+    if profile.startswith("account:") and re.fullmatch(r"account:[0-9a-f]{64}", profile):
+        return root / "profiles" / "accounts" / profile[8:] / "config.json"
+    return root / "config.json"
+
+
+def activate_config_profile(offline=False, username=""):
+    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal"
+    if offline:
+        profile = "offline"
+    else:
+        account = str(username or "").strip().casefold()
+        if not account:
+            try:
+                account = (root / "last-account").read_text(encoding="utf-8").strip()
+            except OSError:
+                account = ""
+        digest = hashlib.sha256(account.encode("utf-8")).hexdigest()
+        profile = "account:" + digest
+        destination = root / "profiles" / "accounts" / digest / "config.json"
+        try:
+            active = (root / "active-profile").read_text(encoding="utf-8").strip()
+        except OSError:
+            active = ""
+        empty_account = hashlib.sha256(b"").hexdigest()
+        source = config_path()
+        if account and not destination.exists() and (active == "account:" + empty_account or (not active and source.name == "config.json" and source.exists())):
+            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+        if account:
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (root / "last-account").write_text(account, encoding="utf-8")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "active-profile.tmp").write_text(profile, encoding="utf-8")
+    os.replace(root / "active-profile.tmp", root / "active-profile")
 
 
 def load_config(path=None):
+    explicit_path = path is not None
     path = path or config_path()
+    if not path.exists():
+        if not explicit_path and path.name == "config.json":
+            legacy = path
+        else:
+            legacy = None
+    else:
+        legacy = None
+    if legacy is not None and legacy.exists():
+        with legacy.open(encoding="utf-8") as f:
+            initial = json.load(f)
+        if isinstance(initial, dict):
+            activate_config_profile(bool(initial.get("offline_mode")), initial.get("sync_username", ""))
+            target = config_path()
+            if not target.exists():
+                save_config(initial, target)
+            path = target
     if not path.exists():
         return {"hosts": [], "agents": [dict(a) for a in DEFAULT_AGENTS], "sync_url": "", "sync_token": "", "offline_mode": False}
     with path.open(encoding="utf-8") as f:
@@ -756,19 +819,56 @@ def ssh_argv(host, directory, agent, session_id=None, control_path=None, restore
     command = shlex.quote(wrap_agent_command(session_id, agent))
     # tmux receives one shell command; the user's configured command runs in a login shell.
     inner = f'"${{SHELL:-/bin/bash}}" -l -i -c {command}; code=$?; printf "\\n[命令已退出，状态 %s；Shell 仍然可用]\\n" "$code"; exec "${{SHELL:-/bin/bash}}" -l -i'
-    remote = (f"cd -- {directory} && if command -v tmux >/dev/null 2>&1; then "
+    remote = (f"if ! command -v tmux >/dev/null 2>&1; then printf '\\n[RDT_TMUX_MISSING] 未安装 tmux\\n'; exit 43; fi; "
+              f"cd -- {directory} && "
               f"(tmux has-session -t {name} 2>/dev/null || tmux new-session -d -s {name} -c {directory} {shlex.quote(inner)}) && "
-              f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; "
-              f"else printf '\\n[提示] 未安装 tmux，断线后无法恢复会话\\n'; exec \"${{SHELL:-/bin/bash}}\" -l -i -c {command}; fi")
+              f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}")
     if restore_only:
-        remote = (f"cd -- {directory} && if command -v tmux >/dev/null 2>&1 && tmux has-session -t {name} 2>/dev/null; then "
+        remote = (f"if ! command -v tmux >/dev/null 2>&1; then printf '\\n[RDT_TMUX_MISSING] 未安装 tmux\\n'; exit 43; fi; "
+                  f"if ! cd -- {directory} 2>/dev/null; then printf '\\n[会话已不存在，无法恢复]\\n'; exit 1; fi; "
+                  f"if command -v tmux >/dev/null 2>&1 && tmux has-session -t {name} 2>/dev/null; then "
                   f"tmux set-option -t {name} mouse on && tmux attach-session -t {name}; else printf '\\n[会话已不存在，无法恢复]\\n'; exit 1; fi")
+    if host.get("is_local"):
+        return ["/bin/bash", "-lc", remote], session_id
     options = ["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", "ControlPath=" + control_path] if control_path else []
     address = ssh_address(host)
     port = ssh_port(host)
     if not address or not port:
         raise ValueError("请先在主机设置中填写有效的 SSH 地址和端口")
     return ["ssh", "-tt", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=6", *options, "-p", str(port), "-l", host["username"], "--", address, remote], session_id
+
+
+def tmux_install_script():
+    return r'''set -e
+if command -v tmux >/dev/null 2>&1; then echo "tmux 已安装"; exit 0; fi
+if command -v apt-get >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then apt-get update && apt-get install -y tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi
+elif command -v pacman >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then pacman -Sy --noconfirm tmux; else sudo pacman -Sy --noconfirm tmux; fi
+elif command -v dnf >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then dnf install -y tmux; else sudo dnf install -y tmux; fi
+elif command -v yum >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then yum install -y tmux; else sudo yum install -y tmux; fi
+elif command -v apk >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then apk add tmux; else sudo apk add tmux; fi
+elif command -v zypper >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then zypper --non-interactive install tmux; else sudo zypper --non-interactive install tmux; fi
+else
+  echo "未找到受支持的包管理器（apt/pacman/dnf/yum/apk/zypper）" >&2; exit 1
+fi
+command -v tmux'''
+
+
+def tmux_install_argv(host, control_path=None):
+    script = tmux_install_script()
+    if host.get("is_local"):
+        return ["/bin/bash", "-lc", script]
+    address, port = ssh_address(host), ssh_port(host)
+    if not address or not port:
+        raise ValueError("请先在主机设置中填写有效的 SSH 地址和端口")
+    options = ["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", "ControlPath=" + control_path] if control_path else []
+    return ["ssh", "-tt", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=6", *options,
+            "-p", str(port), "-l", host["username"], "--", address, "bash", "-lc", shlex.quote(script)]
 
 
 def close_remote_session_command(session_id):
@@ -849,7 +949,10 @@ def _classic_auto_enter_signature(lines):
             continue
         if not affirmative.match(match.group(1)):
             return None
-        for question_index in range(index - 1, max(-1, index - 150), -1):
+        # Codex can put a very long command or patch preview between its
+        # approval question and the selected answer. Search the full retained
+        # terminal text so the prompt length does not affect detection.
+        for question_index in range(index - 1, -1, -1):
             question = lines[question_index]
             if request.search(question):
                 start = max(0, question_index - 4)
@@ -904,7 +1007,7 @@ def _wrapped_approval_signature(lines):
 def confirmation_pending(text):
     """Recognize a visible confirmation even when its current choice is negative."""
     lines = []
-    for raw in text.splitlines()[-45:]:
+    for raw in text.splitlines()[-10000:]:
         line = raw.strip().strip("│┃║| ")
         if line and not all(char in "─━═╭╮╰╯┌┐└┘+ " for char in line) and not re.match(
                 r"^\[(?:rdt_[0-9a-fA-F]+|\d+)\]\s+\d+:\S+", line):
@@ -981,85 +1084,211 @@ def quota_remote_command(directory, executable, arguments):
 
 
 def quota_from_codex(message):
-    limits = message.get("result", {}).get("rateLimits", {})
-    now = time.time()
-    result = []
-    for name in ("primary", "secondary"):
-        w = limits.get(name)
-        if isinstance(w, dict) and w.get("windowDurationMins") and w.get("usedPercent") is not None:
-            mins = int(w["windowDurationMins"])
-            percent = max(0, min(100, 100 - int(w["usedPercent"])))
-            resets_at = w.get("resetsAt")
-            days_str = None
-            if resets_at is not None:
-                try:
-                    delta = float(resets_at) - now
-                    if delta >= 86400:
-                        days_str = f"{int(delta // 86400)}d"
-                    elif delta > 0:
-                        days_str = "<1d"
-                except (ValueError, TypeError):
-                    pass
-            result.append((mins, percent, days_str))
-    return result
+    response = message.get("result")
+    if not isinstance(response, dict):
+        return []
+    limit_sets = [response.get("rateLimits")]
+    by_limit_id = response.get("rateLimitsByLimitId")
+    if isinstance(by_limit_id, dict):
+        limit_sets.extend(by_limit_id.values())
+    result = {}
+    for limits in limit_sets:
+        if not isinstance(limits, dict):
+            continue
+        for name in ("primary", "secondary"):
+            window = limits.get(name)
+            if not isinstance(window, dict):
+                continue
+            try:
+                minutes = int(window.get("windowDurationMins"))
+                used = float(window.get("usedPercent"))
+            except (TypeError, ValueError):
+                continue
+            if minutes <= 0:
+                continue
+            percent = max(0, min(100, 100 - int(used)))
+            result.setdefault(minutes, (minutes, percent, quota_reset_days(window.get("resetsAt"))))
+    return [result[minutes] for minutes in sorted(result)]
+
+
+def quota_reset_days(reset_at):
+    """Convert CLI epoch or ISO reset times into a compact days-to-reset value."""
+    if reset_at is None:
+        return None
+    try:
+        try:
+            timestamp = float(reset_at)
+            if timestamp > 100_000_000_000:
+                timestamp /= 1000
+            reset = datetime.fromtimestamp(timestamp, timezone.utc)
+        except (TypeError, ValueError):
+            reset = datetime.fromisoformat(str(reset_at).replace("Z", "+00:00"))
+            if reset.tzinfo is None:
+                reset = reset.replace(tzinfo=timezone.utc)
+        delta = (reset - datetime.now(timezone.utc)).total_seconds()
+        if delta >= 86400:
+            return f"{int(delta // 86400)}d"
+        if delta > 0:
+            return "<1d"
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return None
 
 
 def quota_from_agy(message):
     result = {}
-    for group in message.get("command", {}).get("data", {}).get("groups", []):
+    command = message.get("command", {})
+    data = command.get("data", {}) if isinstance(command, dict) else {}
+    for group in data.get("groups", []) if isinstance(data, dict) else []:
         is_gemini_models = (group.get("name") or "").strip().casefold() == "gemini models"
         for bucket in group.get("buckets", []):
-            name = bucket.get("id", "").lower()
+            name = str(bucket.get("id", bucket.get("bucketId", ""))).lower()
             if "gemini" not in name:
                 continue
             minutes = 10080 if "weekly" in name or "7d" in name else 300 if "5h" in name or "session" in name else None
             if minutes == 10080 and not is_gemini_models:
                 continue
-            value = bucket.get("remaining_fraction")
+            value = bucket.get("remaining_fraction", bucket.get("remainingFraction"))
             if minutes and value is not None:
                 percent = max(0, min(100, int(float(value) * 100)))
-                reset_time_str = bucket.get("reset_time")
-                days_str = None
-                if reset_time_str:
-                    try:
-                        clean_ts = reset_time_str.replace("Z", "+00:00")
-                        dt = datetime.fromisoformat(clean_ts)
-                        delta = (dt - datetime.now(timezone.utc)).total_seconds()
-                        if delta >= 86400:
-                            days_str = f"{int(delta // 86400)}d"
-                        elif delta > 0:
-                            days_str = "<1d"
-                    except Exception:
-                        pass
+                days_str = quota_reset_days(bucket.get("reset_time", bucket.get("resetTime")))
                 result[minutes] = (percent, days_str)
     return [(mins, p, d) for mins, (p, d) in sorted(result.items())]
 
 
+def parse_cli_json_object(output):
+    """Find the first JSON object in CLI output that may include shell startup text."""
+    text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else str(output)
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text, index)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise ValueError("CLI output did not contain a JSON object")
+
+
+@lru_cache(maxsize=1)
+def gnome_proxy_settings():
+    """Read manual GNOME proxy settings for child CLIs launched by the desktop app."""
+    def setting(schema, key, default=None):
+        try:
+            raw = subprocess.check_output(
+                ["gsettings", "get", schema, key], stderr=subprocess.DEVNULL, timeout=2,
+            ).decode("utf-8", errors="replace").strip()
+            if raw == "true":
+                return True
+            if raw == "false":
+                return False
+            return ast.literal_eval(raw)
+        except (OSError, subprocess.SubprocessError, ValueError, SyntaxError):
+            return default
+
+    if setting("org.gnome.system.proxy", "mode") != "manual":
+        return {}
+
+    def endpoint(schema):
+        host = setting(schema, "host", "")
+        port = setting(schema, "port", 0)
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            return None
+        if not host or not 0 < port < 65536:
+            return None
+        host = str(host).strip()
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return host, port
+
+    http_endpoint = endpoint("org.gnome.system.proxy.http")
+    https_endpoint = (http_endpoint if setting("org.gnome.system.proxy", "use-same-proxy", True)
+                      else endpoint("org.gnome.system.proxy.https"))
+    auth = ""
+    if setting("org.gnome.system.proxy.http", "use-authentication", False):
+        username = str(setting("org.gnome.system.proxy.http", "authentication-user", "") or "")
+        password = str(setting("org.gnome.system.proxy.http", "authentication-password", "") or "")
+        if username or password:
+            auth = f"{quote(username, safe='')}:{quote(password, safe='')}@"
+
+    def proxy_url(address):
+        return f"http://{auth}{address[0]}:{address[1]}" if address else None
+
+    http_proxy = proxy_url(http_endpoint)
+    https_proxy = proxy_url(https_endpoint)
+    result = {}
+    if http_proxy:
+        result["HTTP_PROXY"] = http_proxy
+    if https_proxy:
+        result["HTTPS_PROXY"] = https_proxy
+    if http_proxy or https_proxy:
+        result["ALL_PROXY"] = https_proxy or http_proxy
+    ignored = setting("org.gnome.system.proxy", "ignore-hosts", [])
+    if isinstance(ignored, (list, tuple)) and ignored:
+        result["NO_PROXY"] = ",".join(str(host) for host in ignored)
+    return result
+
+
+def local_quota_environment():
+    """Preserve process proxies and fill missing values from GNOME's manual proxy."""
+    env = os.environ.copy()
+    configured = gnome_proxy_settings()
+    for upper, lower in (("HTTP_PROXY", "http_proxy"), ("HTTPS_PROXY", "https_proxy"),
+                         ("ALL_PROXY", "all_proxy"), ("NO_PROXY", "no_proxy")):
+        value = env.get(upper) or env.get(lower) or configured.get(upper)
+        if value:
+            env[upper] = env[lower] = value
+    if not env.get("ALL_PROXY"):
+        fallback = env.get("HTTPS_PROXY") or env.get("HTTP_PROXY")
+        if fallback:
+            env["ALL_PROXY"] = env["all_proxy"] = fallback
+    return env
+
+
 
 def read_agent_quota(host, command, directory=None, control_path=None):
-    """Read the selected remote account's limits over SSH without using its terminal input."""
+    """Read the selected account's limits locally or over SSH without using terminal input."""
     kind, executable = quota_agent(command)
-    address, port = ssh_address(host), ssh_port(host)
-    if not kind or not address or not port:
+    if not kind:
         return []
-    batch = "no" if host.get("credential_id") else "yes"
-    control = ["-S", control_path] if control_path else []
-    base = ["ssh", *control, "-o", f"BatchMode={batch}", "-o", "StrictHostKeyChecking=yes",
-            "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=5",
-            "-p", str(port), "-l", host["username"], "--", address]
-    env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
-    env["RDT_SSH_NONINTERACTIVE"] = "1"
+    local = bool(host.get("is_local"))
+    cwd = directory if local and directory and Path(directory).is_dir() else None
+    if local:
+        # Match Omarchy and preserve desktop proxy variables; login profiles still set the CLI PATH.
+        base = ["/bin/bash", "-l", "-c"]
+        env = local_quota_environment()
+    else:
+        address, port = ssh_address(host), ssh_port(host)
+        if not address or not port:
+            return []
+        batch = "no" if host.get("credential_id") else "yes"
+        control = ["-S", control_path] if control_path else []
+        base = ["ssh", *control, "-o", f"BatchMode={batch}", "-o", "StrictHostKeyChecking=yes",
+                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=5",
+                "-p", str(port), "-l", host["username"], "--", address]
+        env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
+        env["RDT_SSH_NONINTERACTIVE"] = "1"
     if kind == "agy":
-        remote = quota_remote_command(directory, executable, '-p "/usage" --output-format json')
-        output = subprocess.check_output(base + [remote], stdin=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, env=env, timeout=30)
-        return quota_from_agy(json.loads(output[output.index(b"{"):]))
+        if local:
+            args = base + ["exec " + shlex.join([executable, "-p", "/usage", "--output-format", "json"])]
+        else:
+            args = base + [quota_remote_command(directory, executable, '-p "/usage" --output-format json')]
+        output = subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         env=env, cwd=cwd, timeout=30)
+        return quota_from_agy(parse_cli_json_object(output))
 
-    remote = quota_remote_command(directory, executable, "app-server --listen stdio://")
-    with subprocess.Popen(base + [remote], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=env, bufsize=0) as proc:
+    if local:
+        args = base + ["exec " + shlex.join([executable, "app-server", "--listen", "stdio://"])]
+    else:
+        args = base + [quota_remote_command(directory, executable, "app-server --listen stdio://")]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=env, cwd=cwd, bufsize=0) as proc:
         try:
-            proc.stdin.write(b'{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal","version":"1.0"}}}\n')
+            proc.stdin.write(b'{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal","title":"Remote Dev Terminal","version":"1.0"}}}\n')
             deadline = time.monotonic() + 15
             pending = b""
             while time.monotonic() < deadline and len(pending) < 1_000_000:
@@ -1100,7 +1329,8 @@ def quota_key(host, command):
 
 
 def hourly_quota(quota):
-    return min((window for window in quota if 0 < window[0] < 1440), default=(300, None))
+    five_hour = next((window for window in quota if window[0] == 300), None)
+    return five_hour or min((window for window in quota if 0 < window[0] < 1440), default=(300, None))
 
 
 def format_quota(quota):
@@ -1164,8 +1394,8 @@ def render_battery_pixbuf(pct, width=34, height=13):
         border_color = (1.0, 0.60, 0.05, 0.9)
         fill_color = (1.0, 0.60, 0.05)  # <20% Orange
     else:
-        border_color = (0.525, 0.859, 0.722, 0.9)
-        fill_color = (0.525, 0.859, 0.722)  # >=20% Green/Teal
+        border_color = (0.290, 0.875, 0.502, 0.95)
+        fill_color = (0.290, 0.875, 0.502)  # >=20% vivid green
 
     # Battery outline
     cr.set_source_rgba(*border_color)

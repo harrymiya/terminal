@@ -49,10 +49,6 @@ class OfflineJarvisPerceptor(
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         private const val VAD_WINDOW_SAMPLES = 512 // 32ms @ 16kHz (Silero VAD exact window)
-        private const val PRE_ROLL_FRAMES = 12 // ~384ms 音频预缓冲，避免首字被吞
-        private const val MAX_SPEECH_SAMPLES = 25 * SAMPLE_RATE
-        private const val STREAM_PREVIEW_INTERVAL_MS = 550L
-        private const val MIN_PREVIEW_SAMPLES = (SAMPLE_RATE * 0.45f).toInt()
         private const val POST_SPEAKING_ECHO_GUARD_MS = 650L
         private const val BT_POLL_INTERVAL_MS = 1500L
         private const val BT_MIC_GAIN = 1.6f
@@ -67,13 +63,17 @@ class OfflineJarvisPerceptor(
     private var offlineRecognizer: OfflineRecognizer? = null
     private val decoderLock = Any()
     private val finalDecodeMutex = Mutex()
+    private val speakerGuard = LocalSpeakerGuard(context.applicationContext)
+    var onSpeakerEnrollment: ((String) -> Unit)? = null
+
+    fun enrollSpeaker() = speakerGuard.startEnrollment()
+    fun clearSpeaker() = speakerGuard.clear()
 
     @Volatile override var isRunning: Boolean = false
         private set
 
     @Volatile private var resetRequested: Boolean = false
     @Volatile private var lastSpeakingSeenAtMs: Long = 0L
-    @Volatile private var previewDecodeBusy: Boolean = false
     @Volatile private var scoExternallyDropped: Boolean = false
 
     private var callback: VoicePerceptorCallback? = null
@@ -189,16 +189,10 @@ class OfflineJarvisPerceptor(
                 updateIdleDiagnostic(activeBtDevice != null)
 
                 val frameBuffer = ShortArray(VAD_WINDOW_SAMPLES)
-                val preRollRing = ArrayDeque<FloatArray>(PRE_ROLL_FRAMES + 1)
-                val speechBuf = FloatArray(MAX_SPEECH_SAMPLES)
-                var speechLen = 0
                 var speechSegmentPending = false
-                var lastPreviewAtMs = 0L
-                var lastPreviewText = ""
                 var wasInSpeech = false
                 var wasInEchoGuard = false
                 var lastBtPollAtMs = SystemClock.elapsedRealtime()
-                var speechStartedAtMs = 0L
                 var hpPrevIn = 0f
                 var hpPrevOut = 0f
                 var preEmphPrev = 0f
@@ -220,9 +214,6 @@ class OfflineJarvisPerceptor(
                         vad.clear()
                         wasInSpeech = false
                         speechSegmentPending = false
-                        speechLen = 0
-                        preRollRing.clear()
-                        lastPreviewText = ""
                     }
 
                     // 思考/播报结束恢复待命后，按需重连蓝牙耳机麦克风通道并刷新诊断状态
@@ -231,9 +222,6 @@ class OfflineJarvisPerceptor(
                         vad.clear()
                         wasInSpeech = false
                         speechSegmentPending = false
-                        speechLen = 0
-                        preRollRing.clear()
-                        lastPreviewText = ""
                         val desiredBt = if (!scoExternallyDropped && preferBluetoothMicProvider()) scoManager?.findBluetoothInputDevice() else null
                         if (desiredBt != null && scoManager?.isScoActive != true) {
                             scoManager?.startChannel()
@@ -272,7 +260,6 @@ class OfflineJarvisPerceptor(
                                 updateIdleDiagnostic(activeBtDevice != null)
                             }
                             vad.clear()
-                            preRollRing.clear()
                         }
                     }
 
@@ -296,9 +283,6 @@ class OfflineJarvisPerceptor(
                             vad.clear()
                             wasInSpeech = false
                             speechSegmentPending = false
-                            speechLen = 0
-                            preRollRing.clear()
-                            lastPreviewText = ""
                         }
                         continue
                     }
@@ -326,79 +310,31 @@ class OfflineJarvisPerceptor(
                     val speechActiveNow = vad.isSpeechDetected()
                     if (speechActiveNow && !wasInSpeech) {
                         wasInSpeech = true
-                        speechStartedAtMs = now
-                        if (!speechSegmentPending) {
-                            speechSegmentPending = true
-                            speechLen = 0
-                            lastPreviewText = ""
-                            lastPreviewAtMs = now
-                            for (pre in preRollRing) {
-                                val copyLen = minOf(pre.size, speechBuf.size - speechLen)
-                                if (copyLen > 0) {
-                                    pre.copyInto(speechBuf, destinationOffset = speechLen, startIndex = 0, endIndex = copyLen)
-                                    speechLen += copyLen
-                                }
-                            }
-                        }
-                        val rms = calculateRms(frameBuffer, readCount).toInt()
-                        Log.d(TAG, "Silero VAD speech start (bt=${activeBtDevice != null}, rms=$rms)")
-                        onDiagnosticChanged?.invoke("正在倾听语音...")
-                        callback?.onSpeechStart()
+                        speechSegmentPending = true
                     } else if (!speechActiveNow && wasInSpeech) {
                         wasInSpeech = false
-                    }
-
-                    if (speechSegmentPending) {
-                        val copyLen = minOf(floatSamples.size, speechBuf.size - speechLen)
-                        if (copyLen > 0) {
-                            floatSamples.copyInto(speechBuf, destinationOffset = speechLen, startIndex = 0, endIndex = copyLen)
-                            speechLen += copyLen
-                        }
-                        if (speechLen >= MIN_PREVIEW_SAMPLES &&
-                            !previewDecodeBusy &&
-                            (now - lastPreviewAtMs) >= STREAM_PREVIEW_INTERVAL_MS
-                        ) {
-                            lastPreviewAtMs = now
-                            previewDecodeBusy = true
-                            val snapshot = speechBuf.copyOf(speechLen)
-                            scope.launch(Dispatchers.Default) {
-                                try {
-                                    val rawPartial = decodeAudioSamples(recognizer, conditionAudioSegment(snapshot))
-                                    val partial = JarvisSpeechCorrector.correct(rawPartial, isFinal = false).correctedText
-                                    if (partial.isNotBlank() && partial != lastPreviewText && !inEchoGuard) {
-                                        lastPreviewText = partial
-                                        onDiagnosticChanged?.invoke("实时识别：$partial")
-                                        callback?.onSpeechRecognized(partial, isFinal = false)
-                                    }
-                                } finally {
-                                    previewDecodeBusy = false
-                                }
-                            }
-                        }
-                    } else {
-                        if (preRollRing.size >= PRE_ROLL_FRAMES) preRollRing.removeFirst()
-                        preRollRing.addLast(floatSamples)
                     }
 
                     while (!vad.empty()) {
                         val segment = vad.front()
                         vad.pop()
                         speechSegmentPending = false
-                        speechLen = 0
-                        preRollRing.clear()
-                        lastPreviewText = ""
                         val samples = segment.samples
                         val durationSec = samples.size / SAMPLE_RATE.toFloat()
                         if (samples.size < SAMPLE_RATE / 5) {
-                            // 过滤低于 200ms 的极短杂音，并通知结束本次人声触发
-                            callback?.onError("short_noise")
+                            // 过滤低于 200ms 的极短杂音
                             continue
                         }
                         val samplesCopy = samples.copyOf()
-                        val isBtNow = activeBtDevice != null
+                        val routed = record.routedDevice
+                        val isBtNow = routed?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            routed?.type == AudioDeviceInfo.TYPE_BLE_HEADSET
                         val awakeNow = isAwakeProvider()
-                        scope.launch(Dispatchers.IO) {
+                        launch(Dispatchers.IO) {
                             finalDecodeMutex.withLock {
+                                if (!isRunning || !speakerGuard.check(samplesCopy, isBtNow) { onSpeakerEnrollment?.invoke(it) }) {
+                                    return@withLock
+                                }
                                 val decodeT0 = SystemClock.elapsedRealtime()
                                 val conditioned = conditionAudioSegment(samplesCopy)
                                 val cloudCfg = if (awakeNow) cloudAsrConfigProvider?.invoke() else null
@@ -430,20 +366,10 @@ class OfflineJarvisPerceptor(
                                 val decodeMs = SystemClock.elapsedRealtime() - decodeT0
                                 val engineLabel = if (usedCloud) "CloudASR" else "Paraformer"
 
-                                if (correction.wasModified) {
-                                    Log.i(
-                                        TAG,
-                                        "$engineLabel decoded (${"%.2f".format(durationSec)}s in ${decodeMs}ms): raw=\"${correction.rawText}\" -> corrected=\"$finalText\""
-                                    )
-                                } else {
-                                    Log.i(
-                                        TAG,
-                                        "$engineLabel decoded (${"%.2f".format(durationSec)}s audio in ${decodeMs}ms): \"$finalText\""
-                                    )
-                                }
+                                Log.i(TAG, "$engineLabel decoded ${"%.2f".format(durationSec)}s of audio in ${decodeMs}ms")
                                 if (finalText.isNotBlank()) {
-                                    onDiagnosticChanged?.invoke("最近识别：$finalText")
-                                    callback?.onSpeechRecognized(finalText, isFinal = true)
+                                    onDiagnosticChanged?.invoke("已完成语音识别")
+                                    if (isActive && isRunning) callback?.onSpeechRecognized(finalText, isFinal = true)
                                 } else {
                                     updateIdleDiagnostic(isBtNow)
                                     callback?.onError("empty_result")
@@ -452,11 +378,6 @@ class OfflineJarvisPerceptor(
                         }
                     }
 
-                    // 超长保护：避免极端噪音环境语音持续不释放
-                    if (wasInSpeech && (now - speechStartedAtMs) > 25_000L) {
-                        vad.flush()
-                        wasInSpeech = false
-                    }
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 Log.d(TAG, "Audio capture loop cancelled")
@@ -613,14 +534,6 @@ class OfflineJarvisPerceptor(
             .replace(Regex("""\s+"""), " ")
     }
 
-    private fun calculateRms(buffer: ShortArray, length: Int): Double {
-        var sum = 0.0
-        for (i in 0 until length) {
-            sum += buffer[i] * buffer[i]
-        }
-        return sqrt(sum / maxOf(1, length))
-    }
-
     private fun safeReleaseAudioRecord() {
         synchronized(audioRecordLock) {
             try {
@@ -643,17 +556,16 @@ class OfflineJarvisPerceptor(
     }
 
     override fun release() {
+        val previousCapture = recordJob
         stop()
-        try {
-            sileroVad?.release()
-        } catch (_: Exception) {
-        }
-        try {
-            offlineRecognizer?.release()
-        } catch (_: Exception) {
-        }
-        sileroVad = null
-        offlineRecognizer = null
         callback = null
+        scope.launch {
+            previousCapture?.join()
+            runCatching { sileroVad?.release() }
+            runCatching { offlineRecognizer?.release() }
+            sileroVad = null
+            offlineRecognizer = null
+            speakerGuard.release()
+        }
     }
 }

@@ -63,6 +63,62 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(self.request("DELETE", path)[0], 200)
         self.assertEqual(self.request("GET", "/v1/sessions")[1]["sessions"], [])
 
+    def test_kindle_reader_connects_to_shared_tmux_and_sends_input(self):
+        host_id = "kindle-reader-host"
+        session_id = "c" * 32
+        profile = {
+            "id": host_id, "name": "Reader host", "lan_address": "127.0.0.1", "external_address": "",
+            "port": 2200, "lan_port": 2200, "external_port": 2200, "username": "dev",
+            "icon": "⌘", "selected_agent_command": "bash -l", "legacy_keys": [],
+        }
+        self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}", profile)[0], 200)
+        session = {
+            "id": session_id, "directory_path": "/srv/work", "directory_name": "work",
+            "agent_name": "Shell", "agent_command": "bash -l", "display_name": "Reader session",
+        }
+        endpoint = f"/v1/hosts/{host_id}/users/dev/sessions/{session_id}"
+        self.assertEqual(self.request("PUT", endpoint, session)[0], 200)
+
+        self.assertEqual(self.request("POST", "/v1/reader/ssh-password", {"password": "ssh-secret"})[0], 200)
+        with patch.object(sync_server, "reader_ssh", side_effect=[(0, "screen one"), (0, "screen two"), (0, "")]) as ssh, \
+                patch.object(sync_server, "reader_close_ssh") as close_ssh:
+            status, connected = self.request("POST", "/v1/reader/connect", {
+                "host_id": host_id, "session_id": session_id,
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(connected["screen"], "screen one")
+            connection_id = connected["id"]
+
+            status, screen = self.request("GET", f"/v1/reader/screen?id={connection_id}")
+            self.assertEqual(status, 200)
+            self.assertEqual(screen["screen"], "screen two")
+
+            status, sent = self.request("POST", "/v1/reader/input", {
+                "id": connection_id, "text": "echo kindle", "enter": True,
+            })
+            self.assertEqual(status, 200)
+            self.assertTrue(sent["sent"])
+            target = "rdt_" + session_id[:18]
+            self.assertIn("tmux capture-pane", ssh.call_args_list[0].args[1])
+            self.assertIn(target, ssh.call_args_list[0].args[1])
+            self.assertEqual(ssh.call_args_list[0].args[0]["password"], "ssh-secret")
+            self.assertIn("tmux paste-buffer", ssh.call_args_list[2].args[1])
+            self.assertIn("tmux send-keys -t " + target + " Enter", ssh.call_args_list[2].args[1])
+
+            status, disconnected = self.request("POST", "/v1/reader/disconnect", {"id": connection_id})
+            self.assertEqual(status, 200)
+            self.assertTrue(disconnected["disconnected"])
+            close_ssh.assert_called_once()
+        sync_server.READER_CREDENTIALS.pop(1, None)
+
+        conn = http.client.HTTPConnection(*self.server.server_address)
+        conn.request("GET", "/reader/")
+        page = conn.getresponse()
+        self.assertEqual(page.status, 200)
+        self.assertIn("text/html", page.getheader("Content-Type"))
+        self.assertIn("共享会话".encode(), page.read())
+        conn.close()
+
     def test_rejects_extra_fields_and_invalid_ids(self):
         self.assertEqual(self.request("PUT", "/v1/sessions/invalid", {})[0], 404)
         self.assertEqual(self.request("PUT", "/v1/sessions/" + "a" * 32, {"password": "secret"})[0], 400)
@@ -141,6 +197,64 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", workspace_endpoint)[1]["workspaces"], [])
         self.assertEqual(self.request("DELETE", sessions_endpoint + "/" + session_id)[0], 200)
         self.assertEqual(self.request("GET", sessions_endpoint)[1]["sessions"], [])
+
+    def test_all_host_owned_data_isolated_between_accounts_with_colliding_ids(self):
+        status, _ = self.request("POST", "/v1/admin/users", {"username": "bob_isolation", "password": "bob-password-1"})
+        self.assertEqual(status, 201)
+        status, login = self.request("POST", "/v1/auth/login", {"username": "bob_isolation", "password": "bob-password-1"}, token=None)
+        self.assertEqual(status, 200)
+        bob_token = login["access_token"]
+
+        host_id = "same-host-id"
+        session_id = "f" * 32
+        def profile(name):
+            return {
+                "id": host_id, "name": name, "lan_address": "127.0.0.1", "external_address": "",
+                "port": 2200, "lan_port": 2200, "external_port": 2200, "username": "dev",
+                "icon": "⌘", "selected_agent_command": "bash -l", "legacy_keys": [],
+            }
+        def save_account(token, owner):
+            self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}", profile(f"{owner}-host"), token=token)[0], 200)
+            self.assertEqual(self.request("PUT", f"/v1/workspaces/{host_id}", {
+                "workspaces": [{"id": "same-workspace-id", "name": f"{owner}-workspace", "path": f"/srv/{owner}", "icon": "📁"}],
+                "base_revision": 0,
+            }, token=token)[0], 200)
+            self.assertEqual(self.request("PUT", f"/v1/agents/{host_id}", {
+                "agents": [{"id": "same-agent-id", "name": f"{owner}-agent", "command": f"agent-{owner}", "icon": "✳"}],
+                "base_revision": 0,
+            }, token=token)[0], 200)
+            state = {"watching": owner, "selected_host": host_id}
+            self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}/state", {"state": state, "base_revision": 0}, token=token)[0], 200)
+            session = {
+                "id": session_id, "directory_path": f"/srv/{owner}", "directory_name": f"{owner}-workspace",
+                "agent_name": f"{owner}-agent", "agent_command": f"agent-{owner}",
+                "display_name": f"{owner}-session", "title_source": "default",
+            }
+            endpoint = f"/v1/hosts/{host_id}/users/dev/sessions/{session_id}"
+            self.assertEqual(self.request("PUT", endpoint, session, token=token)[0], 200)
+
+        save_account(self.token, "alice")
+        save_account(bob_token, "bob")
+        other_host_id = "alice-second-host"
+        self.assertEqual(self.request("PUT", f"/v1/agents/{other_host_id}", {
+            "agents": [{"id": "alice-second-agent", "name": "Alice second host", "command": "second-agent", "icon": "✳"}],
+            "base_revision": 0,
+        }, token=self.token)[0], 200)
+        self.assertEqual(self.request("GET", f"/v1/agents/{host_id}", token=self.token)[1]["agents"][0]["name"], "alice-agent")
+        self.assertEqual(self.request("GET", f"/v1/agents/{other_host_id}", token=self.token)[1]["agents"][0]["name"], "Alice second host")
+        self.assertFalse(self.request("GET", f"/v1/agents/{other_host_id}", token=bob_token)[1]["configured"])
+        for token, owner in ((self.token, "alice"), (bob_token, "bob")):
+            self.assertEqual(self.request("GET", "/v1/hosts", token=token)[1]["hosts"][0]["name"], f"{owner}-host")
+            self.assertEqual(self.request("GET", f"/v1/workspaces/{host_id}", token=token)[1]["workspaces"][0]["name"], f"{owner}-workspace")
+            self.assertEqual(self.request("GET", f"/v1/agents/{host_id}", token=token)[1]["agents"][0]["name"], f"{owner}-agent")
+            self.assertEqual(self.request("GET", f"/v1/hosts/{host_id}/state", token=token)[1]["state"]["watching"], owner)
+            sessions = self.request("GET", f"/v1/hosts/{host_id}/users/dev/sessions", token=token)[1]["sessions"]
+            self.assertEqual([item["display_name"] for item in sessions], [f"{owner}-session"])
+
+        self.assertEqual(self.request("DELETE", f"/v1/hosts/{host_id}", token=bob_token)[0], 200)
+        self.assertEqual(self.request("GET", "/v1/hosts", token=bob_token)[1]["hosts"][0]["deleted"], True)
+        self.assertEqual(self.request("GET", "/v1/hosts", token=self.token)[1]["hosts"][0]["name"], "alice-host")
+        self.assertEqual(self.request("GET", f"/v1/workspaces/{host_id}", token=self.token)[1]["workspaces"][0]["name"], "alice-workspace")
 
     def test_jarvis_short_and_long_memory_sync_and_async_consolidation(self):
         mem0_called = threading.Event()

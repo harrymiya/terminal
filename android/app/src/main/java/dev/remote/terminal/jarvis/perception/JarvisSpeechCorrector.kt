@@ -16,7 +16,6 @@ import kotlin.math.min
  */
 object JarvisSpeechCorrector {
 
-    var wakeWordProvider: () -> String = { "贾维斯" }
     var workspacesProvider: () -> List<String> = { emptyList() }
     var hostsProvider: () -> List<HostProfile> = { emptyList() }
     var agentsProvider: () -> List<AgentPreset> = { emptyList() }
@@ -25,11 +24,6 @@ object JarvisSpeechCorrector {
         val correctedText: String,
         val rawText: String,
         val wasModified: Boolean
-    )
-
-    // 1. 唤醒词常见同音误识别映射
-    private val wakeHomophoneRegex = Regex(
-        """(?:假维斯|家维斯|加维斯|查维斯|佳维斯|甲维斯|嘉维斯|价维斯|架维斯|夏维斯|甲微斯|贾微斯|贾维思|假维思|家维思)"""
     )
 
     // 2. 开发者/AI 工具音译与英文连写纠错规则
@@ -84,7 +78,7 @@ object JarvisSpeechCorrector {
     )
 
     // 句首或句尾常见口语迟疑语气词（避免干扰指令匹配）
-    private val leadingFillerRegex = Regex("""^(?:[嗯呃啊哦额那个就是然后]\s*[,，、]?\s*)+""")
+    private val leadingFillerRegex = Regex("""^(?:(?:[嗯呃啊哦额]+|那个|就是|然后)\s*[,，、]+\s*)+""")
     private val trailingFillerRegex = Regex("""(?<=[\u4e00-\u9fa5a-zA-Z0-9])\s*(?:[啊呀呢吧嘛]+)\s*$""")
 
     fun correct(rawText: String, isFinal: Boolean = true): CorrectionResult {
@@ -95,10 +89,6 @@ object JarvisSpeechCorrector {
             .replace(Regex("""(?<=[\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
-
-        // Step 1: 唤醒词同音修正
-        val wakeWord = wakeWordProvider().trim().ifBlank { "贾维斯" }
-        text = wakeHomophoneRegex.replace(text, wakeWord)
 
         // Step 2: 领域技术名词 & 开发者名音译纠错
         for ((pattern, replacement) in techTermRules) {

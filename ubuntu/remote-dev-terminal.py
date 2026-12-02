@@ -21,6 +21,8 @@ gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
 from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, DEFAULT_AGENTS
+from core import tmux_install_argv
+from core import activate_config_profile
 from version import VERSION
 from host_metrics import metrics_key, read_host_metrics
 from mcp_server import EmbeddedMCPServer
@@ -119,6 +121,37 @@ def operation_log_session_name(entry):
     while name.endswith(suffix):
         name = name[:-len(suffix)].rstrip()
     return name
+
+
+def session_instance_key(host, directory_path, agent_command, session_id):
+    return (host.get("id"), host.get("port"), host.get("username"), directory_path, agent_command, session_id)
+
+
+def unique_session_title(title, session_id, existing_titles):
+    if title not in existing_titles:
+        return title
+    normalized_id = str(session_id or "session").replace("-", "")
+    for size in range(6, len(normalized_id) + 1, 2):
+        candidate = f"{title} · {normalized_id[:size]}"
+        if candidate not in existing_titles:
+            return candidate
+    return f"{title} · {normalized_id}"
+
+
+def with_single_local_host(hosts, local_host):
+    """Keep the reserved local host exactly once and preserve remote profiles."""
+    result = [local_host]
+    seen_ids = {local_host.get("id")}
+    for host in hosts or []:
+        if not isinstance(host, dict) or host.get("is_local") or host.get("id") == local_host.get("id"):
+            continue
+        host_id = host.get("id")
+        if host_id and host_id in seen_ids:
+            continue
+        if host_id:
+            seen_ids.add(host_id)
+        result.append(host)
+    return result
 
 
 def agent_icon_picker(selected):
@@ -288,8 +321,18 @@ def make_developer_quota_indicator():
         update_hourly(hourly_percent)
         update_weekly(weekly_percent)
         reset.set_text(days.removesuffix("d") if days else "--")
+        weekly.set_tooltip_text("周剩余额度" + quota_reset_text(days))
+        reset.set_tooltip_text("周额度重置天数" + quota_reset_text(days))
 
     return row, update
+
+
+def quota_reset_text(days):
+    if not days:
+        return ""
+    if days == "<1d":
+        return "，1天内重置"
+    return f"，{days.removesuffix('d')}天后重置" if days.endswith("d") else f"，{days}后重置"
 
 
 class FloatingSession(Gtk.Window):
@@ -493,7 +536,7 @@ THEMES = {
         "drop_bg": "#2b1029",
         "drop_header": "#3d1638",
         "hover_overlay": "rgba(0, 240, 255, 0.14)",
-        "quota_ok": "#00f0ff",
+        "quota_ok": "#00e676",
         "quota_warn": "#fcee0a",
         "quota_low": "#ff2a85",
         "dot_idle": "#00f0ff",
@@ -534,7 +577,7 @@ THEMES = {
         "drop_bg": "#082921",
         "drop_header": "#0e3d31",
         "hover_overlay": "rgba(0, 240, 255, 0.18)",
-        "quota_ok": "#00ffa3",
+        "quota_ok": "#00e676",
         "quota_warn": "#fcee0a",
         "quota_low": "#ff2a85",
         "dot_idle": "#00ffa3",
@@ -574,7 +617,7 @@ THEMES = {
         "drop_bg": "#0c2b23",
         "drop_header": "#123d32",
         "hover_overlay": "rgba(255, 46, 236, 0.16)",
-        "quota_ok": "#00ffa3",
+        "quota_ok": "#00e676",
         "quota_warn": "#ffbe0b",
         "quota_low": "#ff2a6d",
         "dot_idle": "#00ffa3",
@@ -614,7 +657,7 @@ THEMES = {
         "drop_bg": "#ccfbf1",
         "drop_header": "#99f6e4",
         "hover_overlay": "rgba(2, 132, 199, 0.12)",
-        "quota_ok": "#059669",
+        "quota_ok": "#15803d",
         "quota_warn": "#d97706",
         "quota_low": "#dc2626",
         "dot_idle": "#10b981",
@@ -663,7 +706,7 @@ THEMES = {
         "drop_bg": "#18382c",
         "drop_header": "#235340",
         "hover_overlay": "rgba(255, 255, 255, 0.15)",
-        "quota_ok": "#86dbb8",
+        "quota_ok": "#00e676",
         "quota_warn": "#ff9e20",
         "quota_low": "#ff4d4d",
         "dot_idle": "#6bd18f",
@@ -908,11 +951,11 @@ def build_theme_css(theme_name):
         checkbutton check {{ background-image: none; background-color: {t["control_bg"]}; border: 1px solid {t["border"]}; border-radius: 4px; box-shadow: none; min-width: 16px; min-height: 16px; }}
         checkbutton check:checked {{ background-image: none; background-color: {t["accent_bg"]}; border-color: {t["accent"]}; color: {t["accent"]}; }}
         levelbar.quota-battery trough {{ background-image: none; background-color: {t["surface"]}; border: 1px solid {t["subtitle"]}; border-radius: 3px; padding: 1px; min-height: 8px; }}
-        levelbar.quota-battery block {{ border: none; border-radius: 1px; min-height: 6px; }}
-        levelbar.quota-battery block.empty {{ background-color: transparent; }}
-        levelbar.quota-battery.quota-ok block.filled {{ background-color: {t["quota_ok"]}; }}
-        levelbar.quota-battery.quota-warning block.filled {{ background-color: {t["quota_warn"]}; }}
-        levelbar.quota-battery.quota-low block.filled {{ background-color: {t["quota_low"]}; }}
+        levelbar.quota-battery block {{ background-image: none; border: none; border-radius: 1px; min-height: 6px; }}
+        levelbar.quota-battery block.empty {{ background-image: none; background-color: transparent; }}
+        levelbar.quota-battery.quota-ok block.filled {{ background-image: none; background-color: {t["quota_ok"]}; }}
+        levelbar.quota-battery.quota-warning block.filled {{ background-image: none; background-color: {t["quota_warn"]}; }}
+        levelbar.quota-battery.quota-low block.filled {{ background-image: none; background-color: {t["quota_low"]}; }}
         .quota-battery-cap {{ background-color: {t["subtitle"]}; border-radius: 1px; }}
         .quota-value {{ color: {t["fg"]}; font-size: 12px; font-weight: bold; }}
         .quota-value:backdrop {{ color: {t["fg"]}; }}
@@ -1122,9 +1165,11 @@ class App(Gtk.Window):
         self.sessions = []
         self.active_terminal = None
         self.floating_focus = None
+        self.active_host_id = None
+        self.host_option_ids = []
         self.agent_rows = None
-        self.agent_list_version = 0
-        self.agent_sync_in_flight = False
+        self.agent_list_version = {}
+        self.agent_sync_in_flight = set()
         self.quota_cache = {}
         self.quota_attempts = {}
         self.quota_pending = set()
@@ -1147,6 +1192,13 @@ class App(Gtk.Window):
         except (OSError, ValueError) as exc:
             self.message("无法读取配置", str(exc))
             raise SystemExit(1)
+        self.local_host = {"id": "__local__", "name": self.data.get("local_host_name") or "本机", "username": os.environ.get("USER") or Path.home().name,
+                           "is_local": True, "port": 0, "selected_agent": self.data.get("local_selected_agent", 0),
+                           "hidden": bool(self.data.get("local_host_hidden", False)),
+                           "agents": [dict(agent) for agent in self.data.get("local_agents", self.data.get("agents", DEFAULT_AGENTS))],
+                           "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
+        self.data["hosts"] = with_single_local_host(self.data["hosts"], self.local_host)
+        self.active_host_id = self.data.get("default_host_id")
         self.data.setdefault("auto_sync_enabled", False)
         self.data.setdefault("offline_mode", False)
         self.data.setdefault("sync_interval_seconds", 5)
@@ -1420,9 +1472,12 @@ class App(Gtk.Window):
         self.quota_timer = GLib.timeout_add_seconds(1, self.refresh_quotas)
         self.metrics_timer = GLib.timeout_add_seconds(1, self.refresh_host_metrics)
         self.connect("destroy", self.stop_quota_refresh)
+        self.connect("delete-event", self.prepare_sessions_for_shutdown)
+        self.connect("destroy", self.prepare_sessions_for_shutdown)
         self.refresh()
         self.rebuild_instances_sidebar()
         self.restore_cached_host_sessions()
+        self.restore_local_sessions()
         self.refresh_all_shared()
         self.sync_poll_source = None
         self.configure_sync_polling()
@@ -1474,6 +1529,42 @@ class App(Gtk.Window):
                 if any(session.get("id") == item.get("id") for session in self.sessions):
                     continue
                 self.open_terminal(None, host, item, activate=False)
+
+    def restore_local_sessions(self):
+        """Restore this computer's local tmux sessions from its private config."""
+        cached = self.data.get("local_sessions", [])
+        if not isinstance(cached, list):
+            return
+        for item in cached:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            if any(session.get("id") == item.get("id") for session in self.sessions):
+                continue
+            if not item.get("directory_path") or not item.get("agent_command"):
+                continue
+            self.open_terminal(None, self.local_host, item, activate=False)
+
+    def prepare_sessions_for_shutdown(self, *_):
+        """Persist sessions and prevent shutdown disconnects from killing tmux."""
+        if getattr(self, "_session_shutdown_prepared", False):
+            return False
+        self._session_shutdown_prepared = True
+        for session in self.sessions:
+            state = session.get("state")
+            if isinstance(state, dict):
+                state["closed"] = True
+                for key in ("watchdog_timer", "retry_source"):
+                    source = state.pop(key, None)
+                    if source:
+                        try:
+                            GLib.source_remove(source)
+                        except (TypeError, RuntimeError):
+                            pass
+            watcher = session.get("title_watcher_stop")
+            if watcher is not None:
+                watcher.set()
+        self.persist()
+        return False
 
     def get_selected_terminal(self):
         docked_terms = [
@@ -2006,10 +2097,7 @@ class App(Gtk.Window):
     def restore_minimized_session(self, session):
         sess_host = session.get("host")
         if sess_host and not self.session_matches_host(session, self.current_host()):
-            for idx, h in enumerate(self.data.get("hosts", [])):
-                if h is sess_host or (h.get("id") and h.get("id") == sess_host.get("id")):
-                    self.hosts.set_active(idx)
-                    break
+            self.select_host_id(sess_host.get("id"))
         self.remove_minimized_button(session)
         self.set_active_terminal(session["terminal"])
         if not self.view_button.get_active():
@@ -2041,10 +2129,7 @@ class App(Gtk.Window):
     def restore_floating_session(self, session):
         sess_host = session.get("host")
         if sess_host and not self.session_matches_host(session, self.current_host()):
-            for idx, h in enumerate(self.data.get("hosts", [])):
-                if h is sess_host or (h.get("id") and h.get("id") == sess_host.get("id")):
-                    self.hosts.set_active(idx)
-                    break
+            self.select_host_id(sess_host.get("id"))
         self.remove_floating_window(session)
         self.update_float_button(session)
         self.set_active_terminal(session["terminal"])
@@ -2367,13 +2452,15 @@ class App(Gtk.Window):
         self.tab_header_image_button.set_visible(session.get("image_button") is not None)
         quota = session.get("quota_snapshot")
         if quota is None:
-            quota = (None, None, None)
-        hourly, weekly, minutes = quota
+            quota = (None, None, None, None)
+        quota = tuple(quota) + (None,) * max(0, 4 - len(quota))
+        hourly, weekly, minutes, weekly_days = quota[:4]
         self.update_tab_header_hourly(hourly)
         self.update_tab_header_weekly(weekly)
         period = f"{minutes // 60}小时" if minutes and minutes % 60 == 0 else f"{minutes}分钟" if minutes else "小时"
         self.tab_header_hourly.set_tooltip_text(f"{period}剩余 {'--' if hourly is None else f'{round(hourly)}%'}")
-        self.tab_header_weekly.set_tooltip_text("周剩余 --" if weekly is None else f"周剩余 {round(weekly)}%")
+        weekly_text = "周剩余 --" if weekly is None else f"周剩余 {round(weekly)}%"
+        self.tab_header_weekly.set_tooltip_text(weekly_text + quota_reset_text(weekly_days))
         self.tab_header_quota_box.set_visible(bool(session.get("quota_indicators")))
 
     def _click_tab_header_action(self, action):
@@ -2452,7 +2539,7 @@ class App(Gtk.Window):
                     group.pack_start(target_rows, False, False, 0)
                     self.instances_list.pack_start(group, False, False, 0)
                     grouped_rows[key] = target_rows
-                display_name = session_workspace_label(item, agent)
+                display_name = session_display_name(item, agent)
             else:
                 target_rows = self.instances_list
                 display_name = session_display_name(item, agent)
@@ -2714,6 +2801,10 @@ class App(Gtk.Window):
         new_name = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(new_name)).split())[:512]
         if not new_name:
             return
+        duplicate_names = [(other.get("item") or {}).get("display_name", other.get("display_name"))
+                           for other in self.sessions if other is not session
+                           and other.get("key", ())[:5] == session.get("key", ())[:5]]
+        new_name = unique_session_title(new_name, session.get("id"), duplicate_names)
         if title_source not in ("default", "agent", "manual"):
             title_source = "default"
         item = session.get("item") if isinstance(session.get("item"), dict) else {}
@@ -2737,6 +2828,8 @@ class App(Gtk.Window):
         session["item"]["title_source"] = title_source
         session["display_name"] = new_name
         session["title_source"] = title_source
+        if session.get("host", {}).get("is_local"):
+            self.persist()
 
         if name_changed:
             display_title = session_display_name(session["item"], session.get("agent"))
@@ -2772,7 +2865,7 @@ class App(Gtk.Window):
         if name_changed or source_changed or logs_to_update:
             self.sync_active_session_history(session, force=True)
 
-        if sync and (name_changed or source_changed) and session.get("host") and session.get("id"):
+        if sync and (name_changed or source_changed) and session.get("host") and session.get("id") and not session["host"].get("is_local"):
             key = self.shared_host_key(self.canonical_session_host(session["host"]))
             for item in self.shared_by_host.get(key, []):
                 if item.get("id") == session["id"]:
@@ -3115,9 +3208,13 @@ class App(Gtk.Window):
             grid.attach(self.manage_sync_users(dialog), 0, 10, 2, 1)
         self.scale_layout(dialog); dialog.show_all()
         if dialog.run() == Gtk.ResponseType.OK:
+            selected_offline = offline_mode.get_active()
+            if selected_offline != self.is_offline_mode():
+                if not self.switch_storage_profile(selected_offline, self.data.get("sync_username", "")):
+                    selected_offline = self.is_offline_mode()
             if self.data.get("sync_url") != url.get_text().strip(): self.data["sync_token"] = ""
             self.data["sync_url"] = url.get_text().strip()
-            self.data["offline_mode"] = offline_mode.get_active()
+            self.data["offline_mode"] = selected_offline
             self.data["auto_sync_enabled"] = auto_sync.get_active()
             self.data["sync_interval_seconds"] = sync_interval.get_value_as_int()
             self.data["agent_quota_interval_seconds"] = quota_interval.get_value_as_int()
@@ -3145,12 +3242,23 @@ class App(Gtk.Window):
 
     def refresh(self):
         selected = self.hosts.get_active()
+        selected_host_id = self.active_host_id
+        options = self.host_options()
+        option_ids = [host.get("id") for host in options]
+        if selected_host_id not in option_ids:
+            default_id = self.data.get("default_host_id")
+            selected_host_id = default_id if default_id in option_ids else (option_ids[0] if option_ids else None)
         self.refreshing = True
         self.hosts.remove_all()
-        for host in self.data["hosts"]:
+        for host in options:
             self.hosts.append_text(host["name"])
-        if self.data["hosts"]:
-            self.hosts.set_active(min(max(selected, 0), len(self.data["hosts"]) - 1))
+        self.host_option_ids = option_ids
+        if options:
+            selected = option_ids.index(selected_host_id) if selected_host_id in option_ids else min(max(selected, 0), len(options) - 1)
+            self.hosts.set_active(selected)
+            self.active_host_id = option_ids[selected]
+        else:
+            self.active_host_id = None
         self.refreshing = False
         self.refresh_host_content()
         self.recover_host_sessions_from_history(self.current_host())
@@ -3172,8 +3280,24 @@ class App(Gtk.Window):
 
     def host_changed(self, *_):
         if not self.refreshing:
+            host = self.current_host()
+            self.active_host_id = host.get("id") if host else None
             self.refresh_host_content()
             self.rebuild_view()
+
+    def host_options(self):
+        return [host for host in self.data.get("hosts", []) if self.edit_mode or not host.get("hidden")]
+
+    def select_host_id(self, host_id):
+        try:
+            index = self.host_option_ids.index(host_id)
+        except ValueError:
+            return False
+        if self.hosts.get_active() != index:
+            self.hosts.set_active(index)
+        else:
+            self.active_host_id = host_id
+        return True
 
     def agent_changed(self, *_):
         host = self.current_host()
@@ -3186,43 +3310,55 @@ class App(Gtk.Window):
                 self.push_host_profile(host)
 
     def host_agents(self, host):
-        if host and isinstance(host, dict) and host.get("agents") is not None:
-            return host["agents"]
-        return self.data.get("agents", DEFAULT_AGENTS)
+        if not host or not isinstance(host, dict):
+            return []
+        if not isinstance(host.get("agents"), list):
+            host["agents"] = [dict(agent) for agent in self.data.get("agents", DEFAULT_AGENTS)]
+        return host["agents"]
+
+    def agent_sync_identity(self, host):
+        account = str(self.data.get("sync_username", "")).strip().casefold()
+        return f"{account}:{sync_host_key(host)}"
 
     def refresh_host_content(self):
         host = self.current_host()
         self.update_sync_status()
-        selected = self.hosts.get_active()
+        selected_host_id = host.get("id") if host else None
         for child in self.hosts_list.get_children():
             self.hosts_list.remove(child)
         self.metrics_rows = {}
         host_radio_group = None
         for index, item in enumerate(self.data["hosts"]):
+            if item.get("hidden") and not self.edit_mode:
+                continue
             row = Gtk.Box(spacing=4)
             row.set_hexpand(True)
-            active_address = ssh_address(item)
-            active_port = item.get("_active_port", item.get("port", 0))
-            has_lan = bool(item.get("lan_address"))
-            has_ext = bool(item.get("external_address"))
-            is_single = not has_lan or not has_ext or item.get("lan_address") == item.get("external_address")
-            if is_single:
-                route_desc = f"{active_address}:{active_port}" if active_address else (item.get("lan_address") or item.get("external_address") or item.get("address", ""))
-                route = active_address or "在线"
+            if item.get("is_local"):
+                route_desc, route = "本机终端", "本地"
+                active_address, active_port = "", 0
             else:
-                route = "内网" if active_address and active_address == item.get("lan_address") else "外网" if active_address else "未连接"
-                route_desc = f"{route} {active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}"
+                active_address = ssh_address(item)
+                active_port = item.get("_active_port", item.get("port", 0))
+                has_lan = bool(item.get("lan_address"))
+                has_ext = bool(item.get("external_address"))
+                is_single = not has_lan or not has_ext or item.get("lan_address") == item.get("external_address")
+                if is_single:
+                    route_desc = f"{active_address}:{active_port}" if active_address else (item.get("lan_address") or item.get("external_address") or item.get("address", ""))
+                    route = active_address or "在线"
+                else:
+                    route = "内网" if active_address and active_address == item.get("lan_address") else "外网" if active_address else "未连接"
+                    route_desc = f"{route} {active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}"
             button = Gtk.RadioButton.new_with_label_from_widget(host_radio_group, item["name"] + "  ·  " + route_desc)
             button.set_mode(False)
             if host_radio_group is None:
                 host_radio_group = button
-            button.set_active(index == selected)
-            button.set_tooltip_text(f"{item.get('username', '')}@{active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}:{active_port}\n当前状态：{route}\n点击切换主机")
+            button.set_active(item.get("id") == selected_host_id)
+            button.set_tooltip_text("直接在当前电脑打开终端\n点击切换主机" if item.get("is_local") else f"{item.get('username', '')}@{active_address or item.get('lan_address') or item.get('external_address') or item.get('address', '')}:{active_port}\n当前状态：{route}\n点击切换主机")
             button.get_style_context().add_class("host-button")
             button.set_hexpand(True)
-            if index == selected:
+            if item.get("id") == selected_host_id:
                 button.get_style_context().add_class("host-selected")
-            button.connect("toggled", lambda radio, i=index: self.hosts.set_active(i) if radio.get_active() else None)
+            button.connect("toggled", lambda radio, host_id=item.get("id"): self.select_host_id(host_id) if radio.get_active() else None)
             button.remove(button.get_child())
             content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
             content.set_hexpand(True)
@@ -3246,12 +3382,30 @@ class App(Gtk.Window):
             if self.edit_mode:
                 actions = Gtk.Box(spacing=4)
                 actions.set_halign(Gtk.Align.END)
-                for label, action in [("✎", "edit"), ("×", "delete")]:
-                    edit = Gtk.Button(label=label)
-                    edit.set_tooltip_text("编辑主机" if action == "edit" else "删除主机")
-                    edit.get_style_context().add_class("manage-button")
-                    edit.connect("clicked", self.manage_host, index, action)
-                    actions.pack_start(edit, False, False, 0)
+                edit = Gtk.Button(label="✎")
+                edit.set_tooltip_text("编辑本机名称" if item.get("is_local") else "编辑主机")
+                edit.get_style_context().add_class("manage-button")
+                edit.connect("clicked", self.manage_host, index, "edit")
+                actions.pack_start(edit, False, False, 0)
+                default = Gtk.Button(label="★" if self.data.get("default_host_id") == item.get("id") else "☆")
+                default.set_tooltip_text("默认启动主机" if self.data.get("default_host_id") == item.get("id") else "设为默认启动主机")
+                default.set_sensitive(not item.get("hidden"))
+                default.get_style_context().add_class("manage-button")
+                default.connect("clicked", self.manage_host, index, "default")
+                actions.pack_start(default, False, False, 0)
+                if item.get("is_local"):
+                    hide = Gtk.Button(label="显示" if item.get("hidden") else "隐藏")
+                    hide.set_tooltip_text("显示本机主机入口" if item.get("hidden") else "隐藏本机主机入口")
+                    hide.get_style_context().add_class("manage-button")
+                    hide.set_sensitive(item.get("hidden") or sum(not host.get("hidden") for host in self.data.get("hosts", [])) > 1)
+                    hide.connect("clicked", self.manage_host, index, "toggle-hidden")
+                    actions.pack_start(hide, False, False, 0)
+                else:
+                    delete = Gtk.Button(label="×")
+                    delete.set_tooltip_text("删除主机")
+                    delete.get_style_context().add_class("manage-button")
+                    delete.connect("clicked", self.manage_host, index, "delete")
+                    actions.pack_start(delete, False, False, 0)
                 row.pack_start(actions, False, False, 0)
             self.hosts_list.pack_start(row, False, False, 0)
             self.scale_layout(row)
@@ -3475,7 +3629,7 @@ class App(Gtk.Window):
         if not (0 <= index < len(agents) and 0 <= target < len(agents)):
             return
         agents[index], agents[target] = agents[target], agents[index]
-        self.replace_agents(agents)
+        self.replace_agents(agents, host=host)
         if host:
             host["selected_agent"] = target
         self.persist()
@@ -3511,7 +3665,7 @@ class App(Gtk.Window):
         button.set_tooltip_text("退出编辑模式" if self.edit_mode else "进入编辑模式，管理主机、开发者和工作区")
         for actions in self.edit_actions:
             actions.set_visible(self.edit_mode)
-        self.refresh_host_content()
+        self.refresh()
         if restore_width is not None:
             GLib.idle_add(self.restore_sidebar_width, restore_width)
 
@@ -3533,16 +3687,49 @@ class App(Gtk.Window):
         return False
 
     def manage_host(self, button, index, action):
-        self.hosts.set_active(index)
+        host = self.data.get("hosts", [])[index]
+        self.select_host_id(host.get("id"))
+        if action == "default":
+            self.data["default_host_id"] = host.get("id")
+            self.persist()
+            self.refresh_host_content()
+            return
+        if action == "toggle-hidden":
+            host["hidden"] = not bool(host.get("hidden"))
+            self.persist()
+            self.refresh()
+            return
+        if host.get("is_local") and action == "edit":
+            self.edit_local_host(host)
+            return
         self.manage(button, "hosts", action)
+
+    def edit_local_host(self, host):
+        dialog = Gtk.Dialog(title="编辑本机", transient_for=self, modal=True)
+        dialog.add_buttons("取消", Gtk.ResponseType.CANCEL, "保存", Gtk.ResponseType.OK)
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8, margin=12)
+        grid.attach(Gtk.Label(label="主机名称", xalign=0), 0, 0, 1, 1)
+        name = Gtk.Entry(text=host.get("name", "本机"))
+        name.set_activates_default(True)
+        grid.attach(name, 1, 0, 1, 1)
+        dialog.get_content_area().add(grid)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        self.scale_layout(dialog)
+        dialog.show_all()
+        if dialog.run() == Gtk.ResponseType.OK:
+            value = name.get_text().strip()
+            if value:
+                host["name"] = value
+                self.persist()
+                self.refresh()
+        dialog.destroy()
 
     def current_host(self):
         index = self.hosts.get_active()
-        if 0 <= index < len(self.data.get("hosts", [])):
-            return self.data["hosts"][index]
-        if self.data.get("hosts"):
-            return self.data["hosts"][0]
-        return None
+        if 0 <= index < len(self.host_option_ids):
+            host_id = self.host_option_ids[index]
+            return next((host for host in self.data.get("hosts", []) if host.get("id") == host_id), None)
+        return next((host for host in self.host_options() if host.get("id") == self.active_host_id), None)
 
     def refresh_directories(self):
         self.directories.remove_all()
@@ -3662,7 +3849,17 @@ class App(Gtk.Window):
 
     def persist(self):
         try:
-            save_config(self.data)
+            self.data["local_host_name"] = self.local_host.get("name", "本机")
+            self.data["local_host_hidden"] = bool(self.local_host.get("hidden"))
+            self.data["local_directories"] = [dict(item) for item in self.local_host.get("directories", [])]
+            self.data["local_agents"] = [dict(item) for item in self.local_host.get("agents", [])]
+            self.data["local_selected_agent"] = self.local_host.get("selected_agent", 0)
+            self.data["local_sessions"] = [dict(session.get("item") or {}) for session in self.sessions
+                                           if session.get("host", {}).get("is_local")
+                                           and isinstance(session.get("item"), dict)]
+            persisted = dict(self.data)
+            persisted["hosts"] = [host for host in self.data.get("hosts", []) if not host.get("is_local")]
+            save_config(persisted)
         except OSError as exc:
             self.message("保存失败", str(exc))
 
@@ -3689,7 +3886,7 @@ class App(Gtk.Window):
                 if kind == "hosts": self.delete_host_profile(items[index].get("id", ""))
                 items.pop(index)
                 if kind == "agents":
-                    self.replace_agents(items)
+                    self.replace_agents(items, host=host)
                     host["selected_agent"] = min(index, max(0, len(items) - 1))
                 self.persist()
                 self.refresh()
@@ -3792,6 +3989,7 @@ class App(Gtk.Window):
                     values["legacy_address"] = old.get("legacy_address", old.get("address", ""))
                     values["sync_id"] = old.get("sync_id", "")
                     values["directories"] = old.get("directories", [])
+                    values["agents"] = [dict(agent) for agent in self.host_agents(old)]
                     values["selected_agent"] = old.get("selected_agent", 0)
                     if old.get("_sync_fingerprint"):
                         values["_sync_fingerprint"] = old["_sync_fingerprint"]
@@ -3814,11 +4012,11 @@ class App(Gtk.Window):
             if action == "edit":
                 items[index] = values
                 if kind == "agents":
-                    self.replace_agents(items)
+                    self.replace_agents(items, host=host)
             else:
                 items.append(values)
                 if kind == "agents":
-                    self.replace_agents(items)
+                    self.replace_agents(items, host=host)
                     host["selected_agent"] = len(items) - 1
             self.persist()
             self.refresh()
@@ -3832,7 +4030,7 @@ class App(Gtk.Window):
                 self.push_host_state(target_host)
                 self.refresh_all_shared()
             if kind == "hosts" and action == "add":
-                self.hosts.set_active(len(items) - 1)
+                self.select_host_id(items[-1].get("id"))
             break
         dialog.destroy()
 
@@ -3868,9 +4066,12 @@ class App(Gtk.Window):
             def worker():
                 # The first NUL-delimited item is canonical cwd, followed by directory names.
                 command = "cd -- " + (shlex.quote(requested) if requested else '"$HOME"') + " && printf '%s\\0' \"$PWD\" && find -L . -mindepth 1 -maxdepth 1 -type d -printf '%f\\0'"
-                address = ssh_address(host)
-                argv = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", address, command]
-                env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
+                if host.get("is_local"):
+                    argv, env = ["/bin/bash", "-lc", command], None
+                else:
+                    address = ssh_address(host)
+                    argv = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", address, command]
+                    env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
                 try:
                     proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60, start_new_session=True)
                     if proc.returncode:
@@ -4115,7 +4316,9 @@ class App(Gtk.Window):
 
     def update_sync_status(self):
         host = self.current_host()
-        if not self.data.get("auto_sync_enabled", False):
+        if host and host.get("is_local"):
+            text = "本机终端 · 不参与远程同步"
+        elif not self.data.get("auto_sync_enabled", False):
             text = "自动同步：已关闭（本机设置）"
         elif not host or not self.data.get("sync_url"):
             text = "同步：未配置服务地址"
@@ -4130,6 +4333,9 @@ class App(Gtk.Window):
             self.message("自动同步已关闭", "请先在系统设置中启用本机的跨设备自动同步。")
             return
         host = self.current_host()
+        if host and host.get("is_local"):
+            self.message("共享会话", "本机终端在当前电脑直接运行，不参与远程主机共享。")
+            return
         if not host or not self.data.get("sync_url"):
             self.message("共享会话", "请先在系统设置中填写同步服务地址并登录账号。")
             return
@@ -4140,8 +4346,35 @@ class App(Gtk.Window):
     def is_offline_mode(self):
         return bool(self.data.get("offline_mode", False))
 
+    def switch_storage_profile(self, offline, username=""):
+        if self.sessions:
+            self.message("无法切换用户空间", "请先关闭当前打开的终端，再切换离线空间或同步账号。")
+            return False
+        sync_url = self.data.get("sync_url", "")
+        self.persist()
+        activate_config_profile(offline, username)
+        self.data = load_config()
+        if not self.data.get("sync_url"):
+            self.data["sync_url"] = sync_url
+        self.data["offline_mode"] = bool(offline)
+        self.local_host = {"id": "__local__", "name": self.data.get("local_host_name") or "本机",
+                           "username": os.environ.get("USER") or Path.home().name, "is_local": True,
+                           "port": 0, "selected_agent": self.data.get("local_selected_agent", 0),
+                           "hidden": bool(self.data.get("local_host_hidden", False)),
+                           "agents": [dict(agent) for agent in self.data.get("local_agents", self.data.get("agents", DEFAULT_AGENTS))],
+                           "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
+        self.data["hosts"] = with_single_local_host(self.data.get("hosts", []), self.local_host)
+        self.active_host_id = self.data.get("default_host_id")
+        self.dirty_host_profiles = set(self.data.get("dirty_host_profiles", []))
+        self.workspace_dirty = set(self.data.get("dirty_workspaces", []))
+        self.apply_theme()
+        self.refresh()
+        self.persist()
+        self.configure_sync_polling()
+        return True
+
     def refresh_host_shared(self, host):
-        if self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("auto_sync_enabled", False):
+        if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("auto_sync_enabled", False):
             return
         host = self.canonical_session_host(host)
         key = self.shared_host_key(host)
@@ -4157,30 +4390,32 @@ class App(Gtk.Window):
             self.push_workspace_list(host)
         workspace_version = self.workspace_versions.get(key, 0)
         self.sync_pending.add(pending_key)
-        pushed_mutations = []
+        completed_mutations = []
         def worker():
             try:
                 sessions = sync_request(self.data, "GET", host=snapshot)["sessions"]
-                for mutation in pending_mutations:
-                    try:
-                        sync_request(self.data, mutation["method"], mutation["session_id"], mutation.get("item"), host=snapshot)
-                        pushed_mutations.append(mutation)
-                    except Exception:
-                        pass
+                applicable_mutations = self.push_session_sync_mutations(snapshot, pending_mutations, completed_mutations)
                 workspaces = sync_data_request(self.data, "GET", "/v1/workspaces/" + sync_host_key(snapshot))
-                agents = sync_data_request(self.data, "GET", "/v1/agents/account")
+                host_agent_key = sync_host_key(snapshot)
+                agents = sync_data_request(self.data, "GET", "/v1/agents/" + host_agent_key)
+                agent_revision_key = str(self.data.get("sync_username", "")).strip().casefold() + ":" + host_agent_key
+                agents["legacy_imported"] = False
+                if not agents.get("configured") and not self.data.get("agent_sync_revisions", {}).get(agent_revision_key):
+                    legacy_agents = sync_data_request(self.data, "GET", "/v1/agents/account")
+                    if legacy_agents.get("configured"):
+                        agents = dict(legacy_agents, legacy_imported=True)
                 profile = sync_data_request(self.data, "GET", "/v1/hosts/" + sync_host_key(snapshot) + "/state")
-                result = (sessions, workspaces, agents, profile)
+                result = (sessions, workspaces, agents, profile, applicable_mutations)
             except Exception as exc:
                 if getattr(exc, "code", None) == 401:
                     GLib.idle_add(self.expire_sync_token, request_token)
                 result = "同步失败：" + (str(exc) or type(exc).__name__)
             def finish():
                 self.sync_pending.discard(pending_key)
-                self.clear_session_sync_mutations(pushed_mutations)
+                self.clear_session_sync_mutations(completed_mutations)
                 if any(self.shared_host_key(h) == key for h in self.data["hosts"]):
                     if isinstance(result, tuple):
-                        sessions, workspaces, agents, profile = result
+                        sessions, workspaces, agents, profile, applicable_mutations = result
                         changed = False
                         local_host = next((h for h in self.data["hosts"] if self.shared_host_key(h) == key), None)
                         if (local_host is not None and key not in self.workspace_dirty
@@ -4202,19 +4437,19 @@ class App(Gtk.Window):
                             elif workspaces.get("configured"):
                                 revisions[identity] = remote_revision
                         agent_revisions = self.data.setdefault("agent_sync_revisions", {})
-                        identity = self.data.get("sync_username", "") + ":account"
+                        identity = self.agent_sync_identity(local_host or snapshot)
                         local_agent_revision = agent_revisions.get(identity, 0)
                         remote_agent_revision = agents.get("revision", 0)
-                        if not self.agent_sync_in_flight:
+                        if identity not in self.agent_sync_in_flight:
                             remote_agents = agents.get("agents", [])
-                            has_host_override = any(h.get("agents") is not None for h in self.data.get("hosts", []))
-                            if agents.get("configured") and (
-                                local_agent_revision < remote_agent_revision
-                                or self.data.get("agents", []) != remote_agents
-                                or has_host_override
-                            ):
-                                self.replace_agents(remote_agents); agent_revisions[identity] = remote_agent_revision; changed = True
-                            elif not agents.get("configured") and self.data.get("agents"):
+                            if local_host is not None and (agents.get("configured") or agents.get("legacy_imported")):
+                                if local_agent_revision < remote_agent_revision or self.host_agents(local_host) != remote_agents:
+                                    self.replace_agents(remote_agents, host=local_host)
+                                    changed = True
+                                agent_revisions[identity] = remote_agent_revision
+                                if agents.get("legacy_imported"):
+                                    self.push_agent_list(local_host)
+                            elif local_host is not None and not agents.get("configured"):
                                 self.push_agent_list(local_host)
                         local_profile = profile.get("state", {})
                         if profile.get("configured") and local_host is not None:
@@ -4224,7 +4459,7 @@ class App(Gtk.Window):
                                 local_host["icon"] = local_profile["icon"]; changed = True
                             command = local_profile.get("selected_agent_command")
                             if command:
-                                index = next((i for i, agent in enumerate(self.data.get("agents", [])) if agent.get("command") == command), -1)
+                                index = next((i for i, agent in enumerate(self.host_agents(local_host)) if agent.get("command") == command), -1) if local_host is not None else -1
                                 if index >= 0 and local_host.get("selected_agent", 0) != index:
                                     local_host["selected_agent"] = index; changed = True
                         elif local_host is not None:
@@ -4237,7 +4472,7 @@ class App(Gtk.Window):
                         if local_host is not None:
                             self.recover_host_sessions_from_history(local_host)
                     if isinstance(sessions, list):
-                        overlay = pending_mutations + pushed_mutations + self.pending_session_sync_for(host)
+                        overlay = applicable_mutations + self.pending_session_sync_for(host)
                         sessions = self.merge_session_sync_items(sessions, overlay)
                         remote_ids = {item.get("id") for item in sessions}
                         self.shared_by_host[key] = sessions
@@ -4246,8 +4481,7 @@ class App(Gtk.Window):
                         for session in list(self.sessions):
                             session_host = self.canonical_session_host(session.get("host", {}))
                             if self.shared_host_key(session_host) == key:
-                                ws = session.get("key", (None, None, None, None, None))[3:5]
-                                matching_item = next((item for item in sessions if (session.get("id") and item.get("id") == session.get("id")) or (item.get("directory_path"), item.get("agent_command")) == ws), None)
+                                matching_item = next((item for item in sessions if session.get("id") and item.get("id") == session.get("id")), None)
                                 if matching_item and matching_item.get("id"):
                                     session["id"] = matching_item["id"]
                                     remote_name = matching_item.get("display_name")
@@ -4264,16 +4498,7 @@ class App(Gtk.Window):
                         for item in sessions:
                             if len(self.sessions) >= 8:
                                 break
-                            target_key = (snapshot.get("id"), snapshot.get("port"), snapshot.get("username"), item.get("directory_path"), item.get("agent_command"))
-                            already_active = any(
-                                session.get("id") == item.get("id")
-                                or session.get("key", ())[:5] == target_key
-                                or (
-                                    self.shared_host_key(self.canonical_session_host(session.get("host", {}))) == key
-                                    and session.get("key", (None, None, None, None, None))[3:5] == (item.get("directory_path"), item.get("agent_command"))
-                                )
-                                for session in self.sessions
-                            )
+                            already_active = any(session.get("id") == item.get("id") for session in self.sessions)
                             if not already_active:
                                 self.open_terminal(None, snapshot, item, activate=False)
                     self.update_sync_status()
@@ -4282,7 +4507,7 @@ class App(Gtk.Window):
         self.sync_executor.submit(worker)
 
     def push_workspace_list(self, host):
-        if self.is_offline_mode() or not self.data.get("sync_url"): return
+        if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"): return
         key = self.shared_host_key(host)
         version = self.workspace_versions.get(key, 0) + 1
         self.workspace_versions[key] = version
@@ -4339,10 +4564,12 @@ class App(Gtk.Window):
             GLib.idle_add(finish)
         self.sync_executor.submit(worker)
 
-    def sync_sessions_with_agents(self, agents):
+    def sync_sessions_with_agents(self, agents, host=None):
         if not agents:
             return
         for session in getattr(self, "sessions", []):
+            if host and self.shared_host_key(session.get("host", {})) != self.shared_host_key(host):
+                continue
             preset = self.match_session_agent_preset(session, agents)
             if preset is None:
                 continue
@@ -4384,40 +4611,42 @@ class App(Gtk.Window):
                 update_agent_icon(title_icon, icon_value)
             self.update_session_minimized_icon(session, icon_value)
 
-    def replace_agents(self, agents):
+    def replace_agents(self, agents, host=None):
         normalized = [dict(agent) for agent in agents]
-        previous = self.data.get("agents", [])
-        identity_to_index = {agent.get("id"): i for i, agent in enumerate(normalized) if agent.get("id")}
-        command_to_index = {agent["command"]: i for i, agent in enumerate(normalized)}
-        for host in self.data["hosts"]:
-            host_prev = host.pop("agents", None)
-            source_agents = host_prev if isinstance(host_prev, list) else previous
-            index = host.get("selected_agent", 0)
-            if 0 <= index < len(source_agents):
-                agent = source_agents[index]
-                index = identity_to_index.get(agent.get("id"), command_to_index.get(agent.get("command"), index))
-            host["selected_agent"] = max(0, min(index, len(normalized) - 1)) if normalized else 0
-        self.data["agents"] = normalized
-        self.sync_sessions_with_agents(normalized)
+        if not host:
+            return
+        previous = self.host_agents(host)
+        selected_index = host.get("selected_agent", 0)
+        selected = previous[selected_index] if isinstance(selected_index, int) and 0 <= selected_index < len(previous) else None
+        host["agents"] = normalized
+        if selected:
+            new_index = next((i for i, agent in enumerate(normalized)
+                              if agent.get("id") == selected.get("id") or agent.get("command") == selected.get("command")), None)
+            if new_index is not None:
+                selected_index = new_index
+        host["selected_agent"] = max(0, min(selected_index, len(normalized) - 1)) if normalized else 0
+        self.sync_sessions_with_agents(normalized, host=host)
+        self.persist()
 
     def push_agent_list(self, host=None):
-        if self.is_offline_mode() or not self.data.get("sync_url"): return
-        items = [{"id": a.get("id") or __import__("hashlib").sha256(a["command"].encode()).hexdigest()[:32], "name": a["name"], "command": a["command"], "icon": a.get("icon", "✳")} for a in self.data.get("agents", [])]
         host = host or self.current_host()
-        if not host: return
-        identity = self.data.get("sync_username", "") + ":account"
-        self.agent_list_version += 1
-        if self.agent_sync_in_flight:
+        if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"): return
+        host_id = str(host.get("id", ""))
+        sync_key = self.agent_sync_identity(host)
+        items = [{"id": a.get("id") or __import__("hashlib").sha256(a["command"].encode()).hexdigest()[:32], "name": a["name"], "command": a["command"], "icon": a.get("icon", "✳")} for a in self.host_agents(host)]
+        identity = sync_key
+        version = self.agent_list_version.get(sync_key, 0) + 1
+        self.agent_list_version[sync_key] = version
+        if sync_key in self.agent_sync_in_flight:
             return
-        version = self.agent_list_version
-        self.agent_sync_in_flight = True
+        self.agent_sync_in_flight.add(sync_key)
         base_revision = self.data.setdefault("agent_sync_revisions", {}).get(identity, 0)
         def worker():
             revision = base_revision
             response = None
             for attempt in range(3):
                 try:
-                    response = sync_data_request(self.data, "PUT", "/v1/agents/account", {"agents": items, "base_revision": revision})
+                    response = sync_data_request(self.data, "PUT", "/v1/agents/" + sync_host_key(host), {"agents": items, "base_revision": revision})
                     break
                 except Exception as exc:
                     if getattr(exc, "code", None) != 409 or attempt == 2:
@@ -4430,23 +4659,26 @@ class App(Gtk.Window):
             def finish():
                 if self.quota_shutdown:
                     return False
-                self.agent_sync_in_flight = False
+                self.agent_sync_in_flight.discard(sync_key)
                 if response is not None:
                     self.data.setdefault("agent_sync_revisions", {})[identity] = response.get("revision", revision)
-                if self.agent_list_version != version:
-                    self.push_agent_list()
+                if self.agent_list_version.get(sync_key) != version:
+                    current_host = next((item for item in self.data.get("hosts", []) if str(item.get("id", "")) == host_id), None)
+                    self.push_agent_list(current_host)
                 elif response is not None:
                     ordered = response.get("agents", [])
-                    if self.data.get("agents", []) != ordered:
-                        self.replace_agents(ordered)
-                        self.refresh()
+                    current_host = next((item for item in self.data.get("hosts", []) if str(item.get("id", "")) == host_id), None)
+                    if current_host is not None and self.host_agents(current_host) != ordered:
+                        self.replace_agents(ordered, host=current_host)
+                        if self.current_host() is current_host:
+                            self.refresh()
                     self.persist()
                 return False
             GLib.idle_add(finish)
         self.sync_executor.submit(worker)
 
     def push_host_state(self, host):
-        if self.is_offline_mode() or not host or not self.data.get("sync_url"): return
+        if self.is_offline_mode() or not host or host.get("is_local") or not self.data.get("sync_url"): return
         agents = self.host_agents(host)
         index = min(max(host.get("selected_agent", 0), 0), max(0, len(agents) - 1))
         state = {"name": host.get("name", "主机"), "icon": host.get("icon", "⌘")}
@@ -4481,6 +4713,8 @@ class App(Gtk.Window):
             self.sync_poll_source = GLib.timeout_add_seconds(interval, self.poll_shared)
 
     def host_profile_payload(self, host):
+        if host.get("is_local"):
+            raise ValueError("本机不作为远程主机同步")
         agents = self.host_agents(host)
         selected = min(max(int(host.get("selected_agent", 0)), 0), max(0, len(agents) - 1))
         shared_port = host.get("port")
@@ -4566,7 +4800,7 @@ class App(Gtk.Window):
         if self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("sync_token") or self.host_profile_sync_pending:
             return
         self.host_profile_sync_pending = True
-        local_hosts = [dict(host) for host in self.data["hosts"]]
+        local_hosts = [dict(host) for host in self.data["hosts"] if not host.get("is_local")]
         config = dict(self.data)
         def worker():
             remapped_ids = {}
@@ -4616,7 +4850,7 @@ class App(Gtk.Window):
                             for key in ("_resolved", "_active_address", "_active_port"):
                                 merged.pop(key, None)
                         if profile.get("selected_agent_command"):
-                            selected = next((i for i, item in enumerate(self.data.get("agents", [])) if item.get("command") == profile["selected_agent_command"]), None)
+                            selected = next((i for i, item in enumerate(self.host_agents(host)) if item.get("command") == profile["selected_agent_command"]), None)
                             if selected is not None and host.get("selected_agent") is None:
                                 merged["selected_agent"] = selected
                         result.append(merged)
@@ -4637,7 +4871,7 @@ class App(Gtk.Window):
                                    "external_address": profile.get("external_address", ""), "address": profile.get("external_address") or profile.get("lan_address", ""),
                                    "port": profile["port"], "lan_port": profile.get("lan_port", profile["port"]), "external_port": profile.get("external_port", profile["port"]), "username": profile.get("username", ""), "icon": profile.get("icon", "⌘"),
                                    "selected_agent": next((i for i, item in enumerate(self.data.get("agents", [])) if item.get("command") == profile.get("selected_agent_command")), 0),
-                                   "directories": []})
+                                   "directories": [], "agents": [dict(item) for item in self.data.get("agents", DEFAULT_AGENTS)]})
                 unique = []
                 seen_ids = set()
                 for host in result:
@@ -4652,6 +4886,11 @@ class App(Gtk.Window):
             def finish():
                 self.host_profile_sync_pending = False
                 if result is not None:
+                    default_id = self.data.get("default_host_id")
+                    if default_id in remapped_ids:
+                        self.data["default_host_id"] = remapped_ids[default_id]
+                    if self.active_host_id in remapped_ids:
+                        self.active_host_id = remapped_ids[self.active_host_id]
                     current_hosts = self.data["hosts"]
                     current_by_id = {host.get("id"): host for host in current_hosts}
                     snapshot_ids = {host.get("id") for host in local_hosts}
@@ -4667,8 +4906,10 @@ class App(Gtk.Window):
                         reconciled.append(merged)
                     reconciled_ids = {host.get("id") for host in reconciled}
                     reconciled.extend(dict(host) for host in current_hosts
-                                      if host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
+                                      if not host.get("is_local") and host.get("id") != self.local_host.get("id")
+                                      and host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
                     self.data["dirty_host_profiles"] = sorted(self.dirty_host_profiles)
+                    reconciled = with_single_local_host(reconciled, self.local_host)
                     if reconciled != current_hosts:
                         self.data["hosts"] = reconciled
                         self.refresh()
@@ -4741,9 +4982,7 @@ class App(Gtk.Window):
         while True:
             response = dialog.run()
             if response == 1:
-                self.data["offline_mode"] = True
-                self.persist()
-                self.configure_sync_polling()
+                self.switch_storage_profile(True)
                 dialog.destroy()
                 return False
             if response != Gtk.ResponseType.OK:
@@ -4752,6 +4991,9 @@ class App(Gtk.Window):
             account_name, account_password = username.get_text().strip(), password.get_text()
             try:
                 result = sync_auth_request(self.data, "login", account_name, account_password)
+                if not self.switch_storage_profile(False, result["username"]):
+                    status.set_text("请先关闭当前打开的终端，再切换同步账号空间。")
+                    continue
                 self.data["offline_mode"] = False
                 self.data["sync_username"] = result["username"]
                 self.data["sync_token"] = result["access_token"]
@@ -4835,7 +5077,7 @@ class App(Gtk.Window):
         self.update_sync_status()
 
     def queue_session_sync(self, host, method, session_id, item=None):
-        if self.is_offline_mode() or not host or method not in ("PUT", "DELETE") or not session_id:
+        if self.is_offline_mode() or not host or host.get("is_local") or method not in ("PUT", "DELETE") or not session_id:
             return
         pending = self.data.setdefault("pending_session_sync", [])
         entry = {
@@ -4862,6 +5104,20 @@ class App(Gtk.Window):
                 and item.get("username") == str(host.get("username", ""))
                 and item.get("account", "").casefold() in ("", account)]
 
+    def push_session_sync_mutations(self, host, mutations, completed):
+        applicable = []
+        for mutation in mutations:
+            try:
+                sync_request(self.data, mutation["method"], mutation["session_id"], mutation.get("item"), host=host)
+            except Exception as exc:
+                if getattr(exc, "code", None) in (400, 404):
+                    completed.append(mutation)
+                    continue
+            else:
+                completed.append(mutation)
+            applicable.append(mutation)
+        return applicable
+
     @staticmethod
     def merge_session_sync_items(items, mutations):
         merged = {item.get("id"): item for item in items if item.get("id")}
@@ -4871,15 +5127,7 @@ class App(Gtk.Window):
                 merged.pop(session_id, None)
             elif mutation.get("method") == "PUT" and mutation.get("item"):
                 merged[session_id] = mutation["item"]
-        by_workspace = {}
-        for item in merged.values():
-            ws_key = (item.get("directory_path"), item.get("agent_command"))
-            if ws_key[0] is not None and ws_key[1] is not None:
-                by_workspace.pop(ws_key, None)
-                by_workspace[ws_key] = item
-            else:
-                by_workspace[("id", item.get("id"))] = item
-        return list(by_workspace.values())
+        return list(merged.values())
 
     def clear_session_sync_mutations(self, mutations):
         mutation_ids = {item.get("mutation_id") for item in mutations}
@@ -4908,26 +5156,20 @@ class App(Gtk.Window):
         def worker():
             try:
                 items = sync_request(self.data, "GET", host=host)["sessions"]
-                pushed_mutations = []
-                for mutation in pending_mutations:
-                    try:
-                        sync_request(self.data, mutation["method"], mutation["session_id"], mutation.get("item"), host=host)
-                        pushed_mutations.append(mutation)
-                    except Exception:
-                        pass
-                items = self.merge_session_sync_items(items, pending_mutations + self.pending_session_sync_for(host))
-                if pushed_mutations:
-                    GLib.idle_add(self.clear_session_sync_mutations, pushed_mutations)
+                completed_mutations = []
+                applicable_mutations = self.push_session_sync_mutations(host, pending_mutations, completed_mutations)
             except Exception as exc:
                 GLib.idle_add(self.message, "读取共享会话失败", str(exc))
                 return
             def show():
+                self.clear_session_sync_mutations(completed_mutations)
+                merged = self.merge_session_sync_items(items, applicable_mutations + self.pending_session_sync_for(host))
                 dialog = Gtk.Dialog(title="共享会话", transient_for=self, modal=True)
                 dialog.add_button("关闭", Gtk.ResponseType.CLOSE)
                 box = dialog.get_content_area()
-                if not items:
+                if not merged:
                     box.add(Gtk.Label(label="暂无共享会话"))
-                for item in items:
+                for item in merged:
                     name = session_display_name(item)
                     button = Gtk.Button(label=name)
                     def selected(_button, selected_item=item):
@@ -4944,6 +5186,8 @@ class App(Gtk.Window):
         self.sync_executor.submit(worker)
 
     def record_operation_log(self, host, directory, agent, session_id, display_name, action="open", title_source="default"):
+        if host.get("is_local"):
+            return
         account = str(self.data.get("sync_username", "")).strip().casefold()
         entry = {
             "id": uuid.uuid4().hex,
@@ -5072,10 +5316,7 @@ class App(Gtk.Window):
         if existing:
             sess_host = existing.get("host")
             if sess_host and not self.session_matches_host(existing, self.current_host()):
-                for idx, h in enumerate(self.data.get("hosts", [])):
-                    if h is sess_host or (h.get("id") and h.get("id") == sess_host.get("id")):
-                        self.hosts.set_active(idx)
-                        break
+                self.select_host_id(sess_host.get("id"))
             if existing.get("minimized_button") is not None:
                 self.restore_minimized_session(existing)
             elif existing.get("floating_window") is not None:
@@ -5093,11 +5334,7 @@ class App(Gtk.Window):
         if not host:
             self.message("无法重回现场", f"未找到主机 {entry.get('host_name', '')}，请先添加主机。")
             return
-        for idx, h in enumerate(hosts):
-            if h is host or (h.get("id") and h.get("id") == host.get("id")):
-                if self.hosts.get_active() != idx:
-                    self.hosts.set_active(idx)
-                break
+        self.select_host_id(host.get("id"))
         item = {
             "id": target_sid or uuid.uuid4().hex,
             "directory_name": entry.get("directory_name") or entry.get("directory_path", ""),
@@ -5233,11 +5470,7 @@ class App(Gtk.Window):
     def open_terminal(self, _button, shared_host=None, shared_item=None, activate=True, attach_or_create=False, log_action="open"):
         host = shared_host or self.current_host()
         if shared_host and activate:
-            for idx, h in enumerate(self.data.get("hosts", [])):
-                if h is shared_host or (h.get("id") and h.get("id") == shared_host.get("id")):
-                    if self.hosts.get_active() != idx:
-                        self.hosts.set_active(idx)
-                    break
+            self.select_host_id(shared_host.get("id"))
         di, ai = self.directories.get_active(), self.agents.get_active()
         if not host or (shared_item is None and (di < 0 or ai < 0)):
             self.message("无法打开终端", "请选择主机、项目目录和命令预设。")
@@ -5247,10 +5480,9 @@ class App(Gtk.Window):
             agent = {"name": shared_item["agent_name"], "command": shared_item["agent_command"]}
         else:
             directory, agent = host["directories"][di], self.host_agents(host)[ai]
-        key = (host.get("id"), host["port"], host["username"], directory["path"], agent["command"])
-        if shared_item:
-            key += (shared_item["id"],)
-        existing = next((item for item in self.sessions if item["key"] == key or (shared_item and item["id"] == shared_item["id"])), None)
+        session_id = str(shared_item["id"]).replace("-", "") if shared_item else uuid.uuid4().hex
+        key = session_instance_key(host, directory["path"], agent["command"], session_id)
+        existing = next((item for item in self.sessions if shared_item and item.get("id") == session_id), None)
         if existing:
             if not activate:
                 return
@@ -5269,14 +5501,17 @@ class App(Gtk.Window):
             return
         socket_dir = tempfile.mkdtemp(prefix="rdt-")
         socket_path = os.path.join(socket_dir, "ssh")
-        session_id = shared_item["id"] if shared_item else uuid.uuid4().hex
-        argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id, control_path=socket_path, restore_only=(shared_item is not None and not attach_or_create))
+        restore_only = shared_item is not None and not attach_or_create
+        argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id, control_path=socket_path, restore_only=restore_only)
         display_name = session_display_name(shared_item, agent) if shared_item else f"{agent['name']} · {directory['name']}"
+        existing_titles = [(s.get("item") or {}).get("display_name", s.get("display_name"))
+                           for s in self.sessions if s.get("key", ())[:5] == key[:5]]
+        display_name = unique_session_title(display_name, session_id, existing_titles)
         title_source = shared_item.get("title_source", "default") if shared_item else "default"
         item = {"id": session_id, "directory_path": directory["path"], "directory_name": directory["name"],
                 "agent_name": agent["name"], "agent_command": agent["command"], "display_name": display_name,
                 "title_source": title_source}
-        if not shared_item or attach_or_create:
+        if (not shared_item or attach_or_create) and not host.get("is_local"):
             self.sync_async(host, "PUT", session_id, item)
             self.record_operation_log(host, directory, agent, session_id, display_name,
                                       action=log_action, title_source=title_source)
@@ -5353,9 +5588,10 @@ class App(Gtk.Window):
             if not kind:
                 return
             minutes, percent, *_ = hourly_quota(result)
-            weekly = next((window[1] for window in result if window[0] == 10080), None)
-            current = (minutes, percent, weekly)
-            session["quota_snapshot"] = (percent, weekly, minutes)
+            weekly_window = next((window for window in result if window[0] == 10080), (10080, None, None))
+            weekly, weekly_days = weekly_window[1:3]
+            current = (minutes, percent, weekly, weekly_days)
+            session["quota_snapshot"] = (percent, weekly, minutes, weekly_days)
             if current == shown_quota:
                 return
             shown_quota = current
@@ -5364,12 +5600,14 @@ class App(Gtk.Window):
             period = f"{minutes // 60}小时" if minutes % 60 == 0 else f"{minutes}分钟"
             remaining = "--" if percent is None else f"{percent}%"
             hourly_img.set_tooltip_text(f"{period}剩余 {remaining}")
-            weekly_img.set_tooltip_text("周剩余 --" if weekly is None else f"周剩余 {weekly}%")
+            weekly_text = "周剩余 --" if weekly is None else f"周剩余 {weekly}%"
+            weekly_img.set_tooltip_text(weekly_text + quota_reset_text(weekly_days))
             if not self.tiled and self.tabs.get_nth_page(self.tabs.get_current_page()) is terminal:
                 self.update_tab_header(terminal)
 
         image_button = Gtk.Button.new_from_icon_name("image-x-generic-symbolic", Gtk.IconSize.MENU)
-        image_button.set_tooltip_text("发送图片或文件给此终端的 Agent")
+        image_button.set_tooltip_text("本机终端可直接访问本地文件" if host.get("is_local") else "发送图片或文件给此终端的 Agent")
+        image_button.set_sensitive(not host.get("is_local"))
         minimize = Gtk.Button.new_from_icon_name("window-minimize-symbolic", Gtk.IconSize.MENU)
         minimize.set_tooltip_text("最小化到顶部栏")
         float_button = Gtk.Button.new_from_icon_name("window-restore-symbolic", Gtk.IconSize.MENU)
@@ -5400,8 +5638,14 @@ class App(Gtk.Window):
             title_stop = session.get("title_watcher_stop")
             if title_stop is not None:
                 title_stop.set()
-            if not state.get("closed_by_sync"):
+            if not state.get("closed_by_sync") and not host.get("is_local"):
                 self.sync_async(host, "DELETE", session_id)
+            if restore_only:
+                shared_key = self.shared_host_key(self.canonical_session_host(host))
+                shared_items = self.shared_by_host.get(shared_key)
+                if isinstance(shared_items, list):
+                    self.shared_by_host[shared_key] = [item for item in shared_items if item.get("id") != session_id]
+                    self.update_sync_status()
             if state["watchdog_timer"]:
                 GLib.source_remove(state["watchdog_timer"])
                 state["watchdog_timer"] = None
@@ -5412,6 +5656,7 @@ class App(Gtk.Window):
             self.remove_floating_window(session)
             self.detach_session_widgets(session)
             self.sessions[:] = [item for item in self.sessions if item["terminal"] is not terminal]
+            self.persist()
             if getattr(self, "active_terminal", None) is terminal:
                 self.active_terminal = None
             self.rebuild_view()
@@ -5427,7 +5672,10 @@ class App(Gtk.Window):
             username = host["username"]
             def cleanup_remote():
                 try:
-                    if address and port != "0" and os.path.exists(socket_path):
+                    if host.get("is_local"):
+                        subprocess.run(["/bin/bash", "-lc", close_remote_session_command(session_id)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                    elif address and port != "0" and os.path.exists(socket_path):
                         subprocess.run(
                             ["ssh", "-S", socket_path, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", port, "-l", username, "--", address, close_remote_session_command(session_id)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
@@ -5462,6 +5710,8 @@ class App(Gtk.Window):
         float_button.connect("clicked", lambda *_: self.toggle_floating_session(session))
         edit_button.connect("clicked", lambda *_: self.prompt_edit_session_name(session))
         self.sessions.append(session)
+        if host.get("is_local"):
+            self.persist()
         if kind in ("codex", "agy"):
             self.watch_agent_session_title(session, kind)
         if activate:
@@ -5469,9 +5719,15 @@ class App(Gtk.Window):
         self.rebuild_view(selected=terminal if activate else None)
         def spawned(_terminal, pid, error, *_):
             if error:
-                self.message("无法启动 SSH", str(error))
+                self.message("无法启动终端", str(error))
             elif pid and pid > 0:
                 state["pid"] = pid
+                if host.get("is_local"):
+                    state["connected"] = True
+                    state["connected_at"] = time.monotonic()
+                    state["last_output_at"] = time.monotonic()
+                    self.update_quota_displays()
+                    self.refresh_quotas()
         reconnect = Gtk.Button(label="重连")
         reconnect.set_no_show_all(True)
         label.pack_start(reconnect, False, False, 0)
@@ -5564,15 +5820,67 @@ class App(Gtk.Window):
             state["generation"] += 1
             auth_env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py")) if host.get("credential_id") else None
             envv = [f"{key}={value}" for key, value in auth_env.items()] if auth_env else None
-            terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, argv, envv, GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, spawned, None)
+            launch_argv = argv
+            if state.pop("force_new_session", False):
+                launch_argv, _ = ssh_argv(host, directory["path"], agent["command"], session_id=session_id,
+                                          control_path=socket_path, restore_only=False)
+            terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, launch_argv, envv, GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, spawned, None)
             return False
         reconnect.connect("clicked", start)
+        def install_tmux():
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                       buttons=Gtk.ButtonsType.YES_NO,
+                                       text="此主机未安装 tmux")
+            target = "本机" if host.get("is_local") else f"远程主机「{host.get('name') or ssh_address(host)}」"
+            dialog.format_secondary_text(f"{target}需要 tmux 才能保持和恢复终端会话。现在通过 Bash 调用系统包管理器安装吗？安装可能需要 sudo 权限和网络连接。")
+            accepted = dialog.run() == Gtk.ResponseType.YES
+            dialog.destroy()
+            if not accepted or state["closed"]:
+                reconnect.set_label("重连")
+                reconnect.show()
+                return
+            try:
+                install_argv = tmux_install_argv(host, socket_path)
+            except (OSError, ValueError) as exc:
+                self.message("无法安装 tmux", str(exc))
+                return
+            state["tmux_installing"] = True
+            state["last_output_at"] = time.monotonic()
+            reconnect.hide()
+            auth_env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py")) if not host.get("is_local") else None
+            envv = [f"{key}={value}" for key, value in auth_env.items()] if auth_env else None
+            def installer_spawned(_terminal, pid, error, *_):
+                if error:
+                    state["tmux_installing"] = False
+                    self.message("无法启动 tmux 安装", str(error))
+                elif pid and pid > 0:
+                    state["pid"] = pid
+            terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, install_argv, envv,
+                                 GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, installer_spawned, None)
+
         def child_exited(_terminal, status):
             state["connected"] = False
             auto_confirm.reset()
             if state["closed"]:
                 return
             code = os.waitstatus_to_exitcode(status)
+            if state.pop("tmux_installing", False):
+                if code == 0:
+                    state["retry"] = 0
+                    if restore_only:
+                        state["force_new_session"] = True
+                    start()
+                else:
+                    reconnect.set_label("重试安装 / 重连")
+                    reconnect.show()
+                return
+            if code == 43:
+                install_tmux()
+                return
+            if restore_only and code != 255:
+                # Delete server metadata when a reachable host cannot restore it.
+                close.clicked()
+                return
             if code == 255:
                 if state["connected_at"] and time.monotonic() - state["connected_at"] >= 30:
                     state["retry"] = 0

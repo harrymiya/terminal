@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>共享会话阅读器</title>
+  <link rel="stylesheet" href="/reader/style.css">
+  <script defer src="/reader/app.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header id="login-head" class="login-head">
+      <h1>共享会话</h1>
+      <button id="open-settings-button" class="plain-button" type="button">设置</button>
+    </header>
+    <section id="login-panel" class="login-panel" aria-labelledby="login-title">
+      <h2 id="login-title">账号登录</h2>
+      <div id="resume-panel" class="resume-panel" hidden>
+        <p>已保存账号：<strong id="remembered-account"></strong></p>
+        <label for="resume-ssh-password">主机 SSH 密码（可留空）</label>
+        <input id="resume-ssh-password" type="password" autocomplete="off">
+        <button id="resume-button" class="action-button" type="button">进入会话</button>
+        <button id="change-login-button" class="plain-button" type="button">切换账号</button>
+      </div>
+      <form id="login-form">
+        <label for="username">账号</label>
+        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required>
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <label for="ssh-password">主机 SSH 密码（供各会话共用）</label>
+        <input id="ssh-password" name="ssh-password" type="password" autocomplete="off">
+        <button class="action-button" type="submit">登录</button>
+      </form>
+      <p id="login-message" class="message" role="status"></p>
+    </section>
+
+    <section id="reader-settings-panel" class="reader-settings-panel" hidden>
+      <header class="settings-header">
+        <button id="settings-back-button" class="plain-button" type="button">‹ 返回</button>
+        <h2>设置</h2>
+        <span aria-hidden="true"></span>
+      </header>
+      <div class="setting-row">
+        <label for="refresh-rate-select">屏幕刷新间隔</label>
+        <select id="refresh-rate-select">
+          <option value="1000">1 秒</option>
+          <option value="2000">2 秒</option>
+          <option value="5000">5 秒</option>
+          <option value="10000">10 秒</option>
+          <option value="20000">20 秒</option>
+          <option value="30000">30 秒</option>
+          <option value="60000">1 分钟</option>
+          <option value="120000">2 分钟</option>
+          <option value="300000">5 分钟</option>
+          <option value="600000">10 分钟</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <label for="history-limit-select">保留输出行数</label>
+        <select id="history-limit-select">
+          <option value="50">50 行</option>
+          <option value="100">100 行</option>
+          <option value="200" selected>200 行</option>
+          <option value="300">300 行</option>
+          <option value="400">400 行</option>
+          <option value="500">500 行</option>
+          <option value="600">600 行</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <span id="input-visible-label">显示底部输入框</span>
+        <input id="input-visible-switch" class="capsule-switch" type="checkbox" role="switch" aria-labelledby="input-visible-label" checked>
+      </div>
+    </section>
+
+    <section id="reader-panel" class="reader-panel" hidden>
+      <div class="toolbar">
+        <select id="host-select" aria-label="主机"></select>
+        <div id="session-picker" class="session-picker">
+          <button id="session-select-button" class="session-select-button" type="button" aria-label="选择会话" aria-haspopup="listbox" aria-controls="session-options" aria-expanded="false" disabled>
+            <span id="session-select-label">选择会话</span>
+            <span class="session-picker-arrow" aria-hidden="true">▾</span>
+          </button>
+          <div id="session-options" class="session-options" role="listbox" aria-label="会话" hidden></div>
+        </div>
+        <button id="refresh-button" class="plain-button" type="button">刷新</button>
+      </div>
+      <p id="reader-message" class="message" role="status" hidden></p>
+      <div class="terminal-output-frame">
+        <pre id="terminal-output" class="terminal-output" aria-live="polite"></pre>
+        <div id="terminal-scrollbar" class="terminal-scrollbar" role="scrollbar" tabindex="0" aria-label="终端历史滚动条" aria-controls="terminal-output" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+          <div id="terminal-scroll-thumb" class="terminal-scroll-thumb"></div>
+        </div>
+      </div>
+      <form id="terminal-input-form" class="terminal-input-form">
+        <input id="terminal-input" type="text" autocomplete="off" autocapitalize="off" aria-label="会话输入" placeholder="输入并按回车发送">
+      </form>
+    </section>
+  </main>
+</body>
+</html>

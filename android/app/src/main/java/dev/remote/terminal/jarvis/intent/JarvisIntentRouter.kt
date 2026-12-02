@@ -212,27 +212,10 @@ class JarvisIntentRouter(
         )
     }
 
-    fun wakeVariants(): List<String> {
-        val configured = wakeWordProvider().trim()
-        val items = linkedSetOf<String>()
-        if (configured.isNotBlank()) {
-            items.add(configured)
-            val mapped = buildString {
-                configured.forEach { ch -> append(DIGIT_MAP[ch] ?: ch) }
-            }
-            if (mapped != configured) items.add(mapped)
-        }
-        items.addAll(listOf("贾维斯", "查维斯", "加维斯", "家维斯", "贾维", "jarvis"))
-        return items.sortedByDescending { it.length }
-    }
+    fun containsWakeWord(text: String): Boolean =
+        WakeWordMatcher.prefix(wakeWordProvider()).containsMatchIn(text.trim())
 
-    fun containsWakeWord(text: String): Boolean {
-        val lower = text.trim().lowercase()
-        return wakeVariants().any { w -> lower.contains(w.lowercase()) }
-    }
-
-    private fun buildWakePattern(): String =
-        wakeVariants().joinToString("|") { Regex.escape(it) }
+    private fun buildWakePattern(): String = WakeWordMatcher.pattern(wakeWordProvider())
 
     private fun resolveWorkspaceTarget(rawQuery: String, context: JarvisContext): String? {
         val q = rawQuery.trim()
@@ -346,7 +329,7 @@ class JarvisIntentRouter(
 
         val wakePattern = buildWakePattern()
         val pureWakeRegex = Regex(
-            """^(?:(?:喂|嘿|嗨|你好|哈喽|请问|呼叫|胡教|胡作|网络|叫一声|叫下|叫)\s*)*(?:$wakePattern)[，,、\s!！?？.。]*${'$'}""",
+            """^(?:(?:喂|嘿|嗨|你好|哈喽|请问|呼叫|胡教|胡作|网络|叫一声|叫下|叫)[，,、\s]*)*(?:$wakePattern)[，,、\s!！?？.。]*${'$'}""",
             RegexOption.IGNORE_CASE
         )
         if (pureWakeRegex.matches(rawText)) {
@@ -355,8 +338,7 @@ class JarvisIntentRouter(
         }
 
         // 去除指令句首的唤醒词前缀（如："老六，查看状态" -> "查看状态"）
-        val wakeWordPrefix = Regex("""^(?:(?:喂|嘿|嗨|哈喽|呼叫|胡教|胡作|网络|叫)\s*)*(?:$wakePattern)[，,、\s:：]*""", RegexOption.IGNORE_CASE)
-        val cleanText = rawText.replace(wakeWordPrefix, "").trim().ifBlank { rawText }
+        val cleanText = rawText.replaceFirst(WakeWordMatcher.prefix(wakeWordProvider()), "").trim().ifBlank { rawText }
 
         if (StartMeetingRecordingRegex.containsMatchIn(cleanText)) {
             return@withContext JarvisAction.ExecuteTool("start_meeting_recording")
@@ -503,7 +485,7 @@ class JarvisIntentRouter(
             val anchor = resolveAnchorSession(context)
             if (anchor != null) {
                 if (anchor.isStreaming) {
-                    return@withContext JarvisAction.DirectReply("${anchor.workspace} 正在干活，我继续帮你盯着。")
+                    return@withContext JarvisAction.DirectReply("${anchor.workspace} 仍在运行。")
                 }
                 val args = JSONObject()
                     .put("session_id", anchor.id)
@@ -551,19 +533,6 @@ class JarvisIntentRouter(
             return@withContext JarvisAction.ExecuteTool("manage_memory", JSONObject().put("action", "stats"))
         }
 
-        if (StartWatchRegex.containsMatchIn(cleanText)) {
-            val matchedWs = context.workspaces.firstOrNull { ws ->
-                cleanText.contains(ws, ignoreCase = true)
-            } ?: resolveWorkspaceTarget(
-                cleanText.replace(StartWatchRegex, "").trim(),
-                context
-            ) ?: resolveAnchorSession(context)?.workspace
-            val args = JSONObject()
-            if (!matchedWs.isNullOrBlank()) args.put("workspace_name", matchedWs)
-            Log.i(TAG, "Tier-1 matched: MCP start_watching_task [workspace=$matchedWs] (0 Token)")
-            return@withContext JarvisAction.ExecuteTool("start_watching_task", args)
-        }
-
         // 指代 / 上一个下一个 / 序号快捷操作 (0 Token)
         if (OpenAnaphoraRegex.matches(cleanText)) {
             val anchor = resolveAnchorSession(context)
@@ -604,6 +573,20 @@ class JarvisIntentRouter(
                     else -> JarvisAction.ExecuteTool("focus_terminal", JSONObject().put("session_id", target.id))
                 }
             }
+        }
+
+        if (StartWatchRegex.containsMatchIn(cleanText)) {
+            val anchor = resolveAnchorSession(context)
+            val query = cleanText.replace(StartWatchRegex, "").trim()
+            val workspace = context.workspaces.firstOrNull { cleanText.contains(it, ignoreCase = true) }
+                ?: resolveWorkspaceTarget(query, context)
+            val args = JSONObject()
+            if (anchor != null && (workspace == null || workspace.equals(anchor.workspace, true))) {
+                args.put("session_id", anchor.id)
+            } else if (workspace != null) {
+                args.put("workspace_name", workspace)
+            }
+            return@withContext JarvisAction.ExecuteTool("start_watching_task", args)
         }
 
         // 换开发者重跑（如 "用 Claude 重来" / "换 Codex 试试"）

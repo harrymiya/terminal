@@ -117,6 +117,7 @@ class TerminalKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer.stopWatching()
         // 用户从最近任务划掉 RemoteDev 时立即停止 Jarvis 与蓝牙 SCO，恢复正常听歌模式
         runCatching { dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.stop() }
         TerminalConnectionRegistry.closeAll()

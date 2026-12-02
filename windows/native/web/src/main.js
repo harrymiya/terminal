@@ -1,4 +1,5 @@
 import { Terminal } from '@xterm/xterm';
+import { describeSshEndpoint, findHostForEdit, hostEndpointFields, hostSshEndpoints, sshEndpointSignature } from './ssh-endpoints.js';
 import { FitAddon } from '@xterm/addon-fit';
 import THEMES from './themes.json';
 import AGENT_ICONS from '../../../../assets/agent-icons/catalog.json';
@@ -66,7 +67,8 @@ function post(message) {
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
 }
-function currentHost() { return config.hosts.find((h) => h.id === activeHost) || null; }
+function allHosts() { return [config.local_host, ...(config.hosts || [])].filter(Boolean); }
+function currentHost() { return allHosts().find((h) => h.id === activeHost) || null; }
 function sessionMatchesHost(session, host) {
   if (!session) return false;
   if (!host) return true;
@@ -80,25 +82,13 @@ function sessionMatchesHost(session, host) {
   if (sAddr && hAddr && sAddr === hAddr && (sh.username || '') === (host.username || '')) return true;
   return false;
 }
-function agentsForHost(host) { return host?.agents?.length ? host.agents : config.agents; }
-function mutableAgents(host) {
-  if (host?.agents?.length) {
-    config.agents = host.agents.map(a => ({ ...a }));
-    delete host.agents;
-  }
-  config.agents ||= [];
-  return config.agents;
+function agentsForHost(host) {
+  if (!host) return config.agents || [];
+  if (!Array.isArray(host.agents)) host.agents=(config.agents||[]).map(agent=>({...agent}));
+  return host.agents;
 }
+function mutableAgents(host) { return agentsForHost(host); }
 function currentAgent() { const list=agentsForHost(currentHost()); return list[Math.max(0, Number(currentHost()?.selected_agent)||0)] || null; }
-function sshEndpointSignature(host) {
-  const lan=String(host.lan_address||'');
-  let external=String(host.external_address||'');
-  if(!lan&&!external)external=String(host.address||'');
-  const parsePort=(value,fallback)=>{const port=Number(value);return Number.isInteger(port)&&port>=1&&port<=65535?port:fallback;};
-  const lanPort=parsePort(host.lan_port,parsePort(host.port,22));
-  const externalPort=parsePort(host.external_port,parsePort(host.port,22));
-  return [String(host.id||''),String(host.username||''),lan,String(lanPort),external,String(externalPort)].join('\u001f');
-}
 function quotaKey(hostId,command) { return `${hostId||''}\0${command||''}`; }
 function agentExecutable(command) {
   const word = String(command || '').trimStart().match(/^"([^"]+)"|^'([^']+)'|^([^\s"']+)/);
@@ -146,19 +136,35 @@ function applyUiScale(scale=config.ui_scale) {
 }
 function fitSessions(){for(const session of sessions.values())try{session.fit.fit();}catch{}}
 function sendConfig(sshPasswordChange) {
+  config.local_sessions = [...sessions.values()]
+    .filter(session => session.host?.is_local)
+    .map(session => ({
+      id: session.id,
+      directory_path: session.workspace.path,
+      directory_name: session.workspace.name,
+      agent_name: session.agent.name,
+      agent_command: session.agent.command,
+      display_name: session.title,
+      title_source: session.titleSource || 'default',
+    }));
   const previous=lastConfigSnapshot?JSON.parse(lastConfigSnapshot):{hosts:[],agents:[]};
   const oldHosts=new Map((previous.hosts||[]).map(h=>[h.id,h]));
   config.dirty_host_profiles ||= [];
   config.dirty_workspaces ||= [];
+  config.dirty_agent_hosts ||= [];
   for(const host of config.hosts){
     const old=oldHosts.get(host.id);
     if(!old||['name','username','lan_address','lan_port','external_address','external_port','sync_id','icon','selected_agent'].some(k=>JSON.stringify(old[k]??'')!==JSON.stringify(host[k]??'')))
       if(!config.dirty_host_profiles.includes(host.id))config.dirty_host_profiles.push(host.id);
     if(!old||JSON.stringify(old.directories||[])!==JSON.stringify(host.directories||[]))
       if(!config.dirty_workspaces.includes(host.id))config.dirty_workspaces.push(host.id);
+    if(!old||JSON.stringify(old.agents||[])!==JSON.stringify(host.agents||[])) {
+      if(!config.dirty_agent_hosts.includes(host.id))config.dirty_agent_hosts.push(host.id);
+      if(!config.dirty_host_profiles.includes(host.id))config.dirty_host_profiles.push(host.id);
+    }
   }
   for(const old of previous.hosts||[])if(!config.hosts.some(h=>h.id===old.id)){config.deleted_host_profiles ||= [];if(!config.deleted_host_profiles.includes(old.id))config.deleted_host_profiles.push(old.id);}
-  if(JSON.stringify(previous.agents||[])!==JSON.stringify(config.agents||[]))config.agents_dirty=true;
+  config.agents_dirty=false;
   config.current_host_id = activeHost;
   config.tiled = viewMode === 'grid';
   config.tile_layout = tileLayout;
@@ -273,24 +279,41 @@ function normalizeConfig(raw) {
   const previousViewMode = viewMode;
   const previousTileLayout = tileLayout;
   config = raw && typeof raw === 'object' ? raw : { hosts: [], agents: [] };
+  if (!Array.isArray(config.local_sessions)) config.local_sessions=[];
   if (!Array.isArray(config.hosts)) config.hosts=[];
   if (!Array.isArray(config.agents)) config.agents=[];
   if (!config.agents.length) config.agents=[{name:'Codex',command:'codex'},{name:'OpenCode',command:'opencode'},{name:'Antigravity',command:'agy'},{name:'Shell',command:'bash -l',icon:'brand:shell'}];
+  if (!config.local_host || typeof config.local_host !== 'object') config.local_host={id:'__local__',name:'本机',username:'',is_local:true,selected_agent:0,agents:config.agents.map(agent=>({...agent})),directories:[]};
+  config.local_host.id='__local__';
+  config.local_host.is_local=true;
+  config.local_host.name=String(config.local_host.name||'本机');
+  config.local_host.agents=Array.isArray(config.local_host.agents)?config.local_host.agents:config.agents.map(agent=>({...agent}));
+  config.local_host.directories=Array.isArray(config.local_host.directories)?config.local_host.directories:[];
+  config.local_host.selected_agent=Number.isInteger(config.local_host.selected_agent)?config.local_host.selected_agent:0;
+  config.local_host.hidden=Boolean(config.local_host.hidden);
   for (const [i,host] of config.hosts.entries()) {
     host.id ||= makeId();
     host.directories ||= [];
-    if (!host.lan_address && !host.external_address && host.address) host.external_address=host.address;
+    host.legacy_address ??= host.address || '';
+    host.lan_address ??= '';
+    host.external_address ??= host.address || '';
     host.selected_agent=Number.isInteger(host.selected_agent) ? host.selected_agent : 0;
-    host.port=Number(host.port || host.lan_port || host.external_port || 22);
-    host.lan_port=Number(host.lan_port || host.port || 22);
-    host.external_port=Number(host.external_port || host.port || 22);
+    if (!Array.isArray(host.agents)) host.agents=config.agents.map(agent=>({...agent}));
   }
-  activeHost = config.hosts.some(host=>host.id===config.current_host_id) ? config.current_host_id : config.hosts[0]?.id || '';
+  if (!Array.isArray(config.dirty_agent_hosts)) config.dirty_agent_hosts=[];
+  if (!config.agent_sync_revisions || typeof config.agent_sync_revisions !== 'object') config.agent_sync_revisions={};
+  const visibleHosts = () => allHosts().filter(host => !host.hidden);
+  const hasHost = id => allHosts().some(host => host.id === id);
+  const savedHost = hadConfig && hasHost(previousActiveHost) ? previousActiveHost : '';
+  activeHost = savedHost || (hasHost(config.default_host_id) ? config.default_host_id : hasHost(config.current_host_id) ? config.current_host_id : visibleHosts()[0]?.id || '');
+  if (allHosts().find(host=>host.id===activeHost)?.hidden) activeHost=visibleHosts()[0]?.id||'';
+  if (!hasHost(config.default_host_id) || allHosts().find(host=>host.id===config.default_host_id)?.hidden) config.default_host_id=visibleHosts()[0]?.id||'';
+  if (!hasHost(config.default_host_id) && activeHost) config.default_host_id = activeHost;
   viewMode = config.tiled ? 'grid' : 'tabs';
   tileLayout=Object.hasOwn(tileLayouts,config.tile_layout)?config.tile_layout:'grid';
   document.body.classList.toggle('sidebar-hidden',Boolean(config.sidebar_hidden));
   renderSyncAccount();
-  const hostsChanged = !previous || JSON.stringify(previous.hosts) !== JSON.stringify(config.hosts) || previousActiveHost !== activeHost;
+  const hostsChanged = !previous || JSON.stringify(previous.hosts) !== JSON.stringify(config.hosts) || JSON.stringify(previous.local_host)!==JSON.stringify(config.local_host) || previousActiveHost !== activeHost;
   const agentsChanged = !previous || JSON.stringify(previous.agents) !== JSON.stringify(config.agents);
   const themeChanged = !previous || previous.theme !== config.theme;
   const scaleChanged = !previous || Number(previous.ui_scale) !== Number(config.ui_scale) || Number(previous.sidebar_width) !== Number(config.sidebar_width);
@@ -350,7 +373,8 @@ function hostMetric(label, value, description, warning) {
 
 function renderHosts() {
   hostList.replaceChildren();
-  config.hosts.forEach((host,index)=>{
+  allHosts().forEach((host,index)=>{
+    if(host.hidden&&!editing)return;
     const row=document.createElement('div');row.className='flat-list-row';
     const button=document.createElement('button');button.type='button';button.className=`flat-list-button${host.id===activeHost?' selected':''}`;
     button.classList.add('with-indicators');
@@ -368,15 +392,13 @@ function renderHosts() {
     const label=document.createElement('span');
     label.className='host-label';
     const name=document.createElement('span');name.className='flat-list-name';name.textContent=host.name||host.username||'主机';
-    const remembered=sshEndpoints.get(host.id);
+    const remembered=host.is_local?null:sshEndpoints.get(host.id);
     const endpoint=remembered?.signature===sshEndpointSignature(host)?remembered:null;
-    const probing=!endpoint&&host.lan_address&&host.external_address;
-    const address=endpoint?.address||host.lan_address||host.external_address||host.address||'';
-    const port=endpoint?.port||(host.lan_address?host.lan_port||host.port||22:host.external_port||host.port||22);
-    const detail=document.createElement('span');detail.className='flat-list-detail';detail.textContent=probing?`${host.username||''}@正在探测 SSH 地址…`:`${host.username||''}@${address}:${port}`;
+    const detail=document.createElement('span');detail.className='flat-list-detail';
+    detail.textContent = host.is_local ? '本机终端' : describeSshEndpoint(host, endpoint);
     label.append(name,detail);
     identity.append(icon, label);
-    const metrics=metricsByHost.get(host.id);
+    const metrics=host.is_local?null:metricsByHost.get(host.id);
     const metricPair=document.createElement('span');
     metricPair.className='host-metrics';
     metricPair.append(
@@ -386,10 +408,10 @@ function renderHosts() {
     button.append(identity,metricPair);
     button.title=`${detail.textContent}\n点击切换主机`;
     button.addEventListener('click',()=>{activeHost=host.id;sendConfig();render();});row.append(button);
-    if(editing){const actions=document.createElement('span');actions.className='flat-list-actions';const edit=document.createElement('button');edit.type='button';edit.textContent='✎';edit.title='编辑主机';edit.addEventListener('click',()=>editHost(host));const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.title='删除主机';remove.addEventListener('click',()=>{if(!confirm(`删除主机“${host.name}”及其工作区？`))return;if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(index,1);activeHost=config.hosts[0]?.id||'';sendConfig();render();});actions.append(edit,remove);row.append(actions);}
+    if(editing){const actions=document.createElement('span');actions.className='flat-list-actions';const edit=document.createElement('button');edit.type='button';edit.textContent='✎';edit.title=host.is_local?'编辑本机名称':'编辑主机';edit.addEventListener('click',()=>host.is_local?editLocalHost(host):editHost(host));const makeDefault=document.createElement('button');makeDefault.type='button';makeDefault.textContent=config.default_host_id===host.id?'★':'☆';makeDefault.title=config.default_host_id===host.id?'默认启动主机':'设为默认启动主机';makeDefault.disabled=Boolean(host.hidden);makeDefault.setAttribute('aria-label',makeDefault.title);makeDefault.addEventListener('click',()=>{config.default_host_id=host.id;sendConfig();renderHosts();});actions.append(edit,makeDefault);if(host.is_local){const hide=document.createElement('button');hide.type='button';hide.textContent=host.hidden?'显示':'隐藏';hide.title=host.hidden?'显示本机主机入口':'隐藏本机主机入口';hide.disabled=!host.hidden&&visibleHosts().length<=1;hide.addEventListener('click',()=>{host.hidden=!host.hidden;if(host.hidden&&activeHost===host.id)activeHost=visibleHosts()[0]?.id||'';if(host.hidden&&config.default_host_id===host.id)config.default_host_id=visibleHosts()[0]?.id||'';sendConfig();render();});actions.append(hide);}else{const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.title='删除主机';remove.addEventListener('click',()=>{if(!confirm(`删除主机“${host.name}”及其工作区？`))return;if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(config.hosts.indexOf(host),1);if(config.default_host_id===host.id)config.default_host_id=allHosts()[0]?.id||'';activeHost=allHosts()[0]?.id||'';sendConfig();render();});actions.append(remove);}row.append(actions);}
     hostList.append(row);
   });
-  if(!config.hosts.length){const hint=document.createElement('div');hint.className='muted small empty-note';hint.textContent='请点击顶部“编辑”后添加主机';hostList.append(hint);}
+  if(!allHosts().length){const hint=document.createElement('div');hint.className='muted small empty-note';hint.textContent='请点击顶部“编辑”后添加主机';hostList.append(hint);}
   $('add-host').disabled=false;
   renderSyncStatus();
 }
@@ -474,7 +496,7 @@ function agentIcon(value) {
   return symbol;
 }
 function sessionAgentIcon(session) {
-  const host = config.hosts.find(host => host.id === session.host.id) ?? session.host;
+  const host = allHosts().find(host => host.id === session.host.id) ?? session.host;
   const agents = agentsForHost(host);
   const preset = agents.find(agent => agent.id && agent.id === session.agent.id) ??
     agents.find(agent => agent.command === session.agent.command && agent.name === session.agent.name);
@@ -819,7 +841,8 @@ function renderSessions({ focus = true } = {}) {
     card.querySelector('.terminal-close.rename-session').addEventListener('click',event=>{event.stopPropagation();renameSession(s);});
     card.querySelector('.terminal-close.rename-session').addEventListener('dblclick',event=>event.stopPropagation());
     title.addEventListener('dblclick',()=>renameSession(s));
-    card.querySelector('.terminal-close.image-session').addEventListener('click',()=>chooseImage(s));
+  card.querySelector('.terminal-close.image-session').hidden=Boolean(s.host.is_local);
+  card.querySelector('.terminal-close.image-session').addEventListener('click',()=>chooseImage(s));
     card.querySelector('.terminal-close.minimize-session').hidden = viewMode === 'tabs';
     card.querySelector('.terminal-close.float-session').hidden = viewMode === 'tabs';
     card.querySelector('.terminal-close.minimize-session').addEventListener('click',()=>minimizeSession(s));
@@ -998,7 +1021,7 @@ function renameSession(session){
     session.title=name.trim();
     session.titleSource='manual';
     const syncId=session.remoteId||session.id;
-    post({
+    if(!session.host.is_local)post({
       action:'session-sync',
       method:'PUT',
       host:session.host,
@@ -1006,6 +1029,7 @@ function renameSession(session){
       item:buildSessionSyncItem({id:syncId,workspace:session.workspace,agent:session.agent,title:session.title,titleSource:session.titleSource}),
     });
     updateOperationLogTitles(session,session.title,'manual');
+    if(session.host?.is_local)sendConfig();
     renderSessions();
   }
 }
@@ -1017,8 +1041,9 @@ function applyAgentSessionTitle(session, rawTitle) {
   session.titleSource='agent';
   const nameEl=session.card?.querySelector('.terminal-card-name');
   if(nameEl)nameEl.textContent=title;
-  post({action:'session-sync',method:'PUT',host:session.host,id:session.remoteId||session.id,item:buildSessionSyncItem(session)});
+  if(!session.host.is_local)post({action:'session-sync',method:'PUT',host:session.host,id:session.remoteId||session.id,item:buildSessionSyncItem(session)});
   updateOperationLogTitles(session,title,'agent');
+  if(session.host?.is_local)sendConfig();
   renderInstances();
   renderMinimized();
 }
@@ -1032,7 +1057,7 @@ function updateOperationLogTitles(session, title, titleSource) {
     changed.push(updated);
     return updated;
   });
-  for(const entry of changed)post({action:'record-operation-log',entry});
+  for(const entry of changed)if(!session.host.is_local)post({action:'record-operation-log',entry});
   if($('operation-logs-dialog')?.open)renderOperationLogs();
 }
 function moveSession(sourceId,targetId){if(!sourceId||sourceId===targetId)return;const items=[...sessions.entries()];const from=items.findIndex(([,s])=>s.id===sourceId),to=items.findIndex(([,s])=>s.id===targetId);if(from<0||to<0)return;const [item]=items.splice(from,1);items.splice(to,0,item);sessions.clear();for(const [id,s] of items)sessions.set(id,s);renderSessions();}
@@ -1096,22 +1121,27 @@ function showForm(title, fields, initial, onSave, onDelete=null) {
   return inputs;
 }
 function editHost(host=null) {
+  const { lan, external } = hostSshEndpoints(host || {});
   const controls=showForm(host?'编辑主机':'添加主机',[
     {key:'name',label:'名称',placeholder:'开发服务器'},
     {key:'username',label:'SSH 用户名',placeholder:'ubuntu'},
     {key:'lan_address',label:'内网地址（可选）',placeholder:'192.168.1.20'},
-    {key:'lan_port',label:'内网端口',value:'22'},
+    {key:'lan_port',label:'内网端口（填写内网地址时必填）',placeholder:'22'},
     {key:'external_address',label:'外网地址（可选）',placeholder:'dev.example.com'},
-    {key:'external_port',label:'外网端口',value:'22'},
+    {key:'external_port',label:'外网端口（填写外网地址时必填）',placeholder:'22'},
     {key:'sync_id',label:'多端同步标识（可选）',placeholder:'同一主机在各设备使用相同标识'},
     {key:'password',label:'SSH 密码',type:'password',placeholder:host?.credential_saved?'已保存，留空保留':'可留空，使用密钥或连接时输入'},
     {key:'save_password',label:'保存 SSH 密码',type:'checkbox',value:true,title:'密码加密保存在本机。取消勾选并保存会清除已保存的密码。'}
-  ],{...host,password:'',lan_port:String(host?.lan_port||host?.port||22),external_port:String(host?.external_port||host?.port||22)},(v)=>{
-    if(!v.name || !v.username || (!v.lan_address && !v.external_address)) return '请填写名称、SSH 用户名和至少一个 SSH 地址。';
-    for(const key of ['lan_port','external_port']) if((key==='lan_port'?v.lan_address:v.external_address) && (!/^\d+$/.test(v[key]) || +v[key]<1 || +v[key]>65535)) return '端口必须是 1 到 65535 之间的数字。';
-    const item=host||{id:makeId(),directories:[],selected_agent:0};
+  ],{...host,password:'',lan_address:lan.address,lan_port:lan.port||'',external_address:external.address,external_port:external.port||''},(v)=>{
+    if (!v.name || !v.username) return '请填写名称和 SSH 用户名。';
+    let endpoints;
+    try { endpoints = hostEndpointFields(v); }
+    catch (error) { return error.message; }
+    const item = host ? findHostForEdit(config.hosts, host.id) : { id:makeId(), directories:[], selected_agent:0 };
+    if (!item) return '同步后主机已变更，请关闭并重新打开编辑。';
     const {password,save_password:savePassword,...profile}=v;
-    Object.assign(item,profile,{lan_port:Number(v.lan_port||22),external_port:Number(v.external_port||22),port:Number(v.lan_port||v.external_port||22),address:v.lan_address||v.external_address});
+    item.legacy_address ??= item.address || '';
+    Object.assign(item, profile, endpoints);
     if(!host) config.hosts.push(item);
     activeHost=item.id;
     let change=null;
@@ -1120,10 +1150,18 @@ function editHost(host=null) {
     sendConfig(change);
     render();
     return '';
-  },host?()=>{if(confirm(`删除主机“${host.name}”及其工作区？`)){if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts=config.hosts.filter(x=>x.id!==host.id);activeHost=config.hosts[0]?.id||'';sendConfig();render();}}:null);
+  },host?()=>{if(confirm(`删除主机“${host.name}”及其工作区？`)){if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts=config.hosts.filter(x=>x.id!==host.id);if(config.default_host_id===host.id)config.default_host_id=allHosts()[0]?.id||'';activeHost=allHosts()[0]?.id||'';sendConfig();render();}}:null);
   controls.save_password.addEventListener('change',()=>{
     controls.password.disabled=!controls.save_password.checked;
   });
+}
+function editLocalHost(host) {
+  const name=prompt('本机名称',host.name||'本机');
+  if(!name?.trim())return;
+  host.name=name.trim();
+  config.local_host=host;
+  sendConfig();
+  render();
 }
 function editAgent(index=-1) {
   const host=currentHost();
@@ -1165,13 +1203,14 @@ function editAgent(index=-1) {
 function editWorkspace(index=-1) {
   const host=currentHost(); if(!host)return;
   const old=index>=0?host.directories[index]:null;
-  const controls=showForm(old?'编辑工作区':'添加工作区',[{key:'name',label:'名称',placeholder:'项目名称'},{key:'path',label:'远端绝对路径',placeholder:'/home/user/project'}],old,(v)=>{
-    if(!v.name||!v.path.startsWith('/')) return '请填写名称和以 / 开头的远端绝对路径。';
+  const controls=showForm(old?'编辑工作区':'添加工作区',[{key:'name',label:'名称',placeholder:'项目名称'},{key:'path',label:host.is_local?'本机绝对路径':'远端绝对路径',placeholder:host.is_local?'C:\\Users\\user\\project':'/home/user/project'}],old,(v)=>{
+    const validPath=host.is_local?/^[a-z]:[\\/]/i.test(v.path):v.path.startsWith('/');
+    if(!v.name||!validPath) return host.is_local?'请填写有效的 Windows 绝对路径。':'请填写名称和以 / 开头的远端绝对路径。';
     if(old)host.directories[index]=v;else host.directories.push(v);
     sendConfig();render();return '';
   },old?()=>deleteWorkspace(index):null);
-  $('form-browse').hidden=false;
-  $('form-browse').onclick=()=>openDirectoryBrowser(host,controls.path);
+  $('form-browse').hidden=Boolean(host.is_local);
+  if(!host.is_local)$('form-browse').onclick=()=>openDirectoryBrowser(host,controls.path);
 }
 function deleteWorkspace(index){const host=currentHost(), item=host?.directories[index];if(!item||!confirm(`删除工作区“${item.name}”？`))return;host.directories.splice(index,1);sendConfig();render();}
 function moveWorkspace(index,offset){const host=currentHost(),items=host?.directories;if(!items||index<0||index+offset<0||index+offset>=items.length)return;[items[index],items[index+offset]]=[items[index+offset],items[index]];sendConfig();render();}
@@ -1202,6 +1241,9 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     attempt: 0,
     retryCount: 0,
     retryTimer: null,
+    tmuxPrompted: false,
+    tmuxInstalling: false,
+    outputProbe: '',
     opened: false,
   };
   session.autoState = createAutoConfirmState();
@@ -1226,27 +1268,13 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
 function openSession(workspaceIndex) {
   const host=currentHost(), agent=currentAgent(), workspace=host?.directories?.[workspaceIndex];
   if(!host||!agent||!workspace){showError('请先配置主机、开发者和工作区。');return '';}
-  const existing = findExistingSession(sessions.values(), {
-    hostId: host.id,
-    directoryPath: workspace.path,
-    agentCommand: agent.command,
-  });
-  if (existing) {
-    if (existing.minimized) restoreSession(existing.id);
-    else {
-      activeSession = existing.id;
-      renderSessions();
-      existing.term.focus();
-    }
-    connectSession(existing);
-    return existing.id;
-  }
   if(sessions.size>=8){showError('最多同时打开 8 个终端。');return '';}
   const id=makeId(), title=formatSessionTitle({workspace,agent});
   const session=createTerminalSession({id,title,host,workspace,agent,restoreOnly:false,activate:true});
   recordOperationLog({ sessionId: id, sessionName: title, host, workspace, agent, action: 'open' });
   renderSessions();
-  post({action:'session-sync',method:'PUT',host:session.host,id,item:buildSessionSyncItem(session)});
+  if(host.is_local)sendConfig();
+  if(!host.is_local)post({action:'session-sync',method:'PUT',host:session.host,id,item:buildSessionSyncItem(session)});
   connectSession(session);
   return id;
 }
@@ -1285,6 +1313,42 @@ function openSyncedSession(host, item) {
   return session;
 }
 
+function restoreLocalSessions() {
+  const host = config.local_host;
+  if (!host?.is_local || sessions.size >= 8) return;
+  let changed = false;
+  for (const item of config.local_sessions) {
+    const id = normalizeSessionId(item?.id);
+    if (!isValidSessionId(id) || sessions.has(id) || sessions.size >= 8) continue;
+    if (!item.directory_path || !item.agent_command) continue;
+    const workspace = (host.directories || []).find(entry => entry.path === item.directory_path) || {
+      name: item.directory_name || item.directory_path,
+      path: item.directory_path,
+    };
+    const agent = agentsForHost(host).find(entry => entry.command === item.agent_command) || {
+      name: item.agent_name || item.agent_command,
+      command: item.agent_command,
+    };
+    createTerminalSession({
+      id,
+      title: item.display_name || formatSessionTitle({workspace, agent}),
+      titleSource: ['default', 'agent', 'manual'].includes(item.title_source) ? item.title_source : 'default',
+      host,
+      workspace,
+      agent,
+      restoreOnly: false,
+      activate: !activeSession || !sessions.has(activeSession),
+    });
+    changed = true;
+  }
+  if (changed) {
+    renderSessions();
+    for (const session of sessions.values()) {
+      if (session.host?.is_local && !session.connected && !session.connecting) connectSession(session);
+    }
+  }
+}
+
 function updateConnectionControls(session) {
   const reconnect = session.card?.querySelector('.reconnect-session');
   if (reconnect) {
@@ -1299,13 +1363,13 @@ function connectSession(session, automatic = false) {
   if (sessions.get(session.id) !== session || session.connected || session.connecting) return false;
   clearTimeout(session.retryTimer);
   session.retryTimer = null;
-  if (!automatic) session.retryCount = 0;
+  if (!automatic) { session.retryCount = 0; session.tmuxPrompted = false; session.outputProbe = ''; }
   session.connecting = true;
   session.attempt += 1;
   resetAutoConfirm(session.autoState);
   updateConnectionControls(session);
   const restoring = session.restoreOnly || session.canResume;
-  session.term.writeln(`\r\n\x1b[90m${restoring ? '正在重新连接 SSH…' : '正在连接 SSH…'}\x1b[0m`);
+  session.term.writeln(`\r\n\x1b[90m${session.host.is_local ? '正在启动本机 PowerShell…' : restoring ? '正在重新连接 SSH…' : '正在连接 SSH…'}\x1b[0m`);
   post({
     action:'connect',
     id:session.id,
@@ -1322,6 +1386,12 @@ function connectSession(session, automatic = false) {
 }
 
 function onConnectionClosed(session, { code, remote_session_missing }) {
+  if (session.tmuxInstalling) {
+    session.tmuxInstalling = false;
+    session.term.writeln('\r\n\x1b[90m[tmux 安装完成，正在启动终端会话…]\x1b[0m');
+    connectSession(session, true);
+    return;
+  }
   session.connecting = false;
   session.connected = false;
   resetAutoConfirm(session.autoState);
@@ -1331,7 +1401,7 @@ function onConnectionClosed(session, { code, remote_session_missing }) {
     return;
   }
   const exitCode = (Number(code) >>> 0).toString(16).toUpperCase().padStart(8, '0');
-  session.term.writeln(`\r\n\x1b[90m[SSH 已断开，退出码 0x${exitCode}。点击终端上的「重新连接」可重试。]\x1b[0m`);
+  session.term.writeln(`\r\n\x1b[90m[${session.host.is_local?'本机 PowerShell 已退出':'SSH 已断开'}，退出码 0x${exitCode}。点击终端上的「重新连接」可重试。]\x1b[0m`);
   const retryDelays = [2000, 5000, 10000];
   if (code !== 255 || !session.canResume || session.retryCount >= retryDelays.length) return;
   const delay = retryDelays[session.retryCount++];
@@ -1347,19 +1417,20 @@ function triggerImmediateReconnectForWaitingSessions() {
 
 function closeSession(id, { syncDeletion = true, terminateRemote = true, skipRender = false } = {}) {
   const session=sessions.get(id);if(!session)return;
-  if (syncDeletion) {
+  if (syncDeletion && !session.host?.is_local) {
     post({action:'session-sync',method:'DELETE',host:session.host,id:session.remoteId||session.id});
   }
   post({action:'close',id,terminate_remote:Boolean(terminateRemote)});
   clearTimeout(session.retryTimer);
   clearInterval(session.autoTimer);session.term.dispose();sessions.delete(id);
+  if(session.host?.is_local)sendConfig();
   if(activeSession===id)activeSession=sessions.keys().next().value||'';
   setBusy([...sessions.values()].some(s=>s.connecting));
   if (!skipRender) renderSessions({ focus: !document.querySelector('dialog[open]') });
 }
 
 function syncSessionHostAndIconVisuals() {
-  const hostsById = new Map(config.hosts.map((host) => [host.id, host]));
+  const hostsById = new Map(allHosts().map((host) => [host.id, host]));
   let updatedIcons = false;
   for (const session of sessions.values()) {
     const latestHost = hostsById.get(session.host?.id);
@@ -1379,7 +1450,7 @@ function syncSessionHostAndIconVisuals() {
 
 function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
   if (config.offline_mode) return;
-  const current = [...sessions.values()].map((session) => ({
+  const current = [...sessions.values()].filter(session=>!session.host?.is_local).map((session) => ({
     id: session.id,
     remoteId: session.remoteId || session.id,
     host: session.host,
@@ -1434,7 +1505,7 @@ function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
 }
 function handleNativeMessage(event) {
   const msg=event.data;
-  if(msg.type==='config'){normalizeConfig(msg.config);return;}
+  if(msg.type==='config'){normalizeConfig(msg.config);restoreLocalSessions();return;}
   if(msg.type==='operation-logs'){config.operation_logs=Array.isArray(msg.logs)?msg.logs:[];if($('operation-logs-dialog')?.open)renderOperationLogs();return;}
   if(msg.type==='sync-sessions'){reconcileSyncedSessions(msg.hosts||{},msg.remapped_hosts||{});return;}
   if (msg.type === 'sync-auth-result') {
@@ -1494,7 +1565,7 @@ function handleNativeMessage(event) {
   }
   const session=sessions.get(msg.id);
   if (msg.attempt !== undefined && msg.attempt !== session?.attempt) return;
-  if(msg.type==='output'&&session){session.lastOutputAt=performance.now();session.card?.querySelector('.terminal-head')?.classList.add('running');const raw=atob(msg.data);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));session.term.write(bytes,()=>watchAutoEnter(session));}
+  if(msg.type==='output'&&session){session.lastOutputAt=performance.now();session.card?.querySelector('.terminal-head')?.classList.add('running');const raw=atob(msg.data);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));const text=new TextDecoder().decode(bytes);session.outputProbe=(session.outputProbe+text).slice(-512);session.term.write(bytes,()=>watchAutoEnter(session));if(session.outputProbe.includes('RDT_TMUX_INSTALL_FAILED')){session.outputProbe=session.outputProbe.replace('RDT_TMUX_INSTALL_FAILED','').replace('RDT_TMUX_MISSING','');session.tmuxInstalling=false;session.tmuxPrompted=false;session.term.writeln('\r\n\x1b[31m[tmux 安装失败，请检查权限、网络和包管理器输出。]\x1b[0m');}if(!session.host.is_local&&!session.tmuxPrompted&&session.outputProbe.includes('RDT_TMUX_MISSING')){session.tmuxPrompted=true;if(confirm(`远程主机「${session.host.name||session.host.username}」未安装 tmux。现在通过 SSH Bash 和系统包管理器安装吗？安装需要 sudo 权限及网络连接。`)){const script='set -e; if command -v apt-get >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then apt-get update && apt-get install -y tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi; elif command -v pacman >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then pacman -Sy --noconfirm tmux; else sudo pacman -Sy --noconfirm tmux; fi; elif command -v dnf >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then dnf install -y tmux; else sudo dnf install -y tmux; fi; elif command -v yum >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then yum install -y tmux; else sudo yum install -y tmux; fi; elif command -v apk >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then apk add tmux; else sudo apk add tmux; fi; elif command -v zypper >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then zypper --non-interactive install tmux; else sudo zypper --non-interactive install tmux; fi; else echo "未找到受支持的包管理器" >&2; exit 1; fi; command -v tmux';const quoted="'"+script.replaceAll("'","'\"'\"'")+"'";session.tmuxInstalling=true;post({action:'input',id:session.id,data:`bash -lc ${quoted}; install_status=$?; if [ "$install_status" -eq 0 ]; then printf '\\nRDT_TMUX_INSTALLED\\n'; exit; else printf '\\nRDT_TMUX_INSTALL_FAILED\\n'; fi\n`});session.term.writeln('\r\n\x1b[90m[正在安装 tmux…]\x1b[0m');}else{session.term.writeln('\r\n\x1b[90m[已取消 tmux 安装；可在此主机安装后重新连接。]\x1b[0m');}}}
   else if(msg.type==='endpoint-selected'&&session){const address=String(msg.address||'').replace(/[\x00-\x1f\x7f]/g,'');session.term.writeln(`\r\n\x1b[90m连接目标 ${address}:${Number(msg.port)||22} …\x1b[0m`);}
   else if(msg.type==='connected'&&session){session.connecting=false;session.connected=true;session.canResume=Boolean(msg.can_resume);session.retryCount=0;updateConnectionControls(session);}
   else if(msg.type==='closed'&&session){onConnectionClosed(session,msg);}
@@ -1568,20 +1639,33 @@ function renderBrowse(msg) {
 
 async function executeMcpRequest(message){try{const result=await executeMcpTool(message.name,message.arguments||{});post({action:'mcp-result',id:message.id,result});}catch(error){post({action:'mcp-result',id:message.id,error:String(error?.message||error)});}}
 function argText(a,key,fallback=''){return a[key]===undefined||a[key]===null?fallback:String(a[key]);}
-function resolveMcpHost(a){const list=config.hosts;let index=-1;if(a.host_id)index=list.findIndex(h=>h.id===a.host_id);else if(a.host_index!==undefined)index=Number(a.host_index);else if(a.host_name)index=list.findIndex(h=>h.name===a.host_name);else index=list.findIndex(h=>h.id===activeHost);if(index<0||index>=list.length)throw new Error('未找到指定主机');return [index,list[index]];}
+function resolveMcpHost(a){const list=allHosts();let index=-1;if(a.host_id)index=list.findIndex(h=>h.id===a.host_id);else if(a.host_index!==undefined)index=Number(a.host_index);else if(a.host_name)index=list.findIndex(h=>h.name===a.host_name);else index=list.findIndex(h=>h.id===activeHost);if(index<0||index>=list.length)throw new Error('未找到指定主机');return [index,list[index]];}
 function resolveMcpAgent(host,a){const list=agentsForHost(host);let index=a.agent_index!==undefined?Number(a.agent_index):a.agent_name?list.findIndex(x=>x.name===a.agent_name):Math.max(0,Number(host.selected_agent)||0);if(index<0||index>=list.length)throw new Error('未找到指定 Agent');return [index,list[index]];}
 function resolveMcpWorkspace(host,a){const list=host.directories||[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?list.findIndex(x=>x.path===a.workspace_path):a.workspace_name?list.findIndex(x=>x.name===a.workspace_name):0;if(index<0||index>=list.length)throw new Error('未找到指定工作区');return [index,list[index]];}
+function isWorkspacePathValid(host,value){return host.is_local?/^[a-z]:[\\/]/i.test(value):value.startsWith('/');}
 function resolveMcpSession(a){const list=[...sessions.values()];let index=a.session_id?list.findIndex(s=>s.id===a.session_id):a.session_index!==undefined?Number(a.session_index):list.findIndex(s=>s.id===activeSession);if(index<0||index>=list.length)throw new Error('未找到指定终端会话');return [index,list[index]];}
 function sessionState(s,index){return {index,session_id:s.id,display_name:s.title,host_id:s.host.id,host_name:s.host.name,directory_name:s.workspace.name,directory_path:s.workspace.path,agent_name:s.agent.name,agent_command:s.agent.command,connected:s.connected,view_mode:viewMode,minimized:Boolean(s.minimized),floating:Boolean(s.floating)};}
 async function executeMcpTool(name,a){
-  if(name==='get_app_state')return {platform:'windows',version:'1.0.0',tiled:viewMode==='grid',tile_layout:tileLayout,ui_scale:config.ui_scale,sidebar_visible:!document.body.classList.contains('sidebar-hidden'),sidebar_width:document.querySelector('.sidebar').getBoundingClientRect().width,edit_mode:editing,auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||'',sync_username:config.sync_username||'',current_host_index:config.hosts.findIndex(h=>h.id===activeHost),current_agent_index:currentHost()?.selected_agent||0,hosts:config.hosts.map((h,index)=>({index,id:h.id,name:h.name,username:h.username,lan_address:h.lan_address||'',lan_port:h.lan_port,external_address:h.external_address||'',external_port:h.external_port,port:h.port,sync_id:h.sync_id||'',has_credential:Boolean(h.credential_id),selected_agent:h.selected_agent||0,directories:(h.directories||[]).map((w,index)=>({index,name:w.name,path:w.path})),agents:agentsForHost(h).map((agent,index)=>({index,name:agent.name,command:agent.command}))})),sessions:[...sessions.values()].map(sessionState)};
+  if(name==='get_app_state')return {platform:'windows',version:'1.0.0',tiled:viewMode==='grid',tile_layout:tileLayout,ui_scale:config.ui_scale,sidebar_visible:!document.body.classList.contains('sidebar-hidden'),sidebar_width:document.querySelector('.sidebar').getBoundingClientRect().width,edit_mode:editing,auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||'',sync_username:config.sync_username||'',current_host_index:allHosts().findIndex(h=>h.id===activeHost),current_agent_index:currentHost()?.selected_agent||0,hosts:allHosts().map((h,index)=>({index,id:h.id,name:h.name,username:h.username,is_local:Boolean(h.is_local),hidden:Boolean(h.hidden),lan_address:h.lan_address||'',lan_port:h.lan_port,external_address:h.external_address||'',external_port:h.external_port,port:h.port,sync_id:h.sync_id||'',has_credential:Boolean(h.credential_id),selected_agent:h.selected_agent||0,directories:(h.directories||[]).map((w,index)=>({index,name:w.name,path:w.path})),agents:agentsForHost(h).map((agent,index)=>({index,name:agent.name,command:agent.command}))})),sessions:[...sessions.values()].map(sessionState)};
   if(name==='select_host'){const [index,host]=resolveMcpHost(a);activeHost=host.id;sendConfig();render();return {selected_host_index:index,host:{id:host.id,name:host.name,username:host.username}};}
   if(['add_host','edit_host','delete_host'].includes(name)){
-    if(name==='delete_host'){const [index,host]=resolveMcpHost(a);if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(index,1);activeHost=config.hosts[0]?.id||'';sendConfig();render();return {deleted_host_id:host.id,deleted_host_name:host.name};}
-    const old=name==='edit_host'?resolveMcpHost(a)[1]:null;const v={name:argText(a,'name',old?.name||'').trim(),username:argText(a,'username',old?.username||'').trim(),lan_address:argText(a,'lan_address',old?.lan_address||''),lan_port:Number(a.lan_port??old?.lan_port??22),external_address:argText(a,'external_address',old?.external_address||''),external_port:Number(a.external_port??old?.external_port??22),sync_id:argText(a,'sync_id',old?.sync_id||'')};if(!v.name||!v.username||(!v.lan_address&&!v.external_address))throw new Error('请填写名称、SSH 用户名和至少一个地址');if([v.lan_address,v.external_address].some((address,i)=>address&&!Number.isInteger(i?v.external_port:v.lan_port)))throw new Error('主机端口必须是有效整数');
+    if(name==='delete_host'){const [,host]=resolveMcpHost(a);if(host.is_local)throw new Error('本机主机不能删除，只能隐藏入口');if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(config.hosts.indexOf(host),1);if(config.default_host_id===host.id)config.default_host_id=allHosts()[0]?.id||'';activeHost=allHosts()[0]?.id||'';sendConfig();render();return {deleted_host_id:host.id,deleted_host_name:host.name};}
+    if(name==='edit_host'){const [,local]=resolveMcpHost(a);if(local.is_local){local.name=argText(a,'name',local.name).trim()||local.name;sendConfig();render();return {host:{id:local.id,name:local.name,is_local:true}};}}
+    const old = name === 'edit_host' ? resolveMcpHost(a)[1] : null;
+    const { lan, external } = hostSshEndpoints(old || {});
+    const v = {
+      name: argText(a, 'name', old?.name || '').trim(),
+      username: argText(a, 'username', old?.username || '').trim(),
+      lan_address: argText(a, 'lan_address', lan.address),
+      lan_port: a.lan_port ?? (lan.address ? lan.port : ''),
+      external_address: argText(a, 'external_address', external.address),
+      external_port: a.external_port ?? (external.address ? external.port : ''),
+      sync_id: argText(a, 'sync_id', old?.sync_id || ''),
+    };
+    if (!v.name || !v.username) throw new Error('请填写名称和 SSH 用户名。');
     if(a.password&&a.clear_password)throw new Error('请输入新密码或选择删除密码，不能同时操作。');
     const host=old||{id:makeId(),directories:[],selected_agent:0};
-    Object.assign(host,v,{port:v.lan_address?v.lan_port:v.external_port,address:v.lan_address||v.external_address});
+    Object.assign(host, v, hostEndpointFields(v));
     if(!old)config.hosts.push(host);
     activeHost=host.id;
     sendConfig(a.password||a.clear_password?{host_id:host.id,password:String(a.password||'')}:null);
@@ -1590,8 +1674,8 @@ async function executeMcpTool(name,a){
   }
   if(name==='select_agent'){const [hostIndex,host]=resolveMcpHost(a);activeHost=host.id;const [index,agent]=resolveMcpAgent(host,a);host.selected_agent=index;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent};}
   if(['add_agent','edit_agent','delete_agent'].includes(name)){const [hostIndex,host]=resolveMcpHost(a),list=mutableAgents(host);let index=a.agent_index!==undefined?Number(a.agent_index):a.agent_name?list.findIndex(x=>x.name===a.agent_name):-1;if(name==='add_agent'){const agent={name:argText(a,'name').trim(),command:argText(a,'command').trim()};if(!agent.name||!agent.command)throw new Error('Agent 名称和命令不能为空');list.push(agent);host.selected_agent=list.length-1;sendConfig();render();return {host_index:hostIndex,agent_index:list.length-1,agent};}if(index<0||index>=list.length)throw new Error('未找到指定 Agent');if(name==='delete_agent'){const [deleted]=list.splice(index,1);host.selected_agent=Math.min(index,Math.max(0,list.length-1));sendConfig();render();return {host_index:hostIndex,deleted_agent:deleted};}const updated={...list[index],name:argText(a,'name',list[index].name).trim(),command:argText(a,'command',list[index].command).trim()};if(!updated.name||!updated.command)throw new Error('Agent 名称和命令不能为空');list[index]=updated;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent:updated};}
-  if(['add_workspace','edit_workspace','delete_workspace','move_workspace'].includes(name)){const [hostIndex,host]=resolveMcpHost(a);host.directories||=[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?host.directories.findIndex(w=>w.path===a.workspace_path):a.workspace_name?host.directories.findIndex(w=>w.name===a.workspace_name):-1;if(name==='add_workspace'){const workspace={name:argText(a,'name').trim(),path:argText(a,'path').trim()};if(!workspace.name||!workspace.path.startsWith('/'))throw new Error('工作区需要名称和以 / 开头的绝对路径');host.directories.push(workspace);sendConfig();render();return {host_index:hostIndex,workspace_index:host.directories.length-1,workspace};}if(index<0||index>=host.directories.length)throw new Error('未找到指定工作区');if(name==='delete_workspace'){const [deleted]=host.directories.splice(index,1);sendConfig();render();return {host_index:hostIndex,deleted_workspace:deleted};}if(name==='move_workspace'){const target=Math.max(0,Math.min(host.directories.length-1,index+Number(a.offset||0)));[host.directories[index],host.directories[target]]=[host.directories[target],host.directories[index]];sendConfig();render();return {host_index:hostIndex,directories:host.directories};}const updated={...host.directories[index],name:argText(a,'name',host.directories[index].name).trim(),path:argText(a,'path',host.directories[index].path).trim()};if(!updated.name||!updated.path.startsWith('/'))throw new Error('工作区名称和绝对路径无效');host.directories[index]=updated;sendConfig();render();return {host_index:hostIndex,workspace_index:index,workspace:updated};}
-  if(name==='browse_remote_directory'){const [,host]=resolveMcpHost(a);return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'browse-directories',request_id,host,path:argText(a,'path','~')});});}
+  if(['add_workspace','edit_workspace','delete_workspace','move_workspace'].includes(name)){const [hostIndex,host]=resolveMcpHost(a);host.directories||=[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?host.directories.findIndex(w=>w.path===a.workspace_path):a.workspace_name?host.directories.findIndex(w=>w.name===a.workspace_name):-1;if(name==='add_workspace'){const workspace={name:argText(a,'name').trim(),path:argText(a,'path').trim()};if(!workspace.name||!isWorkspacePathValid(host,workspace.path))throw new Error('工作区需要名称和当前系统格式的绝对路径');host.directories.push(workspace);sendConfig();render();return {host_index:hostIndex,workspace_index:host.directories.length-1,workspace};}if(index<0||index>=host.directories.length)throw new Error('未找到指定工作区');if(name==='delete_workspace'){const [deleted]=host.directories.splice(index,1);sendConfig();render();return {host_index:hostIndex,deleted_workspace:deleted};}if(name==='move_workspace'){const target=Math.max(0,Math.min(host.directories.length-1,index+Number(a.offset||0)));[host.directories[index],host.directories[target]]=[host.directories[target],host.directories[index]];sendConfig();render();return {host_index:hostIndex,directories:host.directories};}const updated={...host.directories[index],name:argText(a,'name',host.directories[index].name).trim(),path:argText(a,'path',host.directories[index].path).trim()};if(!updated.name||!isWorkspacePathValid(host,updated.path))throw new Error('工作区名称和绝对路径无效');host.directories[index]=updated;sendConfig();render();return {host_index:hostIndex,workspace_index:index,workspace:updated};}
+  if(name==='browse_remote_directory'){const [,host]=resolveMcpHost(a);if(host.is_local)throw new Error('本机工作区请在 Windows 文件选择器中添加');return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'browse-directories',request_id,host,path:argText(a,'path','~')});});}
   if(name==='open_terminal'){const [,host]=resolveMcpHost(a);const [,agent]=resolveMcpAgent(host,a);const [,workspace]=resolveMcpWorkspace(host,a);activeHost=host.id;host.selected_agent=agentsForHost(host).indexOf(agent);sendConfig();render();const id=openSession(host.directories.indexOf(workspace));if(!id)throw new Error('无法打开终端，可能已达到 8 个会话上限');return {session:sessionState(sessions.get(id),[...sessions.keys()].indexOf(id))};}
   if(name==='focus_terminal'){const [index,s]=resolveMcpSession(a);activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();return {session:sessionState(s,index)};}
   if(name==='close_terminal'){const [index,s]=resolveMcpSession(a);closeSession(s.id);return {closed_session_id:s.id,closed_index:index,remaining_sessions:sessions.size};}
@@ -1857,6 +1941,7 @@ async function imageData(file){
   }finally{URL.revokeObjectURL(objectUrl);}
 }
 function recordOperationLog({ sessionId, sessionName, titleSource = 'default', host, workspace, agent, action = 'open' }) {
+  if(host?.is_local)return;
   const account = String(config.sync_username || '').trim().toLowerCase();
   const entry = {
     id: makeId(),
@@ -1881,12 +1966,12 @@ function recordOperationLog({ sessionId, sessionName, titleSource = 'default', h
   };
   const existing = Array.isArray(config.operation_logs) ? config.operation_logs : [];
   config.operation_logs = [entry, ...existing].slice(0, 200);
-  post({ action: 'record-operation-log', entry });
+  if(!host?.is_local)post({ action: 'record-operation-log', entry });
 }
 
 function operationLogAgentIcon(entry) {
   if (entry?.agent_icon) return agentIcon(entry.agent_icon);
-  const hosts = Array.isArray(config.hosts) ? config.hosts : [];
+  const hosts = allHosts();
   const host = hosts.find((h) => h.id === entry?.host_id) || hosts.find((h) => h.name === entry?.host_name);
   const presets = host ? agentsForHost(host) : (Array.isArray(config.agents) ? config.agents : []);
   const preset = presets.find((a) => entry?.agent_id && a.id === entry.agent_id)
@@ -2002,7 +2087,7 @@ function restoreFromOperationLog(entry) {
     connectSession(existing);
     return;
   }
-  const hosts = Array.isArray(config.hosts) ? config.hosts : [];
+  const hosts = allHosts();
   const host = hosts.find((h) => h.id === entry.host_id) || hosts.find((h) => h.name === entry.host_name);
   if (!host) {
     showError(`未找到主机 ${entry.host_name || ''}，请先添加主机。`);
@@ -2029,7 +2114,7 @@ function restoreFromOperationLog(entry) {
   const title = entry.session_name || formatSessionTitle({ workspace, agent });
   const session = createTerminalSession({ id, remoteId: id, title, titleSource: entry.title_source || 'default', host, workspace, agent, restoreOnly: false, activate: true });
   recordOperationLog({ sessionId: id, sessionName: title, titleSource: session.titleSource, host, workspace, agent, action: 'resume' });
-  post({ action: 'session-sync', method: 'PUT', host: session.host, id, item: buildSessionSyncItem(session) });
+  if(!host.is_local)post({ action: 'session-sync', method: 'PUT', host: session.host, id, item: buildSessionSyncItem(session) });
   renderSessions();
   connectSession(session);
   session.term.focus();

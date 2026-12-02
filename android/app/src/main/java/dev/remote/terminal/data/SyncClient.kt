@@ -12,6 +12,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import java.util.concurrent.Executors
 
 class SyncConflictException(val revision: Int, val body: JSONObject) : Exception("版本冲突(409)")
+private class SyncHttpException(val status: Int) : IllegalStateException("同步服务返回 $status")
 
 data class SessionSyncBatch(
     val remoteItems: List<JSONObject>,
@@ -92,7 +93,7 @@ object SyncClient {
                 val revision = errorBody.optInt("revision", 0)
                 throw SyncConflictException(revision, errorBody)
             }
-            check(code in 200..299) { "同步服务返回 $code" }
+            if (code !in 200..299) throw SyncHttpException(code)
             return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         } finally { connection.disconnect() }
     }
@@ -160,8 +161,12 @@ object SyncClient {
                     else -> error("invalid session mutation")
                 }
                 if (mutationId.isNotBlank()) completed.add(mutationId)
-            } catch (_: Exception) {
-                failures += 1
+            } catch (error: Exception) {
+                if (error is SyncHttpException && (error.status == 400 || error.status == 404)) {
+                    if (mutationId.isNotBlank()) completed.add(mutationId)
+                } else {
+                    failures += 1
+                }
             }
         }
         val remoteItems = list(host)

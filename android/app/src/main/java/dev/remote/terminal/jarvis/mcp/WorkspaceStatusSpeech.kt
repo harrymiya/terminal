@@ -7,8 +7,12 @@ internal fun workspaceStatusPhrase(session: JSONObject, shared: Boolean = false)
     val name = session.optString("workspace").trim().trimEnd('/', '\\')
         .substringAfterLast('/').substringAfterLast('\\').ifBlank { "未命名工作区" }
     val status = when {
-        session.optBoolean("needs_action") || session.optBoolean("pending_host_key") -> "需要确认"
+        session.optBoolean("pending_host_key") -> "需要确认"
+        session.optString("task_phase") in setOf("completed", "confirmation", "input", "blocked", "error", "disconnected", "ended") ->
+            session.optString("task_summary")
+        session.optBoolean("needs_action") -> "需要确认"
         session.optBoolean("is_streaming") -> "正在输出"
+        session.optString("task_phase") == "running" -> "正在执行"
         shared -> "为远端共享"
         session.optBoolean("connected") -> "已连接"
         else -> "未连接"

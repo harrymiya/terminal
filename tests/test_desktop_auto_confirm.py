@@ -118,11 +118,22 @@ class DesktopAutoConfirmTest(unittest.TestCase):
             self.assertIsNotNone(load_core(platform).auto_enter_signature(screen))
         window.destroy()
 
+    def test_local_shell_spawn_marks_terminal_connected_for_auto_enter(self):
+        for platform in ("ubuntu", "omarchy"):
+            source = (ROOT / platform / "remote-dev-terminal.py").read_text(encoding="utf-8")
+            self.assertRegex(
+                source,
+                r'if host\.get\("is_local"\):\s+state\["connected"\] = True\s+'
+                r'state\["connected_at"\] = time\.monotonic\(\)',
+            )
+
     def test_long_confirmation_requests_are_detected(self):
         long_diff = "\n".join(f"  + line {i}" for i in range(60))
+        very_long_command = "\n".join(f"  argument {i}: --value {i}" for i in range(300))
         long_footer = "\n".join(f"  option/hint line {i}" for i in range(25))
         cases = (
             f"Would you like to run this command?\n{long_diff}\n❯ 1. Yes, proceed\n  2. No",
+            f"Would you like to run the following command?\n{very_long_command}\n❯ 1. Yes, proceed\n  2. No",
             f"Do you want to make this edit?\n❯ 1. Yes\n  2. Yes, allow all\n{long_footer}",
             f"{long_diff}\n❯ 1. Yes, proceed\n  2. No",
             f"Continue with deployment? [Y/n]\n{long_footer[:200]}",
@@ -132,6 +143,7 @@ class DesktopAutoConfirmTest(unittest.TestCase):
                 detect = load_core(platform).auto_enter_signature
                 for text in cases:
                     self.assertIsNotNone(detect(text), text[:80])
+                self.assertTrue(load_core(platform).confirmation_pending(cases[1]))
 
     def test_wrapped_approval_is_a_fallback_for_the_visible_selected_choice(self):
         body = "\n".join(f"  $ command argument {i}" for i in range(100))

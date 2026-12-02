@@ -250,10 +250,77 @@ class LocalStore(context: Context) {
     private val preferences = context.getSharedPreferences("remote_dev_terminal", Context.MODE_PRIVATE)
     private val vault = PasswordVault()
 
+    private fun accountKeyFor(username: String): String = username.trim().lowercase(java.util.Locale.ROOT)
+        .ifBlank { "local" }
+        .let { name ->
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(name.toByteArray(Charsets.UTF_8))
+            digest.joinToString("") { byte -> "%02x".format(byte) }.take(24)
+        }
+
+    private fun accountKey(): String = accountKeyFor(loadSyncUsername())
+
+    private fun scoped(key: String): String = "account_${accountKey()}_$key"
+    fun accountScopedPreferenceKey(key: String): String = scoped(key)
+
+    /** Move data written by older app versions into the account that was active during upgrade. */
+    init {
+        val username = loadSyncUsername().trim()
+        val migrationMarker = "account_data_migrated_v1_${accountKey()}"
+        if (!preferences.getBoolean(migrationMarker, false)) {
+            val editor = preferences.edit()
+            val oldKeys = listOf(
+                "hosts", "agents", "dirty_workspaces", "dirty_host_profiles", "downloaded_file_records", "sync_url", "sync_token",
+                "wechat_friend_openid_mappings", "auto_sync_enabled", "offline_mode", "sync_interval_seconds",
+                "auto_enter_enabled", "auto_enter_delay_seconds", "jarvis_stall_ringtone_uri",
+                "jarvis_watch_speak_enabled", "agent_quota_interval_seconds", "device_layout_mode", "tiled_mode",
+                "jarvis_enabled", "jarvis_wake_word", "jarvis_auto_confirm", "jarvis_notify_finished", "jarvis_sco_enabled",
+                "jarvis_asr_mode", "jarvis_target_host_id", "jarvis_target_agent_command", "jarvis_model", "jarvis_effort",
+                "jarvis_model_api_enabled", "jarvis_model_api_url", "jarvis_model_api_name", "jarvis_model_api_key",
+                "jarvis_cloud_asr_enabled", "jarvis_cloud_asr_url", "jarvis_cloud_asr_model", "jarvis_cloud_asr_key",
+                "trusted_host_keys", "operation_logs", "pending_session_sync", "auto_confirm_records", "antigravity_preset_migrated", "claude_default_removed",
+            )
+            oldKeys.forEach { key ->
+                val value = preferences.all[key]
+                if (value != null && !preferences.contains(scoped(key))) {
+                    when (value) {
+                        is String -> editor.putString(scoped(key), value)
+                        is Boolean -> editor.putBoolean(scoped(key), value)
+                        is Int -> editor.putInt(scoped(key), value)
+                        is Long -> editor.putLong(scoped(key), value)
+                        is Set<*> -> editor.putStringSet(scoped(key), value.filterIsInstance<String>().toSet())
+                    }
+                    editor.remove(key)
+                }
+            }
+            preferences.all.forEach { (key, value) ->
+                val revision = key.startsWith("workspace_revision_") || key.startsWith("agent_revision_")
+                val accountEntry = revision || key.startsWith("password_") ||
+                    key.startsWith("host_selected_agent_") || key.startsWith("sync_token_")
+                if (accountEntry) {
+                    val scopedKey = scoped(key)
+                    if (!preferences.contains(scopedKey)) {
+                        if (revision) {
+                            val number = (value as? Number)?.toInt() ?: (value as? String)?.toIntOrNull()
+                            if (number != null) editor.putInt(scopedKey, number)
+                        } else if (value is String) {
+                            editor.putString(scopedKey, value)
+                        }
+                    }
+                    editor.remove(key)
+                }
+            }
+            // Preserve only the currently authenticated account's remembered password.
+            if (username.isNotBlank()) {
+                preferences.getString("sync_password", null)?.let { editor.putString("sync_password_${accountKey()}", it) }
+            }
+            editor.remove("sync_password").putBoolean(migrationMarker, true).apply()
+        }
+    }
+
     fun sshPublicKey(): String? = preferences.getString("ssh_public_key", null)
 
     fun loadWechatFriendOpenIdMappings(): List<WechatFriendOpenIdMapping> = runCatching {
-        val stored = preferences.getString("wechat_friend_openid_mappings", null).orEmpty()
+        val stored = preferences.getString(scoped("wechat_friend_openid_mappings"), null).orEmpty()
         if (stored.isBlank()) return emptyList()
         val serialized = when {
             stored.startsWith("enc:v1:") -> vault.decrypt(stored.removePrefix("enc:v1:"))
@@ -289,14 +356,14 @@ class LocalStore(context: Context) {
             }
         }.toString()
         val saved = preferences.edit()
-            .putString("wechat_friend_openid_mappings", "enc:v1:${vault.encrypt(serialized)}")
+            .putString(scoped("wechat_friend_openid_mappings"), "enc:v1:${vault.encrypt(serialized)}")
             .commit()
         check(saved) { "无法保存微信好友 OpenID 映射。" }
     }
 
     @Synchronized
     fun loadDownloadedFileRecords(): List<DownloadedFileRecord> = runCatching {
-        val stored = preferences.getString("downloaded_file_records", null).orEmpty()
+        val stored = preferences.getString(scoped("downloaded_file_records"), null).orEmpty()
         if (!stored.startsWith("enc:v1:")) return emptyList()
         val items = JSONArray(vault.decrypt(stored.removePrefix("enc:v1:")))
         (0 until items.length()).mapNotNull { index ->
@@ -336,7 +403,7 @@ class LocalStore(context: Context) {
             }
         }.toString()
         val saved = preferences.edit()
-            .putString("downloaded_file_records", "enc:v1:${vault.encrypt(serialized)}")
+            .putString(scoped("downloaded_file_records"), "enc:v1:${vault.encrypt(serialized)}")
             .commit()
         check(saved) { "无法保存下载记录。" }
     }
@@ -359,78 +426,83 @@ class LocalStore(context: Context) {
             }
         }.toString()
         val saved = preferences.edit()
-            .putString("downloaded_file_records", "enc:v1:${vault.encrypt(serialized)}")
+            .putString(scoped("downloaded_file_records"), "enc:v1:${vault.encrypt(serialized)}")
             .commit()
         check(saved) { "无法更新下载记录。" }
     }
 
-    fun loadDirtyWorkspaces(): Set<String> = preferences.getStringSet("dirty_workspaces", emptySet())?.toSet().orEmpty()
+    fun loadDirtyWorkspaces(): Set<String> = preferences.getStringSet(scoped("dirty_workspaces"), emptySet())?.toSet().orEmpty()
 
     fun saveDirtyWorkspaces(hostIds: Set<String>) {
-        preferences.edit().putStringSet("dirty_workspaces", hostIds.toSet()).apply()
+        preferences.edit().putStringSet(scoped("dirty_workspaces"), hostIds.toSet()).apply()
     }
 
-    fun loadDirtyHostProfiles(): Set<String> = preferences.getStringSet("dirty_host_profiles", emptySet())?.toSet().orEmpty()
+    fun loadDirtyHostProfiles(): Set<String> = preferences.getStringSet(scoped("dirty_host_profiles"), emptySet())?.toSet().orEmpty()
 
     fun saveDirtyHostProfiles(hostIds: Set<String>) {
-        preferences.edit().putStringSet("dirty_host_profiles", hostIds.toSet()).apply()
+        preferences.edit().putStringSet(scoped("dirty_host_profiles"), hostIds.toSet()).apply()
     }
 
-    fun loadHostSelectedAgent(hostId: String): String = preferences.getString("host_selected_agent_$hostId", "").orEmpty()
+    fun loadHostSelectedAgent(hostId: String): String = preferences.getString(scoped("host_selected_agent_$hostId"), "").orEmpty()
 
     fun saveHostSelectedAgent(hostId: String, agentId: String) {
-        preferences.edit().putString("host_selected_agent_$hostId", agentId).apply()
+        preferences.edit().putString(scoped("host_selected_agent_$hostId"), agentId).apply()
     }
 
-    fun loadWorkspaceRevision(identity: String): Int = preferences.getInt("workspace_revision_$identity", -1)
+    private fun loadRevision(key: String): Int {
+        val value = preferences.all[scoped(key)]
+        return (value as? Number)?.toInt() ?: (value as? String)?.toIntOrNull() ?: -1
+    }
+
+    fun loadWorkspaceRevision(identity: String): Int = loadRevision("workspace_revision_$identity")
     fun saveWorkspaceRevision(identity: String, revision: Int) {
-        preferences.edit().putInt("workspace_revision_$identity", revision).apply()
+        preferences.edit().putInt(scoped("workspace_revision_$identity"), revision).apply()
     }
 
-    fun loadAgentRevision(identity: String): Int = preferences.getInt("agent_revision_$identity", -1)
+    fun loadAgentRevision(identity: String): Int = loadRevision("agent_revision_$identity")
     fun saveAgentRevision(identity: String, revision: Int) {
-        preferences.edit().putInt("agent_revision_$identity", revision).apply()
+        preferences.edit().putInt(scoped("agent_revision_$identity"), revision).apply()
     }
 
     fun loadSyncUrl(): String {
-        preferences.getString("sync_url", null)?.let { return it }
-        val legacy = runCatching { JSONArray(preferences.getString("hosts", "[]")) }.getOrNull()
+        preferences.getString(scoped("sync_url"), null)?.let { return it }
+        val legacy = runCatching { JSONArray(preferences.getString(scoped("hosts"), "[]")) }.getOrNull()
         val value = (0 until (legacy?.length() ?: 0)).asSequence().mapNotNull { legacy?.optJSONObject(it)?.optString("sync_url") }.firstOrNull { it.isNotBlank() }
             ?: DEFAULT_SYNC_URL
-        preferences.edit().putString("sync_url", value).apply()
+        preferences.edit().putString(scoped("sync_url"), value).apply()
         return value
     }
     fun loadSyncToken(): String {
-        preferences.getString("sync_token", null)?.let { return vault.decrypt(it) }
-        val ids = runCatching { JSONArray(preferences.getString("hosts", "[]")) }.getOrNull()
+        preferences.getString(scoped("sync_token"), null)?.let { return vault.decrypt(it) }
+        val ids = runCatching { JSONArray(preferences.getString(scoped("hosts"), "[]")) }.getOrNull()
         val legacy = (0 until (ids?.length() ?: 0)).asSequence().mapNotNull { ids?.optJSONObject(it)?.optString("id") }
-            .map { vault.decrypt(preferences.getString("sync_token_$it", null)) }.firstOrNull { it.isNotBlank() }.orEmpty()
-        if (legacy.isNotBlank()) preferences.edit().putString("sync_token", vault.encrypt(legacy)).apply()
+            .map { vault.decrypt(preferences.getString(scoped("sync_token_$it"), null)) }.firstOrNull { it.isNotBlank() }.orEmpty()
+        if (legacy.isNotBlank()) preferences.edit().putString(scoped("sync_token"), vault.encrypt(legacy)).apply()
         return legacy
     }
     fun saveSyncSettings(url: String, token: String) {
-        preferences.edit().putString("sync_url", url.trim()).putString("sync_token", vault.encrypt(token)).apply()
+        preferences.edit().putString(scoped("sync_url"), url.trim()).putString(scoped("sync_token"), vault.encrypt(token)).apply()
     }
 
-    fun loadAutoSyncEnabled(): Boolean = preferences.getBoolean("auto_sync_enabled", true)
+    fun loadAutoSyncEnabled(): Boolean = preferences.getBoolean(scoped("auto_sync_enabled"), true)
     fun saveAutoSyncEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean("auto_sync_enabled", enabled).apply()
+        preferences.edit().putBoolean(scoped("auto_sync_enabled"), enabled).apply()
     }
 
-    fun loadOfflineMode(): Boolean = preferences.getBoolean("offline_mode", false)
+    fun loadOfflineMode(): Boolean = preferences.getBoolean(scoped("offline_mode"), false)
     fun saveOfflineMode(enabled: Boolean) {
-        preferences.edit().putBoolean("offline_mode", enabled).apply()
+        preferences.edit().putBoolean(scoped("offline_mode"), enabled).apply()
     }
 
-    fun loadSyncIntervalSeconds(): Int = preferences.getInt("sync_interval_seconds", 5).coerceIn(5, 300)
+    fun loadSyncIntervalSeconds(): Int = preferences.getInt(scoped("sync_interval_seconds"), 5).coerceIn(5, 300)
     fun saveSyncIntervalSeconds(seconds: Int) {
-        preferences.edit().putInt("sync_interval_seconds", seconds.coerceIn(5, 300)).apply()
+        preferences.edit().putInt(scoped("sync_interval_seconds"), seconds.coerceIn(5, 300)).apply()
     }
 
     @Synchronized
     fun enqueueSessionSync(task: TerminalTask, method: String, item: JSONObject? = null) {
         require(method == "PUT" || method == "DELETE")
-        val current = runCatching { JSONArray(preferences.getString("pending_session_sync", "[]")) }.getOrDefault(JSONArray())
+        val current = runCatching { JSONArray(preferences.getString(scoped("pending_session_sync"), "[]")) }.getOrDefault(JSONArray())
         val account = loadSyncUsername().trim().lowercase()
         val sessionId = task.id.replace("-", "")
         val retained = (0 until current.length()).mapNotNull { current.optJSONObject(it) }
@@ -450,18 +522,18 @@ class LocalStore(context: Context) {
             .put("session_id", sessionId)
             .put("method", method)
             .put("item", item))
-        check(preferences.edit().putString("pending_session_sync", updated.toString()).commit()) { "无法保存待同步会话变更" }
+        check(preferences.edit().putString(scoped("pending_session_sync"), updated.toString()).commit()) { "无法保存待同步会话变更" }
     }
 
     @Synchronized
     fun loadPendingSessionSync(accountName: String, host: HostProfile): List<JSONObject> {
         val account = accountName.trim().lowercase()
-        val current = runCatching { JSONArray(preferences.getString("pending_session_sync", "[]")) }.getOrDefault(JSONArray())
+        val current = runCatching { JSONArray(preferences.getString(scoped("pending_session_sync"), "[]")) }.getOrDefault(JSONArray())
         return (0 until current.length()).mapNotNull { current.optJSONObject(it) }
             .filter { pending ->
                 pending.optString("host_id") == host.id &&
                     pending.optString("username") == host.username &&
-                    pending.optString("account").lowercase() in setOf("", account)
+                    pending.optString("account").trim().lowercase() == account
             }
             .map { JSONObject(it.toString()) }
     }
@@ -469,20 +541,20 @@ class LocalStore(context: Context) {
     @Synchronized
     fun clearPendingSessionSync(mutationIds: Set<String>) {
         if (mutationIds.isEmpty()) return
-        val current = runCatching { JSONArray(preferences.getString("pending_session_sync", "[]")) }.getOrDefault(JSONArray())
+        val current = runCatching { JSONArray(preferences.getString(scoped("pending_session_sync"), "[]")) }.getOrDefault(JSONArray())
         val updated = JSONArray()
         var changed = false
         for (index in 0 until current.length()) {
             val item = current.optJSONObject(index) ?: continue
             if (item.optString("mutation_id") in mutationIds) changed = true else updated.put(item)
         }
-        if (changed) check(preferences.edit().putString("pending_session_sync", updated.toString()).commit()) { "无法清理已同步会话变更" }
+        if (changed) check(preferences.edit().putString(scoped("pending_session_sync"), updated.toString()).commit()) { "无法清理已同步会话变更" }
     }
 
     @Synchronized
     fun remapPendingSessionSyncHostIds(remaps: Map<String, String>) {
         if (remaps.isEmpty()) return
-        val current = runCatching { JSONArray(preferences.getString("pending_session_sync", "[]")) }.getOrDefault(JSONArray())
+        val current = runCatching { JSONArray(preferences.getString(scoped("pending_session_sync"), "[]")) }.getOrDefault(JSONArray())
         val updated = JSONArray()
         var changed = false
         for (index in 0 until current.length()) {
@@ -495,14 +567,15 @@ class LocalStore(context: Context) {
             }
             updated.put(item)
         }
-        if (changed) check(preferences.edit().putString("pending_session_sync", updated.toString()).commit()) { "无法更新待同步会话主机标识" }
+        if (changed) check(preferences.edit().putString(scoped("pending_session_sync"), updated.toString()).commit()) { "无法更新待同步会话主机标识" }
     }
 
     fun loadSyncUsername(): String = preferences.getString("sync_username", "").orEmpty()
-    fun loadSyncPassword(): String = vault.decrypt(preferences.getString("sync_password", null))
+    fun loadSyncPassword(): String = vault.decrypt(preferences.getString("sync_password_${accountKey()}", null))
     fun saveSyncCredentials(username: String, password: String, remember: Boolean) {
+        val targetAccountKey = accountKeyFor(username)
         val editor = preferences.edit().putString("sync_username", username.trim())
-        if (remember) editor.putString("sync_password", vault.encrypt(password)) else editor.remove("sync_password")
+        if (remember) editor.putString("sync_password_${targetAccountKey}", vault.encrypt(password)) else editor.remove("sync_password_${targetAccountKey}")
         editor.apply()
     }
 
@@ -532,7 +605,7 @@ class LocalStore(context: Context) {
     }
 
     fun loadHosts(): List<HostProfile> = runCatching {
-        val items = JSONArray(preferences.getString("hosts", "[]"))
+        val items = JSONArray(preferences.getString(scoped("hosts"), "[]"))
         (0 until items.length()).map { index ->
             val item = items.getJSONObject(index)
             val dirs = item.optJSONArray("directories") ?: JSONArray()
@@ -561,7 +634,7 @@ class LocalStore(context: Context) {
             HostProfile(
                 id = item.getString("id"), name = item.getString("name"), address = item.optString("external_address", item.getString("address")),
                 port = port, username = item.getString("username"),
-                password = vault.decrypt(preferences.getString("password_${item.getString("id")}", null)),
+                password = vault.decrypt(preferences.getString(scoped("password_${item.getString("id")}"), null)),
                 icon = item.optString("icon", "⌘"), directories = directories,
                 syncFingerprint = item.optString("sync_fingerprint", ""),
                 syncId = item.optString("sync_id", ""),
@@ -578,11 +651,11 @@ class LocalStore(context: Context) {
     }.getOrDefault(emptyList())
 
     fun loadHostPassword(hostId: String): String = runCatching {
-        vault.decrypt(preferences.getString("password_$hostId", null))
+        vault.decrypt(preferences.getString(scoped("password_$hostId"), null))
     }.getOrDefault("")
 
     fun removeHostPassword(hostId: String) {
-        preferences.edit().remove("password_$hostId").apply()
+        preferences.edit().remove(scoped("password_$hostId")).apply()
     }
 
     fun saveHosts(hosts: List<HostProfile>) {
@@ -608,18 +681,18 @@ class LocalStore(context: Context) {
             root.put(hostObj)
             val effectivePassword = host.password.ifBlank { existingPasswords[host.id].orEmpty().ifBlank { loadHostPassword(host.id) } }
             if (effectivePassword.isNotBlank()) {
-                preferences.edit().putString("password_${host.id}", vault.encrypt(effectivePassword)).apply()
+                preferences.edit().putString(scoped("password_${host.id}"), vault.encrypt(effectivePassword)).apply()
             }
         }
         if (hosts.isNotEmpty()) {
-            (existingPasswords.keys - hosts.map { it.id }.toSet()).forEach { preferences.edit().remove("password_$it").apply() }
+            (existingPasswords.keys - hosts.map { it.id }.toSet()).forEach { preferences.edit().remove(scoped("password_$it")).apply() }
         }
-        preferences.edit().putString("hosts", root.toString()).apply()
+        preferences.edit().putString(scoped("hosts"), root.toString()).apply()
     }
 
     fun loadAgents(): List<AgentPreset> {
         var agents = runCatching {
-            val items = JSONArray(preferences.getString("agents", null) ?: "")
+            val items = JSONArray(preferences.getString(scoped("agents"), null) ?: "")
             (0 until items.length()).map { items.getJSONObject(it).let { a -> AgentPreset(a.getString("id"), a.getString("name"), a.getString("command"), a.optString("icon", "✳")) } }
         }.getOrElse {
             listOf(
@@ -629,8 +702,8 @@ class LocalStore(context: Context) {
                 AgentPreset("shell", "Shell", "bash -l", "brand:shell"),
             )
         }
-        val addAntigravity = !preferences.getBoolean("antigravity_preset_migrated", false)
-        val removeDefaultClaude = !preferences.getBoolean("claude_default_removed", false)
+        val addAntigravity = !preferences.getBoolean(scoped("antigravity_preset_migrated"), false)
+        val removeDefaultClaude = !preferences.getBoolean(scoped("claude_default_removed"), false)
         if (addAntigravity || removeDefaultClaude) {
             if (addAntigravity && agents.none { it.id == "antigravity" || it.command.trim() == "agy" }) {
                 agents = agents + AgentPreset("antigravity", "Antigravity", "agy", "🚀")
@@ -639,8 +712,8 @@ class LocalStore(context: Context) {
                 agents = agents.filterNot { it == AgentPreset("claude", "Claude Code", "claude", "◈") }
             }
             saveAgents(agents)
-            preferences.edit().putBoolean("antigravity_preset_migrated", true)
-                .putBoolean("claude_default_removed", true).apply()
+            preferences.edit().putBoolean(scoped("antigravity_preset_migrated"), true)
+                .putBoolean(scoped("claude_default_removed"), true).apply()
         }
         return agents
     }
@@ -648,156 +721,169 @@ class LocalStore(context: Context) {
     fun saveAgents(agents: List<AgentPreset>) {
         val array = JSONArray()
         agents.forEach { array.put(JSONObject().put("id", it.id).put("name", it.name).put("command", it.command).put("icon", it.icon)) }
-        preferences.edit().putString("agents", array.toString()).apply()
+        preferences.edit().putString(scoped("agents"), array.toString()).apply()
     }
 
-    fun loadAutoEnterEnabled(): Boolean = preferences.getBoolean("auto_enter_enabled", false)
+    fun loadAutoEnterEnabled(): Boolean = preferences.getBoolean(scoped("auto_enter_enabled"), false)
 
     fun saveAutoEnterEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean("auto_enter_enabled", enabled).apply()
+        preferences.edit().putBoolean(scoped("auto_enter_enabled"), enabled).apply()
     }
 
-    fun loadAutoEnterDelaySeconds(): Int = preferences.getInt("auto_enter_delay_seconds", 3).coerceIn(1, 30)
+    fun loadAutoEnterDelaySeconds(): Int = preferences.getInt(scoped("auto_enter_delay_seconds"), 3).coerceIn(1, 30)
 
     fun saveAutoEnterDelaySeconds(seconds: Int) {
-        preferences.edit().putInt("auto_enter_delay_seconds", seconds.coerceIn(1, 30)).apply()
+        preferences.edit().putInt(scoped("auto_enter_delay_seconds"), seconds.coerceIn(1, 30)).apply()
     }
 
-    fun loadJarvisStallRingtoneUri(): String? = preferences.getString("jarvis_stall_ringtone_uri", null)
+    fun loadJarvisStallRingtoneUri(): String? = preferences.getString(scoped("jarvis_stall_ringtone_uri"), null)
 
     fun saveJarvisStallRingtoneUri(uri: String?) {
         val editor = preferences.edit()
-        if (uri.isNullOrBlank()) editor.remove("jarvis_stall_ringtone_uri")
-        else editor.putString("jarvis_stall_ringtone_uri", uri)
+        if (uri.isNullOrBlank()) editor.remove(scoped("jarvis_stall_ringtone_uri"))
+        else editor.putString(scoped("jarvis_stall_ringtone_uri"), uri)
         editor.apply()
     }
 
-    fun loadJarvisWatchAutoConfirmEnabled(): Boolean = preferences.getBoolean("jarvis_watch_auto_confirm_enabled", true)
+    internal fun loadJarvisSpeakerProfile(key: String = scoped("jarvis_speaker_profile")): FloatArray? = runCatching {
+        vault.decrypt(preferences.getString(key, null))
+            .split(',').map(String::toFloat).toFloatArray()
+            .takeIf { samples -> samples.isNotEmpty() && samples.all(Float::isFinite) }
+    }.getOrNull()
 
-    fun saveJarvisWatchAutoConfirmEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean("jarvis_watch_auto_confirm_enabled", enabled).apply()
+    internal fun saveJarvisSpeakerProfile(profile: FloatArray?, key: String = scoped("jarvis_speaker_profile")) {
+        val editor = preferences.edit()
+        if (profile == null) editor.remove(key)
+        else editor.putString(key, vault.encrypt(profile.joinToString(",")))
+        editor.apply()
     }
 
-    fun loadQuotaIntervalSeconds(): Int = preferences.getInt("agent_quota_interval_seconds", 60).coerceIn(15, 300)
+    fun loadJarvisWatchSpeakEnabled(): Boolean = preferences.getBoolean(scoped("jarvis_watch_speak_enabled"), true)
+
+    fun saveJarvisWatchSpeakEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean(scoped("jarvis_watch_speak_enabled"), enabled).apply()
+    }
+
+    fun loadQuotaIntervalSeconds(): Int = preferences.getInt(scoped("agent_quota_interval_seconds"), 60).coerceIn(15, 300)
 
     fun saveQuotaIntervalSeconds(seconds: Int) {
-        preferences.edit().putInt("agent_quota_interval_seconds", seconds.coerceIn(15, 300)).apply()
+        preferences.edit().putInt(scoped("agent_quota_interval_seconds"), seconds.coerceIn(15, 300)).apply()
     }
 
-    fun loadDeviceLayoutMode(): String = preferences.getString("device_layout_mode", "auto").orEmpty().ifBlank { "auto" }
+    fun loadDeviceLayoutMode(): String = preferences.getString(scoped("device_layout_mode"), "auto").orEmpty().ifBlank { "auto" }
 
     fun saveDeviceLayoutMode(mode: String) {
-        preferences.edit().putString("device_layout_mode", mode.trim().lowercase()).apply()
+        preferences.edit().putString(scoped("device_layout_mode"), mode.trim().lowercase()).apply()
     }
 
-    fun loadTiledMode(): Boolean = preferences.getBoolean("tiled_mode", true)
+    fun loadTiledMode(): Boolean = preferences.getBoolean(scoped("tiled_mode"), true)
 
-    fun loadJarvisEnabled(): Boolean = preferences.getBoolean("jarvis_enabled", true)
-    fun saveJarvisEnabled(enabled: Boolean) = preferences.edit().putBoolean("jarvis_enabled", enabled).apply()
+    fun loadJarvisEnabled(): Boolean = preferences.getBoolean(scoped("jarvis_enabled"), true)
+    fun saveJarvisEnabled(enabled: Boolean) = preferences.edit().putBoolean(scoped("jarvis_enabled"), enabled).apply()
 
-    fun loadJarvisWakeWord(): String = preferences.getString("jarvis_wake_word", "贾维斯") ?: "贾维斯"
-    fun saveJarvisWakeWord(word: String) = preferences.edit().putString("jarvis_wake_word", word).apply()
+    fun loadJarvisWakeWord(): String = preferences.getString(scoped("jarvis_wake_word"), "贾维斯") ?: "贾维斯"
+    fun saveJarvisWakeWord(word: String) = preferences.edit().putString(scoped("jarvis_wake_word"), word).apply()
 
-    fun loadJarvisAutoConfirm(): Boolean = preferences.getBoolean("jarvis_auto_confirm", true)
-    fun saveJarvisAutoConfirm(enabled: Boolean) = preferences.edit().putBoolean("jarvis_auto_confirm", enabled).apply()
+    fun loadJarvisAutoConfirm(): Boolean = preferences.getBoolean(scoped("jarvis_auto_confirm"), true)
+    fun saveJarvisAutoConfirm(enabled: Boolean) = preferences.edit().putBoolean(scoped("jarvis_auto_confirm"), enabled).apply()
 
-    fun loadJarvisNotifyFinished(): Boolean = preferences.getBoolean("jarvis_notify_finished", true)
-    fun saveJarvisNotifyFinished(enabled: Boolean) = preferences.edit().putBoolean("jarvis_notify_finished", enabled).apply()
+    fun loadJarvisNotifyFinished(): Boolean = preferences.getBoolean(scoped("jarvis_notify_finished"), true)
+    fun saveJarvisNotifyFinished(enabled: Boolean) = preferences.edit().putBoolean(scoped("jarvis_notify_finished"), enabled).apply()
 
-    fun loadJarvisBluetoothSco(): Boolean = preferences.getBoolean("jarvis_sco_enabled", true)
-    fun saveJarvisBluetoothSco(enabled: Boolean) = preferences.edit().putBoolean("jarvis_sco_enabled", enabled).apply()
+    fun loadJarvisBluetoothSco(): Boolean = preferences.getBoolean(scoped("jarvis_sco_enabled"), true)
+    fun saveJarvisBluetoothSco(enabled: Boolean) = preferences.edit().putBoolean(scoped("jarvis_sco_enabled"), enabled).apply()
 
-    fun loadJarvisAsrMode(): String = preferences.getString("jarvis_asr_mode", "offline") ?: "offline"
-    fun saveJarvisAsrMode(mode: String) = preferences.edit().putString("jarvis_asr_mode", mode).apply()
+    fun loadJarvisAsrMode(): String = preferences.getString(scoped("jarvis_asr_mode"), "offline") ?: "offline"
+    fun saveJarvisAsrMode(mode: String) = preferences.edit().putString(scoped("jarvis_asr_mode"), mode).apply()
 
-    fun loadJarvisTargetHostId(): String = preferences.getString("jarvis_target_host_id", "") ?: ""
-    fun saveJarvisTargetHostId(hostId: String) = preferences.edit().putString("jarvis_target_host_id", hostId).apply()
+    fun loadJarvisTargetHostId(): String = preferences.getString(scoped("jarvis_target_host_id"), "") ?: ""
+    fun saveJarvisTargetHostId(hostId: String) = preferences.edit().putString(scoped("jarvis_target_host_id"), hostId).apply()
 
-    fun loadJarvisTargetAgentCommand(): String = preferences.getString("jarvis_target_agent_command", "") ?: ""
-    fun saveJarvisTargetAgentCommand(cmd: String) = preferences.edit().putString("jarvis_target_agent_command", cmd).apply()
+    fun loadJarvisTargetAgentCommand(): String = preferences.getString(scoped("jarvis_target_agent_command"), "") ?: ""
+    fun saveJarvisTargetAgentCommand(cmd: String) = preferences.edit().putString(scoped("jarvis_target_agent_command"), cmd).apply()
 
-    fun loadJarvisModel(): String = preferences.getString("jarvis_model", "Gemini 3.8 Flash") ?: "Gemini 3.8 Flash"
-    fun saveJarvisModel(model: String) = preferences.edit().putString("jarvis_model", model).apply()
+    fun loadJarvisModel(): String = preferences.getString(scoped("jarvis_model"), "Gemini 3.8 Flash") ?: "Gemini 3.8 Flash"
+    fun saveJarvisModel(model: String) = preferences.edit().putString(scoped("jarvis_model"), model).apply()
 
-    fun loadJarvisEffort(): String = preferences.getString("jarvis_effort", "low") ?: "low"
-    fun saveJarvisEffort(effort: String) = preferences.edit().putString("jarvis_effort", effort).apply()
+    fun loadJarvisEffort(): String = preferences.getString(scoped("jarvis_effort"), "low") ?: "low"
+    fun saveJarvisEffort(effort: String) = preferences.edit().putString(scoped("jarvis_effort"), effort).apply()
 
-    fun loadJarvisUsesModelApi(): Boolean = preferences.getBoolean("jarvis_model_api_enabled", false)
+    fun loadJarvisUsesModelApi(): Boolean = preferences.getBoolean(scoped("jarvis_model_api_enabled"), false)
     fun saveJarvisUsesModelApi(enabled: Boolean) =
-        preferences.edit().putBoolean("jarvis_model_api_enabled", enabled).apply()
+        preferences.edit().putBoolean(scoped("jarvis_model_api_enabled"), enabled).apply()
 
     fun loadJarvisModelApiUrl(): String =
-        preferences.getString("jarvis_model_api_url", null) ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_URL
+        preferences.getString(scoped("jarvis_model_api_url"), null) ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_URL
 
     fun loadJarvisModelApiName(): String =
-        preferences.getString("jarvis_model_api_name", null) ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_NAME
+        preferences.getString(scoped("jarvis_model_api_name"), null) ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_NAME
 
-    fun hasJarvisModelApiKey(): Boolean = preferences.contains("jarvis_model_api_key")
+    fun hasJarvisModelApiKey(): Boolean = preferences.contains(scoped("jarvis_model_api_key"))
 
     internal class ModelApiSettings(val url: String, val model: String, val key: String)
 
     internal fun loadJarvisModelApiSettings(): ModelApiSettings {
         val values = preferences.all
         return ModelApiSettings(
-            values["jarvis_model_api_url"] as? String ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_URL,
-            values["jarvis_model_api_name"] as? String ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_NAME,
-            vault.decrypt(values["jarvis_model_api_key"] as? String)
+            values[scoped("jarvis_model_api_url")] as? String ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_URL,
+            values[scoped("jarvis_model_api_name")] as? String ?: dev.remote.terminal.jarvis.model.DEFAULT_MODEL_API_NAME,
+            vault.decrypt(values[scoped("jarvis_model_api_key")] as? String)
         )
     }
 
     fun saveJarvisModelApi(url: String, model: String, key: String) {
         val encrypted = vault.encrypt(key)
         val saved = preferences.edit()
-            .putString("jarvis_model_api_url", url)
-            .putString("jarvis_model_api_name", model)
-            .putString("jarvis_model_api_key", encrypted)
+            .putString(scoped("jarvis_model_api_url"), url)
+            .putString(scoped("jarvis_model_api_name"), model)
+            .putString(scoped("jarvis_model_api_key"), encrypted)
             .commit()
         check(saved) { "Could not persist model API settings" }
     }
 
-    fun clearJarvisModelApiKey() = preferences.edit().remove("jarvis_model_api_key").apply()
+    fun clearJarvisModelApiKey() = preferences.edit().remove(scoped("jarvis_model_api_key")).apply()
 
-    fun loadJarvisCloudAsrEnabled(): Boolean = preferences.getBoolean("jarvis_cloud_asr_enabled", false)
-    fun saveJarvisCloudAsrEnabled(enabled: Boolean) = preferences.edit().putBoolean("jarvis_cloud_asr_enabled", enabled).apply()
+    fun loadJarvisCloudAsrEnabled(): Boolean = preferences.getBoolean(scoped("jarvis_cloud_asr_enabled"), false)
+    fun saveJarvisCloudAsrEnabled(enabled: Boolean) = preferences.edit().putBoolean(scoped("jarvis_cloud_asr_enabled"), enabled).apply()
 
     fun loadJarvisCloudAsrUrl(): String =
-        preferences.getString("jarvis_cloud_asr_url", null) ?: "https://api.siliconflow.cn"
+        preferences.getString(scoped("jarvis_cloud_asr_url"), null) ?: "https://api.siliconflow.cn"
 
     fun loadJarvisCloudAsrModel(): String =
-        preferences.getString("jarvis_cloud_asr_model", null) ?: "FunAudioLLM/SenseVoiceSmall"
+        preferences.getString(scoped("jarvis_cloud_asr_model"), null) ?: "FunAudioLLM/SenseVoiceSmall"
 
-    fun hasJarvisCloudAsrKey(): Boolean = preferences.contains("jarvis_cloud_asr_key")
+    fun hasJarvisCloudAsrKey(): Boolean = preferences.contains(scoped("jarvis_cloud_asr_key"))
 
     fun loadJarvisCloudAsrKey(): String =
-        vault.decrypt(preferences.getString("jarvis_cloud_asr_key", null))
+        vault.decrypt(preferences.getString(scoped("jarvis_cloud_asr_key"), null))
 
     fun saveJarvisCloudAsr(url: String, model: String, key: String) {
         val editor = preferences.edit()
-            .putString("jarvis_cloud_asr_url", url.trim())
-            .putString("jarvis_cloud_asr_model", model.trim())
+            .putString(scoped("jarvis_cloud_asr_url"), url.trim())
+            .putString(scoped("jarvis_cloud_asr_model"), model.trim())
         if (key.isNotBlank()) {
-            editor.putString("jarvis_cloud_asr_key", vault.encrypt(key.trim()))
+            editor.putString(scoped("jarvis_cloud_asr_key"), vault.encrypt(key.trim()))
         }
         check(editor.commit()) { "Could not persist cloud ASR settings" }
     }
 
-    fun clearJarvisCloudAsrKey() = preferences.edit().remove("jarvis_cloud_asr_key").apply()
+    fun clearJarvisCloudAsrKey() = preferences.edit().remove(scoped("jarvis_cloud_asr_key")).apply()
 
     fun saveTiledMode(tiled: Boolean) {
-        preferences.edit().putBoolean("tiled_mode", tiled).apply()
+        preferences.edit().putBoolean(scoped("tiled_mode"), tiled).apply()
     }
 
     fun isHostKeyTrusted(address: String, port: Int, fingerprint: String): Boolean =
-        preferences.getStringSet("trusted_host_keys", emptySet()).orEmpty().contains("$address:$port|$fingerprint")
+        preferences.getStringSet(scoped("trusted_host_keys"), emptySet()).orEmpty().contains("$address:$port|$fingerprint")
 
     fun trustHostKey(address: String, port: Int, fingerprint: String) {
-        val keys = preferences.getStringSet("trusted_host_keys", emptySet()).orEmpty().toMutableSet()
+        val keys = preferences.getStringSet(scoped("trusted_host_keys"), emptySet()).orEmpty().toMutableSet()
         keys += "$address:$port|$fingerprint"
-        preferences.edit().putStringSet("trusted_host_keys", keys).apply()
+        preferences.edit().putStringSet(scoped("trusted_host_keys"), keys).apply()
     }
 
     private fun loadAllOperationLogs(): List<OperationLogEntry> = runCatching {
-        val raw = preferences.getString("operation_logs", null) ?: return emptyList()
+        val raw = preferences.getString(scoped("operation_logs"), null) ?: return emptyList()
         val array = JSONArray(raw)
         (0 until array.length()).map { index ->
             val obj = array.getJSONObject(index)
@@ -857,7 +943,7 @@ class LocalStore(context: Context) {
                     .put("title_source", entry.titleSource),
             )
         }
-        preferences.edit().putString("operation_logs", array.toString()).apply()
+        preferences.edit().putString(scoped("operation_logs"), array.toString()).apply()
     }
 
     fun appendOperationLog(entry: OperationLogEntry): List<OperationLogEntry> {
@@ -874,7 +960,7 @@ class LocalStore(context: Context) {
         val normalizedId = sessionId.replace("-", "").lowercase()
         val updatedAt = System.currentTimeMillis()
         val updated = loadAllOperationLogs().map { entry ->
-            if (entry.sessionId.replace("-", "").lowercase() == normalizedId) {
+            if (entry.account == loadSyncUsername().trim().lowercase() && entry.sessionId.replace("-", "").lowercase() == normalizedId) {
                 entry.copy(sessionName = title, titleSource = titleSource, updatedAt = updatedAt)
             } else entry
         }
