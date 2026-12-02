@@ -31,6 +31,7 @@ MEMORY_CATEGORIES = {"profile", "preference", "project", "decision", "goal", "en
 MEM0_DEFAULT_URL = "http://192.168.20.45:8888"
 READER_CONNECTIONS = {}
 READER_CONNECTIONS_LOCK = threading.RLock()
+READER_CREDENTIALS = {}
 READER_CONNECTION_TTL = 15 * 60
 
 
@@ -60,10 +61,10 @@ def reader_ssh_endpoints(host):
 
 def reader_ssh(connection, remote_command):
     username = connection["username"]
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", username):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", username):
         return 255, "SSH 用户名格式不支持"
-    password = connection.get("password", "")
     errors = []
+    password = connection.get("password", "")
     endpoints = connection["endpoints"]
     preferred = connection.get("preferred_endpoint", 0)
     order = list(range(len(endpoints)))
@@ -72,16 +73,18 @@ def reader_ssh(connection, remote_command):
         order.insert(0, preferred)
     for endpoint_index in order:
         address, port = endpoints[endpoint_index]
-        askpass_path = ""
         env = os.environ.copy()
+        askpass_path = ""
         args = [
             "ssh", "-T", "-p", str(port),
+            "-o", "ControlMaster=auto",
+            "-o", "ControlPath=" + connection["control_path"],
+            "-o", "ControlPersist=900",
             "-o", "ConnectTimeout=8",
             "-o", "ConnectionAttempts=1",
             "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "ServerAliveInterval=5",
-            "-o", "ServerAliveCountMax=1",
-            "-o", "NumberOfPasswordPrompts=1",
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3",
         ]
         if password:
             try:
@@ -95,7 +98,7 @@ def reader_ssh(connection, remote_command):
             env["SSH_ASKPASS_REQUIRE"] = "force"
             env["DISPLAY"] = "rdt-reader"
             env["RDT_READER_SSH_PASSWORD"] = password
-            args += ["-o", "BatchMode=no", "-o", "PreferredAuthentications=password,keyboard-interactive,publickey"]
+            args += ["-o", "BatchMode=no", "-o", "PreferredAuthentications=password,keyboard-interactive,publickey", "-o", "NumberOfPasswordPrompts=1"]
         else:
             args += ["-o", "BatchMode=yes"]
         args += [username + "@" + address, remote_command]
@@ -118,7 +121,7 @@ def reader_ssh(connection, remote_command):
             return 0, result.stdout.decode("utf-8", "replace")
         error_text = result.stderr.decode("utf-8", "replace")[-2048:]
         if "Permission denied" in error_text or "Authentication failed" in error_text:
-            errors.append("SSH 认证失败，请检查主机 SSH 密码或密钥")
+            errors.append("SSH 认证失败，请检查登录页填写的主机 SSH 密码")
         elif "RDT_SESSION_NOT_FOUND" in error_text:
             errors.append("这个共享 tmux 实例已不存在")
         elif "Could not resolve hostname" in error_text:
@@ -130,16 +133,58 @@ def reader_ssh(connection, remote_command):
     return 502, errors[-1] if errors else "SSH 连接失败"
 
 
+def reader_close_ssh(connection):
+    endpoint_index = connection.get("preferred_endpoint", 0)
+    if endpoint_index >= len(connection.get("endpoints", [])):
+        return
+    address, port = connection["endpoints"][endpoint_index]
+    try:
+        subprocess.run(
+            ["ssh", "-S", connection["control_path"], "-O", "exit", "-p", str(port),
+             "-o", "BatchMode=yes", connection["username"] + "@" + address],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=3, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        os.unlink(connection["control_path"])
+    except OSError:
+        pass
+
+
 def reader_connection_for(user_id, connection_id):
     now = time.time()
+    expired = []
     with READER_CONNECTIONS_LOCK:
         for old_id in [key for key, item in READER_CONNECTIONS.items() if item["expires_at"] < now]:
-            READER_CONNECTIONS.pop(old_id, None)
+            expired.append(READER_CONNECTIONS.pop(old_id, None))
         item = READER_CONNECTIONS.get(connection_id)
         if not item or item["user_id"] != user_id:
-            return None
-        item["expires_at"] = now + READER_CONNECTION_TTL
-        return item
+            result = None
+        else:
+            item["expires_at"] = now + READER_CONNECTION_TTL
+            result = item
+            credential = READER_CREDENTIALS.get(user_id)
+            if credential and credential["expires_at"] >= now:
+                credential["expires_at"] = now + READER_CONNECTION_TTL
+    for connection in expired:
+        if connection:
+            reader_close_ssh(connection)
+    return result
+
+
+def reader_credential_for(user_id):
+    now = time.time()
+    with READER_CONNECTIONS_LOCK:
+        credential = READER_CREDENTIALS.get(user_id)
+        if not credential:
+            return ""
+        if credential["expires_at"] < now:
+            READER_CREDENTIALS.pop(user_id, None)
+            return ""
+        credential["expires_at"] = now + READER_CONNECTION_TTL
+        return credential["password"]
 
 
 def call_mem0(method, path, payload=None):
@@ -818,8 +863,11 @@ def create_server(address, database, token=None):
                     with sqlite3.connect(database) as db:
                         db.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (hashlib.sha256(bearer.encode()).digest(),))
                 with READER_CONNECTIONS_LOCK:
-                    for connection_id in [key for key, item in READER_CONNECTIONS.items() if item["user_id"] == self.user_id]:
-                        READER_CONNECTIONS.pop(connection_id, None)
+                    dropped = [READER_CONNECTIONS.pop(connection_id) for connection_id in [key for key, item in READER_CONNECTIONS.items() if item["user_id"] == self.user_id]]
+                    READER_CREDENTIALS.pop(self.user_id, None)
+                for connection in dropped:
+                    with connection["io_lock"]:
+                        reader_close_ssh(connection)
                 return self.reply(200, {"logged_out": True})
             if path.startswith("/v1/reader/"):
                 if not self.authorized(): return
@@ -831,16 +879,26 @@ def create_server(address, database, token=None):
                 except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
                     return self.reply(400, {"error": "无效的终端请求"})
 
+                if path == "/v1/reader/ssh-password":
+                    password = data.get("password", "")
+                    if not isinstance(password, str) or len(password) > 1024 or "\x00" in password:
+                        return self.reply(400, {"error": "主机 SSH 密码无效"})
+                    with READER_CONNECTIONS_LOCK:
+                        if password:
+                            READER_CREDENTIALS[self.user_id] = {"password": password, "expires_at": time.time() + READER_CONNECTION_TTL}
+                        else:
+                            READER_CREDENTIALS.pop(self.user_id, None)
+                    return self.reply(200, {"stored_in_memory": bool(password), "expires_in": READER_CONNECTION_TTL})
+
                 if path == "/v1/reader/connect":
                     host_id = str(data.get("host_id", ""))
                     session_id = str(data.get("session_id", "")).replace("-", "").lower()
-                    password = data.get("ssh_password", "")
                     try:
                         target = reader_tmux_target(session_id)
                     except ValueError:
                         return self.reply(400, {"error": "无效的会话 ID"})
-                    if not host_id or len(host_id) > 256 or not isinstance(password, str) or len(password) > 1024 or "\x00" in password:
-                        return self.reply(400, {"error": "主机或 SSH 密码无效"})
+                    if not host_id or len(host_id) > 256:
+                        return self.reply(400, {"error": "主机无效"})
                     with sqlite3.connect(database) as db:
                         host_row = db.execute("SELECT payload FROM account_hosts WHERE user_id=? AND host_id=? AND deleted=0", (self.user_id, host_id)).fetchone()
                     if not host_row:
@@ -852,15 +910,19 @@ def create_server(address, database, token=None):
                     if not session_row:
                         return self.reply(404, {"error": "账号下没有这个主机或共享实例"})
                     try:
-                        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", username): raise ValueError()
+                        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", username): raise ValueError()
                         endpoints = reader_ssh_endpoints(host)
                     except ValueError as exc:
                         return self.reply(400, {"error": str(exc) or "主机 SSH 配置无效"})
                     now = time.time()
+                    expired = []
                     with READER_CONNECTIONS_LOCK:
                         for old_id in [key for key, item in READER_CONNECTIONS.items() if item["expires_at"] < now]:
-                            READER_CONNECTIONS.pop(old_id, None)
+                            expired.append(READER_CONNECTIONS.pop(old_id, None))
                         user_connections = sum(1 for item in READER_CONNECTIONS.values() if item["user_id"] == self.user_id)
+                    for old_connection in expired:
+                        if old_connection:
+                            reader_close_ssh(old_connection)
                     if user_connections >= 4:
                         return self.reply(429, {"error": "同时最多连接 4 个共享实例"})
                     connection = {
@@ -870,13 +932,15 @@ def create_server(address, database, token=None):
                         "username": username,
                         "endpoints": endpoints,
                         "preferred_endpoint": 0,
-                        "password": password,
+                        "password": reader_credential_for(self.user_id),
+                        "control_path": os.path.join(tempfile.gettempdir(), "rdt-" + secrets.token_hex(12)),
                         "expires_at": now + READER_CONNECTION_TTL,
                         "io_lock": threading.Lock(),
                     }
                     with connection["io_lock"]:
                         status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S -100 -t " + target)
                     if status != 0:
+                        reader_close_ssh(connection)
                         return self.reply(status, {"error": screen or "无法读取终端画面"})
                     connection_id = secrets.token_urlsafe(24)
                     with READER_CONNECTIONS_LOCK:
@@ -891,6 +955,11 @@ def create_server(address, database, token=None):
                         connection = READER_CONNECTIONS.get(connection_id)
                         if connection and connection["user_id"] == self.user_id:
                             READER_CONNECTIONS.pop(connection_id, None)
+                        else:
+                            connection = None
+                    if connection:
+                        with connection["io_lock"]:
+                            reader_close_ssh(connection)
                     return self.reply(200, {"disconnected": True})
                 if path == "/v1/reader/input":
                     connection = reader_connection_for(self.user_id, connection_id)

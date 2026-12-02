@@ -10,75 +10,44 @@
 </head>
 <body>
   <main class="page">
-    <header class="page-head">
-      <div>
-        <h1>共享会话</h1>
-        <p id="account-label" class="muted">登录账号后选择主机</p>
-      </div>
-      <button id="logout-button" class="plain-button" type="button" hidden>退出</button>
-    </header>
-
-    <section id="login-panel" class="panel login-panel" aria-labelledby="login-title">
+    <header id="login-head" class="login-head"><h1>共享会话</h1></header>
+    <section id="login-panel" class="login-panel" aria-labelledby="login-title">
       <h2 id="login-title">账号登录</h2>
+      <div id="resume-panel" class="resume-panel" hidden>
+        <p>已保存账号：<strong id="remembered-account"></strong></p>
+        <label for="resume-ssh-password">主机 SSH 密码（可留空）</label>
+        <input id="resume-ssh-password" type="password" autocomplete="off">
+        <button id="resume-button" class="action-button" type="button">进入会话</button>
+        <button id="change-login-button" class="plain-button" type="button">切换账号</button>
+      </div>
       <form id="login-form">
         <label for="username">账号</label>
         <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required>
         <label for="password">密码</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <label for="ssh-password">主机 SSH 密码（供各会话共用）</label>
+        <input id="ssh-password" name="ssh-password" type="password" autocomplete="off">
         <button class="action-button" type="submit">登录</button>
       </form>
       <p id="login-message" class="message" role="status"></p>
     </section>
 
-    <section id="reader-panel" hidden>
+    <section id="reader-panel" class="reader-panel" hidden>
       <div class="toolbar">
-        <label for="host-select">主机</label>
-        <select id="host-select"></select>
+        <select id="host-select" aria-label="主机"></select>
         <button id="refresh-button" class="plain-button" type="button">刷新</button>
+        <button id="fullscreen-button" class="plain-button" type="button">全屏</button>
       </div>
-
-      <nav id="session-tabs" class="session-tabs" aria-label="共享会话" role="tablist"></nav>
-      <p id="reader-message" class="message" role="status"></p>
-
-      <article id="session-view" class="session-view" hidden>
-        <h2 id="session-title"></h2>
-        <div class="session-meta">
-          <div><span class="meta-label">工作目录</span><code id="session-directory"></code></div>
-          <div><span class="meta-label">Agent</span><code id="session-agent"></code></div>
-          <div><span class="meta-label">实例 ID</span><code id="session-id"></code></div>
-        </div>
-        <section class="terminal-panel" aria-label="终端内容">
-          <h3>终端画面</h3>
-          <div id="connect-panel" class="connect-panel">
-            <p>连接到主机 SSH 后读取这个共享 tmux 实例。密码只在服务端内存中暂存，15 分钟无操作后过期；留空时尝试服务端已有的 SSH 密钥。</p>
-            <form id="connect-form" class="connect-form">
-              <label for="ssh-password">主机 SSH 密码（可留空）</label>
-              <input id="ssh-password" type="password" autocomplete="current-password">
-              <button id="connect-button" class="action-button" type="submit">连接会话</button>
-            </form>
-          </div>
-          <div id="connected-panel" hidden>
-            <div class="terminal-toolbar">
-              <span id="connection-status" class="muted">正在连接</span>
-              <button id="screen-refresh-button" class="plain-button" type="button">刷新画面</button>
-            </div>
-            <pre id="terminal-output" class="terminal-output" tabindex="0"></pre>
-            <form id="terminal-input-form" class="terminal-input-form">
-              <label for="terminal-input">发送到会话</label>
-              <input id="terminal-input" type="text" autocomplete="off" autocapitalize="off">
-              <button class="action-button" type="submit">发送并回车</button>
-            </form>
-            <div class="key-row" aria-label="常用按键">
-              <button type="button" data-key="ctrl_c">Ctrl-C</button>
-              <button type="button" data-key="up">↑</button>
-              <button type="button" data-key="down">↓</button>
-              <button type="button" data-key="tab">Tab</button>
-              <button type="button" data-key="escape">Esc</button>
-              <button type="button" data-key="enter">Enter</button>
-            </div>
-          </div>
-        </section>
-      </article>
+      <div class="session-strip">
+        <button id="tab-left" class="tab-arrow" type="button" aria-label="向左切换会话" hidden>‹</button>
+        <nav id="session-tabs" class="session-tabs" aria-label="会话" role="tablist"></nav>
+        <button id="tab-right" class="tab-arrow" type="button" aria-label="向右切换会话" hidden>›</button>
+      </div>
+      <p id="reader-message" class="message" role="status" hidden></p>
+      <pre id="terminal-output" class="terminal-output" aria-live="polite"></pre>
+      <form id="terminal-input-form" class="terminal-input-form">
+        <input id="terminal-input" type="text" autocomplete="off" autocapitalize="off" aria-label="会话输入" placeholder="输入并按回车发送">
+      </form>
     </section>
   </main>
 </body>

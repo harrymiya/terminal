@@ -3,29 +3,31 @@
 
   var tokenKey = "rdt-kindle-reader-token";
   var usernameKey = "rdt-kindle-reader-user";
+  var stateKey = "rdt-kindle-reader-state";
   var token = "";
   var username = "";
   var hosts = [];
   var sessions = [];
   var activeSessionId = "";
+  var activeHostId = "";
   var connectionId = "";
   var pollTimer = null;
   var lastScreen = null;
+  var connecting = false;
 
+  var loginHead = document.getElementById("login-head");
   var loginPanel = document.getElementById("login-panel");
+  var resumePanel = document.getElementById("resume-panel");
   var readerPanel = document.getElementById("reader-panel");
   var loginForm = document.getElementById("login-form");
   var loginMessage = document.getElementById("login-message");
   var readerMessage = document.getElementById("reader-message");
-  var accountLabel = document.getElementById("account-label");
-  var logoutButton = document.getElementById("logout-button");
   var hostSelect = document.getElementById("host-select");
   var tabs = document.getElementById("session-tabs");
-  var sessionView = document.getElementById("session-view");
-  var connectPanel = document.getElementById("connect-panel");
-  var connectedPanel = document.getElementById("connected-panel");
+  var tabLeft = document.getElementById("tab-left");
+  var tabRight = document.getElementById("tab-right");
   var terminalOutput = document.getElementById("terminal-output");
-  var connectionStatus = document.getElementById("connection-status");
+  var terminalInput = document.getElementById("terminal-input");
 
   function request(path, method, data) {
     var options = { method: method || "GET", headers: { "Accept": "application/json" } };
@@ -50,27 +52,54 @@
   }
 
   function showLogin(message) {
+    loginHead.hidden = false;
     loginPanel.hidden = false;
     readerPanel.hidden = true;
-    logoutButton.hidden = true;
-    accountLabel.textContent = "登录账号后选择主机";
+    resumePanel.hidden = true;
+    loginForm.hidden = false;
+    var savedUsername = username;
+    try { if (!savedUsername) savedUsername = localStorage.getItem(usernameKey) || ""; } catch (ignore) {}
+    document.getElementById("username").value = savedUsername;
     loginMessage.textContent = message || "";
+    loginMessage.hidden = !message;
+  }
+
+  function showResume(message) {
+    loginHead.hidden = false;
+    loginPanel.hidden = false;
+    readerPanel.hidden = true;
+    resumePanel.hidden = false;
+    loginForm.hidden = true;
+    document.getElementById("remembered-account").textContent = username;
+    loginMessage.textContent = message || "";
+    loginMessage.hidden = !message;
   }
 
   function showReader() {
+    loginHead.hidden = true;
     loginPanel.hidden = true;
     readerPanel.hidden = false;
-    logoutButton.hidden = false;
-    accountLabel.textContent = username ? "账号：" + username : "已登录";
   }
 
   function setMessage(target, text) {
     target.textContent = text || "";
+    target.hidden = !text;
   }
 
-  function clearSessionView() {
-    tabs.innerHTML = "";
-    sessionView.hidden = true;
+  function savedState() {
+    try { return JSON.parse(localStorage.getItem(stateKey) || "{}"); }
+    catch (ignore) { return {}; }
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(stateKey, JSON.stringify({
+        username: username,
+        host_id: activeHostId,
+        session_id: activeSessionId,
+        connection_id: connectionId
+      }));
+    } catch (ignore) {}
   }
 
   function stopConnection() {
@@ -81,36 +110,33 @@
       request("/v1/reader/disconnect", "POST", { id: connectionId }).catch(function () {});
       connectionId = "";
     }
-    connectPanel.hidden = false;
-    connectedPanel.hidden = true;
     terminalOutput.textContent = "";
+    saveState();
+  }
+
+  function updateTabArrows() {
+    var overflow = tabs.scrollWidth > tabs.clientWidth + 2;
+    tabLeft.hidden = !overflow || tabs.scrollLeft <= 1;
+    tabRight.hidden = !overflow || tabs.scrollLeft + tabs.clientWidth >= tabs.scrollWidth - 2;
+  }
+
+  function moveTabRow(direction) {
+    tabs.scrollLeft += direction * Math.max(70, Math.floor(tabs.clientWidth * 0.72));
+    updateTabArrows();
   }
 
   function sessionTitle(item) {
     return item.display_name || [item.directory_name, item.agent_name].filter(Boolean).join(" · ") || "未命名会话";
   }
 
-  function renderSession(item) {
-    if (!item) {
-      sessionView.hidden = true;
-      return;
-    }
-    document.getElementById("session-title").textContent = sessionTitle(item);
-    document.getElementById("session-directory").textContent = item.directory_path || "—";
-    document.getElementById("session-agent").textContent = item.agent_name || item.agent_command || "—";
-    document.getElementById("session-id").textContent = item.id || "—";
-    sessionView.hidden = false;
-    connectPanel.hidden = Boolean(connectionId);
-    connectedPanel.hidden = !connectionId;
-  }
-
   function renderTabs() {
-    clearSessionView();
+    tabs.innerHTML = "";
     if (!sessions.length) {
-      setMessage(readerMessage, "此主机没有共享会话实例。");
+      terminalOutput.textContent = "此主机没有共享会话。";
+      setMessage(readerMessage, "");
+      updateTabArrows();
       return;
     }
-    setMessage(readerMessage, "共 " + sessions.length + " 个共享实例");
     for (var i = 0; i < sessions.length; i += 1) {
       (function (item) {
         var button = document.createElement("button");
@@ -120,50 +146,82 @@
         button.textContent = sessionTitle(item);
         button.setAttribute("aria-selected", item.id === activeSessionId ? "true" : "false");
         button.addEventListener("click", function () {
-          if (activeSessionId !== item.id) stopConnection();
+          if (activeSessionId === item.id) return;
+          stopConnection();
           activeSessionId = item.id;
-          renderTabs();
+          saveState();
+          renderCurrentSession();
+          updateTabArrows();
         });
         tabs.appendChild(button);
       }(sessions[i]));
     }
-    var selected = null;
-    for (var j = 0; j < sessions.length; j += 1) {
-      if (sessions[j].id === activeSessionId) selected = sessions[j];
+    var selectedTab = null;
+    for (var j = 0; j < tabs.children.length; j += 1) {
+      if (tabs.children[j].getAttribute("aria-selected") === "true") selectedTab = tabs.children[j];
     }
-    if (!selected) {
-      selected = sessions[0];
-      activeSessionId = selected.id;
-      renderTabs();
-      return;
+    if (selectedTab) {
+      var tabStart = selectedTab.offsetLeft;
+      var tabEnd = tabStart + selectedTab.offsetWidth;
+      if (tabStart < tabs.scrollLeft) tabs.scrollLeft = tabStart;
+      else if (tabEnd > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = tabEnd - tabs.clientWidth;
     }
-    renderSession(selected);
+    updateTabArrows();
+  }
+
+  function renderCurrentSession() {
+    renderTabs();
+    terminalOutput.textContent = "正在连接会话…";
+    setMessage(readerMessage, "");
+    connectSession();
   }
 
   function loadSessions() {
-    stopConnection();
     var host = hosts[hostSelect.selectedIndex];
-    clearSessionView();
     if (!host) {
+      stopConnection();
       sessions = [];
-      setMessage(readerMessage, "账号下没有可用主机。");
+      tabs.innerHTML = "";
+      terminalOutput.textContent = "账号下没有可用主机。";
       return Promise.resolve();
     }
-    setMessage(readerMessage, "正在读取共享实例…");
+    if (activeHostId && activeHostId !== host.id) stopConnection();
+    activeHostId = host.id;
+    var previousSessionId = activeSessionId;
+    setMessage(readerMessage, "");
     var path = "/v1/hosts/" + encodeURIComponent(host.id) + "/users/" + encodeURIComponent(host.username || "") + "/sessions";
     return request(path).then(function (data) {
       sessions = Array.isArray(data.sessions) ? data.sessions : [];
-      activeSessionId = sessions.length ? sessions[0].id : "";
+      var state = savedState();
+      var selected = sessions.filter(function (item) { return item.id === previousSessionId; })[0];
+      if (!selected && state.username === username && state.host_id === host.id) {
+        selected = sessions.filter(function (item) { return item.id === state.session_id; })[0];
+      }
+      if (!selected) selected = sessions[0];
+      activeSessionId = selected ? selected.id : "";
+      if (previousSessionId && previousSessionId !== activeSessionId && connectionId) stopConnection();
+      if (!connectionId && state.username === username && state.host_id === host.id && state.session_id === activeSessionId) {
+        connectionId = state.connection_id || "";
+      }
+      saveState();
       renderTabs();
+      if (selected) {
+        if (connectionId) {
+          pollScreen();
+          startScreenPolling();
+        }
+        else renderCurrentSession();
+      } else {
+        terminalOutput.textContent = "此主机没有共享会话。";
+      }
     }).catch(function (error) {
       sessions = [];
-      clearSessionView();
       setMessage(readerMessage, error.message || "读取共享实例失败");
     });
   }
 
   function loadHosts() {
-    setMessage(readerMessage, "正在读取主机…");
+    setMessage(readerMessage, "");
     return request("/v1/hosts").then(function (data) {
       hosts = (Array.isArray(data.hosts) ? data.hosts : []).filter(function (host) {
         return host && !host.deleted;
@@ -179,10 +237,18 @@
         hostSelect.appendChild(option);
       }
       if (!hosts.length) {
-        clearSessionView();
-        setMessage(readerMessage, "账号下没有可用主机。");
+        stopConnection();
+        activeHostId = "";
+        activeSessionId = "";
+        tabs.innerHTML = "";
+        terminalOutput.textContent = "账号下没有可用主机。";
         return;
       }
+      var state = savedState();
+      var preferredHostId = activeHostId || (state.username === username ? state.host_id : "");
+      var preferredIndex = hosts.map(function (host) { return host.id; }).indexOf(preferredHostId);
+      hostSelect.selectedIndex = preferredIndex >= 0 ? preferredIndex : 0;
+      activeHostId = hosts[hostSelect.selectedIndex].id;
       return loadSessions();
     }).catch(function (error) {
       if (error.status === 401) {
@@ -204,10 +270,98 @@
     } catch (ignore) {}
   }
 
+  function currentSession() {
+    for (var i = 0; i < sessions.length; i += 1) {
+      if (sessions[i].id === activeSessionId) return sessions[i];
+    }
+    return null;
+  }
+
+  function showScreen(screen) {
+    var value = String(screen || "");
+    if (value !== lastScreen) {
+      terminalOutput.textContent = value || " ";
+      terminalOutput.scrollTop = terminalOutput.scrollHeight;
+      lastScreen = value;
+    }
+    setMessage(readerMessage, "");
+  }
+
+  function pollScreen() {
+    if (!connectionId) {
+      connectSession();
+      return;
+    }
+    request("/v1/reader/screen?id=" + encodeURIComponent(connectionId)).then(function (data) {
+      showScreen(data.screen);
+    }).catch(function (error) {
+      if (error.status === 410 || (error.status === 400 && error.message.indexOf("终端连接") >= 0)) {
+        connectionId = "";
+        saveState();
+        connectSession();
+      } else {
+        setMessage(readerMessage, error.message || "读取终端画面失败");
+      }
+    });
+  }
+
+  function startScreenPolling() {
+    if (!pollTimer) pollTimer = window.setInterval(pollScreen, 3000);
+  }
+
+  function connectSession() {
+    if (connecting || connectionId) return;
+    var host = hosts[hostSelect.selectedIndex];
+    var session = currentSession();
+    if (!host || !session) return;
+    connecting = true;
+    setMessage(readerMessage, "正在连接会话…");
+    request("/v1/reader/connect", "POST", {
+      host_id: host.id,
+      session_id: session.id
+    }).then(function (data) {
+      connectionId = data.id;
+      saveState();
+      showScreen(data.screen);
+    }).catch(function (error) {
+      setMessage(readerMessage, error.message || "连接失败");
+    }).then(function () {
+      connecting = false;
+      if (connectionId) startScreenPolling();
+    });
+  }
+
+  function toggleFullscreen() {
+    var nativeFullscreen = document.fullscreenElement === readerPanel || document.webkitFullscreenElement === readerPanel;
+    var isFullscreen = nativeFullscreen || readerPanel.classList.contains("reader-fullscreen");
+    if (isFullscreen) {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        var exitResult = document.exitFullscreen();
+        if (exitResult && exitResult.catch) exitResult.catch(function () {});
+      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+        document.webkitExitFullscreen();
+      }
+      readerPanel.classList.remove("reader-fullscreen");
+      document.getElementById("fullscreen-button").textContent = "全屏";
+      return;
+    }
+    readerPanel.classList.add("reader-fullscreen");
+    var requestFullscreen = readerPanel.requestFullscreen || readerPanel.webkitRequestFullscreen;
+    if (requestFullscreen) {
+      try {
+        var result = requestFullscreen.call(readerPanel);
+        if (result && result.catch) result.catch(function () {});
+      } catch (ignore) {}
+    }
+    document.getElementById("fullscreen-button").textContent = "退出全屏";
+  }
+
   loginForm.addEventListener("submit", function (event) {
     event.preventDefault();
     var userField = document.getElementById("username");
     var passwordField = document.getElementById("password");
+    var sshPasswordField = document.getElementById("ssh-password");
+    var sshPassword = sshPasswordField.value;
     setMessage(loginMessage, "正在登录…");
     request("/v1/auth/login", "POST", {
       username: userField.value,
@@ -220,128 +374,110 @@
         localStorage.setItem(usernameKey, username);
       } catch (ignore) {}
       passwordField.value = "";
-      showReader();
-      return loadHosts();
+      sshPasswordField.value = "";
+      var credentialSaved = sshPassword ? request("/v1/reader/ssh-password", "POST", { password: sshPassword }).catch(function (error) {
+        setMessage(loginMessage, error.message || "SSH 密码暂存失败");
+      }) : Promise.resolve();
+      return credentialSaved.then(function () {
+        showReader();
+        return loadHosts();
+      });
     }).catch(function (error) {
       setMessage(loginMessage, error.message || "登录失败");
     });
   });
 
-  hostSelect.addEventListener("change", loadSessions);
+  document.getElementById("resume-button").addEventListener("click", function () {
+    setMessage(loginMessage, "正在验证账号…");
+    var resumePassword = document.getElementById("resume-ssh-password").value;
+    var saveCredential = resumePassword ? request("/v1/reader/ssh-password", "POST", { password: resumePassword }) : Promise.resolve();
+    document.getElementById("resume-ssh-password").value = "";
+    saveCredential.then(function () { return request("/v1/auth/me"); }).then(function (data) {
+      username = data.username || username;
+      showReader();
+      return loadHosts();
+    }).catch(function (error) {
+      if (error.status === 401) {
+        token = "";
+        try { localStorage.removeItem(tokenKey); } catch (ignore) {}
+        showLogin("登录状态已过期，请重新登录。");
+      } else {
+        setMessage(loginMessage, error.message || "进入失败");
+      }
+    });
+  });
+
+  document.getElementById("change-login-button").addEventListener("click", function () {
+    resumePanel.hidden = true;
+    loginForm.hidden = false;
+    document.getElementById("username").value = username;
+    setMessage(loginMessage, "");
+  });
+
+  hostSelect.addEventListener("change", function () {
+    stopConnection();
+    activeHostId = hosts[hostSelect.selectedIndex] ? hosts[hostSelect.selectedIndex].id : "";
+    activeSessionId = "";
+    saveState();
+    loadSessions();
+  });
+
   document.getElementById("refresh-button").addEventListener("click", function () {
     loadHosts();
   });
 
-  logoutButton.addEventListener("click", function () {
-    stopConnection();
-    request("/v1/auth/logout", "POST", {}).catch(function () {}).then(function () {
-      forgetToken();
-      sessions = [];
-      hosts = [];
-      showLogin("");
-    });
+  tabLeft.addEventListener("click", function () { moveTabRow(-1); });
+  tabRight.addEventListener("click", function () { moveTabRow(1); });
+  tabs.addEventListener("scroll", updateTabArrows);
+  window.addEventListener("resize", updateTabArrows);
+
+  document.getElementById("fullscreen-button").addEventListener("click", toggleFullscreen);
+
+  document.addEventListener("fullscreenchange", function () {
+    var active = document.fullscreenElement === readerPanel || document.webkitFullscreenElement === readerPanel;
+    document.getElementById("fullscreen-button").textContent = active ? "退出全屏" : "全屏";
   });
 
-  function currentSession() {
-    for (var i = 0; i < sessions.length; i += 1) {
-      if (sessions[i].id === activeSessionId) return sessions[i];
-    }
-    return null;
-  }
-
-  function showScreen(screen) {
-    var value = String(screen || "");
-    if (value !== lastScreen) {
-      terminalOutput.textContent = value || "（终端当前没有输出）";
-      terminalOutput.scrollTop = terminalOutput.scrollHeight;
-      lastScreen = value;
-    }
-    connectionStatus.textContent = "已连接 · 自动刷新 10 秒";
-  }
-
-  function pollScreen() {
-    if (!connectionId) return;
-    request("/v1/reader/screen?id=" + encodeURIComponent(connectionId)).then(function (data) {
-      showScreen(data.screen);
-    }).catch(function (error) {
-      connectionStatus.textContent = error.message || "读取失败";
-      if (error.status === 410) {
-        stopConnection();
-        readerMessage.textContent = "连接过期，请重新连接会话。";
-      }
-    });
-  }
-
-  document.getElementById("connect-form").addEventListener("submit", function (event) {
-    event.preventDefault();
-    var host = hosts[hostSelect.selectedIndex];
-    var session = currentSession();
-    if (!host || !session) return;
-    var button = document.getElementById("connect-button");
-    var passwordField = document.getElementById("ssh-password");
-    button.disabled = true;
-    setMessage(readerMessage, "正在连接 SSH 并读取 tmux 画面…");
-    request("/v1/reader/connect", "POST", {
-      host_id: host.id,
-      session_id: session.id,
-      ssh_password: passwordField.value
-    }).then(function (data) {
-      connectionId = data.id;
-      passwordField.value = "";
-      connectPanel.hidden = true;
-      connectedPanel.hidden = false;
-      showScreen(data.screen);
-      setMessage(readerMessage, "已连接：" + sessionTitle(session));
-      pollTimer = window.setInterval(pollScreen, 10000);
-    }).catch(function (error) {
-      setMessage(readerMessage, error.message || "连接失败");
-    }).then(function () {
-      button.disabled = false;
-    });
+  document.addEventListener("webkitfullscreenchange", function () {
+    var active = document.webkitFullscreenElement === readerPanel;
+    document.getElementById("fullscreen-button").textContent = active ? "退出全屏" : "全屏";
   });
-
-  document.getElementById("screen-refresh-button").addEventListener("click", pollScreen);
 
   document.getElementById("terminal-input-form").addEventListener("submit", function (event) {
     event.preventDefault();
-    var field = document.getElementById("terminal-input");
-    if (!connectionId || !field.value) return;
-    var sentText = field.value;
-    request("/v1/reader/input", "POST", { id: connectionId, text: sentText, enter: true }).then(function () {
-      field.value = "";
-      connectionStatus.textContent = "已发送";
-      window.setTimeout(pollScreen, 500);
+    if (!terminalInput.value) return;
+    if (!connectionId) {
+      connectSession();
+      return;
+    }
+    var text = terminalInput.value;
+    request("/v1/reader/input", "POST", { id: connectionId, text: text, enter: true }).then(function () {
+      terminalInput.value = "";
+      window.setTimeout(pollScreen, 400);
     }).catch(function (error) {
-      connectionStatus.textContent = error.message || "发送失败";
+      setMessage(readerMessage, error.message || "发送输入失败");
     });
   });
 
-  var keyButtons = document.querySelectorAll("[data-key]");
-  for (var keyIndex = 0; keyIndex < keyButtons.length; keyIndex += 1) {
-    keyButtons[keyIndex].addEventListener("click", function () {
-      if (!connectionId) return;
-      request("/v1/reader/input", "POST", { id: connectionId, key: this.getAttribute("data-key") }).then(function () {
-        window.setTimeout(pollScreen, 500);
-      }).catch(function (error) {
-        connectionStatus.textContent = error.message || "发送按键失败";
-      });
-    });
-  }
+  terminalInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (terminalInput.form.requestSubmit) terminalInput.form.requestSubmit();
+      else terminalInput.form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    }
+  });
 
   try {
     token = localStorage.getItem(tokenKey) || "";
     username = localStorage.getItem(usernameKey) || "";
   } catch (ignore) {}
   if (token) {
-    showReader();
-    request("/v1/auth/me").then(function (data) {
-      username = data.username || username;
-      accountLabel.textContent = "账号：" + username;
-      return loadHosts();
-    }).catch(function () {
-      forgetToken();
-      showLogin("");
-    });
+    var initialState = savedState();
+    if (initialState.username === username) {
+      activeHostId = initialState.host_id || "";
+      activeSessionId = initialState.session_id || "";
+    }
+    showResume("");
   } else {
     showLogin("");
   }

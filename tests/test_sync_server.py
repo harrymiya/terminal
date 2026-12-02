@@ -79,9 +79,11 @@ class SyncServerTest(unittest.TestCase):
         endpoint = f"/v1/hosts/{host_id}/users/dev/sessions/{session_id}"
         self.assertEqual(self.request("PUT", endpoint, session)[0], 200)
 
-        with patch.object(sync_server, "reader_ssh", side_effect=[(0, "screen one"), (0, "screen two"), (0, "")]) as ssh:
+        self.assertEqual(self.request("POST", "/v1/reader/ssh-password", {"password": "ssh-secret"})[0], 200)
+        with patch.object(sync_server, "reader_ssh", side_effect=[(0, "screen one"), (0, "screen two"), (0, "")]) as ssh, \
+                patch.object(sync_server, "reader_close_ssh") as close_ssh:
             status, connected = self.request("POST", "/v1/reader/connect", {
-                "host_id": host_id, "session_id": session_id, "ssh_password": "ssh-secret",
+                "host_id": host_id, "session_id": session_id,
             })
             self.assertEqual(status, 200)
             self.assertEqual(connected["screen"], "screen one")
@@ -99,12 +101,15 @@ class SyncServerTest(unittest.TestCase):
             target = "rdt_" + session_id[:18]
             self.assertIn("tmux capture-pane", ssh.call_args_list[0].args[1])
             self.assertIn(target, ssh.call_args_list[0].args[1])
+            self.assertEqual(ssh.call_args_list[0].args[0]["password"], "ssh-secret")
             self.assertIn("tmux paste-buffer", ssh.call_args_list[2].args[1])
             self.assertIn("tmux send-keys -t " + target + " Enter", ssh.call_args_list[2].args[1])
 
             status, disconnected = self.request("POST", "/v1/reader/disconnect", {"id": connection_id})
             self.assertEqual(status, 200)
             self.assertTrue(disconnected["disconnected"])
+            close_ssh.assert_called_once()
+        sync_server.READER_CREDENTIALS.pop(1, None)
 
         conn = http.client.HTTPConnection(*self.server.server_address)
         conn.request("GET", "/reader/")

@@ -301,3 +301,214 @@ code {
     max-height: 58vh;
   }
 }
+
+/* Reader view: sparse controls and an unframed text area for e-ink. */
+.login-head {
+  margin-bottom: 18px;
+}
+
+.login-panel {
+  margin-top: 0;
+  border: 0;
+  padding: 0;
+}
+
+.reader-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 32px);
+}
+
+.reader-panel[hidden] {
+  display: none !important;
+}
+
+.toolbar {
+  flex: 0 0 auto;
+  justify-content: space-between;
+  padding: 0 0 6px;
+}
+
+.toolbar select {
+  width: 50%;
+  max-width: 50%;
+  flex: 0 1 50%;
+  min-height: 44px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar button {
+  border: 0;
+  background: transparent;
+}
+
+#refresh-button {
+  margin-left: auto;
+}
+
+.session-strip {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tab-arrow {
+  flex: 0 0 34px;
+  min-width: 34px;
+  min-height: 40px;
+  border: 0;
+  padding: 2px;
+  background: transparent;
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.session-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 42px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid #888;
+  padding: 0 0 4px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.session-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.session-tab,
+.session-tab[aria-selected="true"] {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 6px 10px;
+}
+
+.session-tab[aria-selected="true"] {
+  border-bottom-color: #111;
+}
+
+.terminal-output {
+  flex: 1 1 auto;
+  min-height: 45vh;
+  max-height: none;
+  border: 0;
+  padding: 8px 2px;
+}
+
+.terminal-input-form {
+  flex: 0 0 auto;
+  display: block;
+  border-top: 1px solid #888;
+  padding-top: 6px;
+}
+
+#terminal-input {
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  padding: 8px 4px;
+}
+
+.reader-fullscreen {
+  position: fixed;
+  z-index: 10;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  min-height: 100vh;
+  padding: 8px;
+  background: #fff;
+}
+
+.reader-panel:fullscreen {
+  width: 100%;
+  height: 100vh;
+  min-height: 100vh;
+  padding: 8px;
+  background: #fff;
+}
+
+.reader-panel:-webkit-full-screen {
+  width: 100%;
+  height: 100vh;
+  min-height: 100vh;
+  padding: 8px;
+  background: #fff;
+}
+
+.login-head {
+  text-align: center;
+}
+
+.login-panel {
+  width: 100%;
+  max-width: 360px;
+  margin: 0 auto;
+  padding: 0 8px;
+}
+
+.login-panel h2 {
+  text-align: center;
+}
+
+#login-form input {
+  width: 100%;
+}
+
+#login-form .action-button {
+  width: 140px;
+  justify-self: center;
+}
+
+.resume-panel {
+  text-align: center;
+}
+
+.resume-panel p {
+  margin: 18px 0;
+}
+
+.resume-panel label,
+.resume-panel input {
+  display: block;
+  width: 100%;
+  margin: 8px auto;
+  text-align: left;
+}
+
+.resume-panel input {
+  min-height: 44px;
+  padding: 8px;
+}
+
+.resume-panel button {
+  margin: 4px;
+}
+
+.session-tabs {
+  max-width: none;
+}
+
+@media (orientation: landscape) {
+  .reader-panel {
+    min-height: calc(100vh - 24px);
+  }
+
+  .terminal-output {
+    min-height: 0;
+  }
+}
