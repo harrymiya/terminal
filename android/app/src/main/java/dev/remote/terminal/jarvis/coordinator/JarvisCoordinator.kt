@@ -702,7 +702,17 @@ object JarvisCoordinator : VoicePerceptorCallback {
             }
             val hasWake = intentRouter?.containsWakeWord(text) == true
             val inWindow = _conversationActive.value || SystemClock.elapsedRealtime() < conversationAwakeUntilMs
-            if (!isFinal) return@launch
+            if (!isFinal) {
+                val preview = text.trim()
+                if (inWindow && preview.isNotBlank()) {
+                    userCurrentlySpeaking = true
+                    conversationAwakeUntilMs = SystemClock.elapsedRealtime() + CONVERSATION_WINDOW_MS
+                    _idleRemainingSeconds.value = 0
+                    _subtitle.value = preview
+                    updateState(JarvisState.LISTENING)
+                }
+                return@launch
+            }
             userCurrentlySpeaking = false
             if (!hasWake && !inWindow) {
                 Log.d(TAG, "Ignoring speech outside the listening window")

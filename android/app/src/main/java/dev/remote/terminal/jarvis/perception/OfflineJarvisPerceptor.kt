@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.sqrt
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 基于 Silero 神经网络 VAD + Paraformer 高精离线中文识别器的语音感知引擎。
@@ -49,6 +50,10 @@ class OfflineJarvisPerceptor(
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         private const val VAD_WINDOW_SAMPLES = 512 // 32ms @ 16kHz (Silero VAD exact window)
+        private const val PARTIAL_DECODE_INTERVAL_MS = 900L
+        private const val PARTIAL_DECODE_MIN_SAMPLES = SAMPLE_RATE * 3 / 5
+        private const val PARTIAL_DECODE_NEW_SAMPLES = SAMPLE_RATE / 2
+        private const val PARTIAL_DECODE_TRAILING_AUDIO_MS = 450L
         private const val POST_SPEAKING_ECHO_GUARD_MS = 650L
         private const val BT_POLL_INTERVAL_MS = 1500L
         private const val BT_MIC_GAIN = 1.6f
@@ -192,6 +197,13 @@ class OfflineJarvisPerceptor(
                 var speechSegmentPending = false
                 var wasInSpeech = false
                 var wasInEchoGuard = false
+                val speechSequence = AtomicLong(0L)
+                val speechFrames = mutableListOf<FloatArray>()
+                var speechSampleCount = 0
+                var lastPartialDecodeAtMs = 0L
+                var lastPartialSubmittedSamples = 0
+                var partialDecodeJob: Job? = null
+                var lastSpeechActiveAtMs = 0L
                 var lastBtPollAtMs = SystemClock.elapsedRealtime()
                 var hpPrevIn = 0f
                 var hpPrevOut = 0f
@@ -214,6 +226,11 @@ class OfflineJarvisPerceptor(
                         vad.clear()
                         wasInSpeech = false
                         speechSegmentPending = false
+                        speechSequence.incrementAndGet()
+                        speechFrames.clear()
+                        speechSampleCount = 0
+                        lastPartialSubmittedSamples = 0
+                        lastSpeechActiveAtMs = 0L
                     }
 
                     // 思考/播报结束恢复待命后，按需重连蓝牙耳机麦克风通道并刷新诊断状态
@@ -222,6 +239,11 @@ class OfflineJarvisPerceptor(
                         vad.clear()
                         wasInSpeech = false
                         speechSegmentPending = false
+                        speechSequence.incrementAndGet()
+                        speechFrames.clear()
+                        speechSampleCount = 0
+                        lastPartialSubmittedSamples = 0
+                        lastSpeechActiveAtMs = 0L
                         val desiredBt = if (!scoExternallyDropped && preferBluetoothMicProvider()) scoManager?.findBluetoothInputDevice() else null
                         if (desiredBt != null && scoManager?.isScoActive != true) {
                             scoManager?.startChannel()
@@ -283,6 +305,11 @@ class OfflineJarvisPerceptor(
                             vad.clear()
                             wasInSpeech = false
                             speechSegmentPending = false
+                            speechSequence.incrementAndGet()
+                            speechFrames.clear()
+                            speechSampleCount = 0
+                            lastPartialSubmittedSamples = 0
+                            lastSpeechActiveAtMs = 0L
                         }
                         continue
                     }
@@ -308,17 +335,63 @@ class OfflineJarvisPerceptor(
 
                     vad.acceptWaveform(floatSamples)
                     val speechActiveNow = vad.isSpeechDetected()
-                    if (speechActiveNow && !wasInSpeech) {
-                        wasInSpeech = true
-                        speechSegmentPending = true
-                    } else if (!speechActiveNow && wasInSpeech) {
+                    if (speechActiveNow) {
+                        lastSpeechActiveAtMs = now
+                        if (!wasInSpeech) {
+                            wasInSpeech = true
+                            speechSegmentPending = true
+                            if (speechFrames.isEmpty()) {
+                                speechSequence.incrementAndGet()
+                                speechSampleCount = 0
+                                lastPartialDecodeAtMs = 0L
+                                lastPartialSubmittedSamples = 0
+                            }
+                            callback?.onSpeechStart()
+                        }
+                    } else if (wasInSpeech && now - lastSpeechActiveAtMs >= PARTIAL_DECODE_TRAILING_AUDIO_MS) {
+                        // Ignore short word pauses so interim decoding keeps the whole utterance as context.
                         wasInSpeech = false
+                    }
+
+                    val shouldAppendSpeechFrame = speechActiveNow ||
+                        (speechFrames.isNotEmpty() && now - lastSpeechActiveAtMs <= PARTIAL_DECODE_TRAILING_AUDIO_MS)
+                    if (shouldAppendSpeechFrame) {
+                        speechFrames.add(floatSamples.copyOf())
+                        speechSampleCount += floatSamples.size
+                    }
+
+                    if (speechFrames.isNotEmpty() && isAwakeProvider()) {
+                        val canDecodePartial = speechSampleCount >= PARTIAL_DECODE_MIN_SAMPLES &&
+                            speechSampleCount - lastPartialSubmittedSamples >= PARTIAL_DECODE_NEW_SAMPLES &&
+                            now - lastPartialDecodeAtMs >= PARTIAL_DECODE_INTERVAL_MS &&
+                            partialDecodeJob?.isActive != true
+                        if (canDecodePartial) {
+                            val audioSnapshot = flattenSpeechFrames(speechFrames, speechSampleCount)
+                            val sequence = speechSequence.get()
+                            lastPartialDecodeAtMs = now
+                            lastPartialSubmittedSamples = speechSampleCount
+                            partialDecodeJob = launch(Dispatchers.IO) {
+                                finalDecodeMutex.withLock {
+                                    if (!isRunning || speechSequence.get() != sequence) return@withLock
+                                    val rawPartial = decodeAudioSamples(recognizer, conditionAudioSegment(audioSnapshot))
+                                    val partialText = JarvisSpeechCorrector.correct(rawPartial, isFinal = false).correctedText
+                                    if (partialText.isNotBlank() && isRunning && speechSequence.get() == sequence) {
+                                        callback?.onSpeechRecognized(partialText, isFinal = false)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     while (!vad.empty()) {
                         val segment = vad.front()
                         vad.pop()
                         speechSegmentPending = false
+                        speechSequence.incrementAndGet()
+                        speechFrames.clear()
+                        speechSampleCount = 0
+                        wasInSpeech = false
+                        lastSpeechActiveAtMs = 0L
                         val samples = segment.samples
                         val durationSec = samples.size / SAMPLE_RATE.toFloat()
                         if (samples.size < SAMPLE_RATE / 5) {
@@ -526,6 +599,18 @@ class OfflineJarvisPerceptor(
                 stream.release()
             }
         }
+    }
+
+    private fun flattenSpeechFrames(frames: List<FloatArray>, sampleCount: Int): FloatArray {
+        val samples = FloatArray(sampleCount)
+        var offset = 0
+        for (frame in frames) {
+            val length = minOf(frame.size, samples.size - offset)
+            if (length <= 0) break
+            frame.copyInto(samples, destinationOffset = offset, endIndex = length)
+            offset += length
+        }
+        return if (offset == samples.size) samples else samples.copyOf(offset)
     }
 
     private fun normalizeRecognizedText(raw: String): String {
