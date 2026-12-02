@@ -400,6 +400,32 @@ def create_server(address, database, token=None):
         threading.Thread(target=worker, name="jarvis-memory-consolidation", daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
+        def serve_reader_asset(self, path):
+            reader_assets = {
+                "/reader": ("index.html", "text/html; charset=utf-8"),
+                "/reader/": ("index.html", "text/html; charset=utf-8"),
+                "/reader/app.js": ("app.js", "application/javascript; charset=utf-8"),
+                "/reader/style.css": ("style.css", "text/css; charset=utf-8"),
+            }
+            asset = reader_assets.get(path)
+            if asset is None:
+                return False
+            filename, content_type = asset
+            try:
+                body = (Path(__file__).resolve().parent / "kindle-reader" / filename).read_bytes()
+            except OSError:
+                self.send_error(404)
+                return True
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
         def issue_token(self, user_id):
             raw = secrets.token_urlsafe(36)
             digest = hashlib.sha256(raw.encode()).digest()
@@ -490,6 +516,8 @@ def create_server(address, database, token=None):
                                    "theme": (account[1] or "") if account else ""})
 
         def do_GET(self):
+            if self.serve_reader_asset(urlsplit(self.path).path):
+                return
             if urlsplit(self.path).path == "/v1/hosts":
                 if not self.authorized(): return
                 with sqlite3.connect(database) as db:

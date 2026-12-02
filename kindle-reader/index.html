@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>共享会话阅读器</title>
+  <link rel="stylesheet" href="/reader/style.css">
+  <script defer src="/reader/app.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="page-head">
+      <div>
+        <h1>共享会话</h1>
+        <p id="account-label" class="muted">登录账号后选择主机</p>
+      </div>
+      <button id="logout-button" class="plain-button" type="button" hidden>退出</button>
+    </header>
+
+    <section id="login-panel" class="panel login-panel" aria-labelledby="login-title">
+      <h2 id="login-title">账号登录</h2>
+      <form id="login-form">
+        <label for="username">账号</label>
+        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required>
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button class="action-button" type="submit">登录</button>
+      </form>
+      <p id="login-message" class="message" role="status"></p>
+    </section>
+
+    <section id="reader-panel" hidden>
+      <div class="toolbar">
+        <label for="host-select">主机</label>
+        <select id="host-select"></select>
+        <button id="refresh-button" class="plain-button" type="button">刷新</button>
+      </div>
+
+      <nav id="session-tabs" class="session-tabs" aria-label="共享会话" role="tablist"></nav>
+      <p id="reader-message" class="message" role="status"></p>
+
+      <article id="session-view" class="session-view" hidden>
+        <h2 id="session-title"></h2>
+        <div class="session-meta">
+          <div><span class="meta-label">工作目录</span><code id="session-directory"></code></div>
+          <div><span class="meta-label">Agent</span><code id="session-agent"></code></div>
+          <div><span class="meta-label">实例 ID</span><code id="session-id"></code></div>
+        </div>
+        <section class="terminal-note" aria-label="终端内容状态">
+          <h3>终端内容</h3>
+          <p>账号同步服务目前只提供共享实例列表和信息，尚未提供浏览器读取终端画面或发送输入的通道。</p>
+        </section>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
