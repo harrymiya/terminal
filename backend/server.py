@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import subprocess
 import tempfile
@@ -33,6 +34,61 @@ READER_CONNECTIONS = {}
 READER_CONNECTIONS_LOCK = threading.RLock()
 READER_CREDENTIALS = {}
 READER_CONNECTION_TTL = 15 * 60
+
+# Run on the SSH host. Only use the thread bound to this shared session.
+READER_CODEX_HISTORY_SCRIPT = r"""
+from collections import deque
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+home = Path.home()
+mapping = home / ".remote-dev-terminal" / "agent-sessions" / sys.argv[1]
+try:
+    thread = mapping.read_text(encoding="utf-8").strip().replace("-", "").lower()
+except OSError:
+    sys.exit(0)
+if not re.fullmatch(r"[0-9a-f]{32}", thread):
+    sys.exit(0)
+thread = "-".join((thread[:8], thread[8:12], thread[12:16], thread[16:20], thread[20:]))
+homes = [home / ".codex", *home.glob(".codex-*")]
+if os.environ.get("CODEX_HOME"):
+    homes.insert(0, Path(os.environ["CODEX_HOME"]).expanduser())
+for root in homes:
+    for path in (root / "sessions").glob("*/*/*/rollout-*-" + thread + ".jsonl"):
+        lines = deque(maxlen=600)
+        try:
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("type") != "response_item":
+                        continue
+                    message = row.get("payload")
+                    if not isinstance(message, dict) or message.get("type") != "message":
+                        continue
+                    role = message.get("role")
+                    if role not in ("user", "assistant"):
+                        continue
+                    parts = message.get("content")
+                    if not isinstance(parts, list):
+                        continue
+                    kind = "input_text" if role == "user" else "output_text"
+                    body = "\n".join(part["text"] for part in parts if isinstance(part, dict)
+                                     and part.get("type") == kind and isinstance(part.get("text"), str)).strip()
+                    if body:
+                        lines.append("用户" if role == "user" else "Codex")
+                        lines.extend(body.split("\n"))
+                        lines.append("")
+        except OSError:
+            continue
+        print("\n".join(lines))
+        sys.exit(0)
+"""
 
 
 def reader_tmux_target(session_id):
@@ -131,6 +187,22 @@ def reader_ssh(connection, remote_command):
         else:
             errors.append(error_text.strip() or "SSH 连接失败")
     return 502, errors[-1] if errors else "SSH 连接失败"
+
+
+def reader_capture(connection, target):
+    status, screen = reader_ssh(connection, "tmux has-session -t " + target +
+                               " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; "
+                               "tmux capture-pane -p -S - -t " + target)
+    if status:
+        return status, screen, ""
+    now = time.monotonic()
+    if now >= connection.get("history_refresh_at", 0):
+        command = "python3 -c " + shlex.quote(READER_CODEX_HISTORY_SCRIPT) + " " + shlex.quote(connection["session_id"])
+        history_status, history = reader_ssh(connection, command)
+        if not history_status:
+            connection["history"] = history
+        connection["history_refresh_at"] = time.monotonic() + 15
+    return 0, screen, connection.get("history", "")
 
 
 def reader_close_ssh(connection):
@@ -689,10 +761,10 @@ def create_server(address, database, token=None):
                     return self.reply(410, {"error": "终端连接已过期，请重新连接"})
                 target = reader_tmux_target(connection["session_id"])
                 with connection["io_lock"]:
-                    status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S - -t " + target)
+                    status, screen, history = reader_capture(connection, target)
                 if status != 0:
                     return self.reply(status, {"error": screen or "无法读取终端画面"})
-                return self.reply(200, {"screen": screen, "updated_at": int(time.time() * 1000)})
+                return self.reply(200, {"screen": screen, "history": history, "updated_at": int(time.time() * 1000)})
             if urlsplit(self.path).path == "/v1/hosts":
                 if not self.authorized(): return
                 with sqlite3.connect(database) as db:
@@ -938,14 +1010,14 @@ def create_server(address, database, token=None):
                         "io_lock": threading.Lock(),
                     }
                     with connection["io_lock"]:
-                        status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S - -t " + target)
+                        status, screen, history = reader_capture(connection, target)
                     if status != 0:
                         reader_close_ssh(connection)
                         return self.reply(status, {"error": screen or "无法读取终端画面"})
                     connection_id = secrets.token_urlsafe(24)
                     with READER_CONNECTIONS_LOCK:
                         READER_CONNECTIONS[connection_id] = connection
-                    return self.reply(200, {"id": connection_id, "screen": screen, "updated_at": int(time.time() * 1000)})
+                    return self.reply(200, {"id": connection_id, "screen": screen, "history": history, "updated_at": int(time.time() * 1000)})
 
                 connection_id = str(data.get("id", ""))
                 if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", connection_id):

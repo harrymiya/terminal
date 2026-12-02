@@ -542,7 +542,8 @@ body.reader-active .page {
   padding: 10px 0;
 }
 
-#refresh-rate-select {
+#refresh-rate-select,
+#history-limit-select {
   width: 150px;
   min-width: 0;
   min-height: 48px;
