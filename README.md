@@ -54,4 +54,4 @@ To verify an already published version through the same Wish backend path, run `
 
 ## Web 客户端
 
-启动同步服务后，打开 `/web/` 使用 [Remote Dev Terminal Web](web-terminal/README.md)，或打开 `/reader/` 使用 [Kindle 阅读页](kindle-reader/README.md)。
+启动同步服务后，打开 `/reader/` 使用 [Kindle 阅读页](kindle-reader/README.md)。启动时加上 `--enable-web-terminal` 即可打开 `/web/` 使用 [Remote Dev Terminal Web](web-terminal/README.md)。

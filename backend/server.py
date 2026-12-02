@@ -494,9 +494,9 @@ def merge_workspaces(base, current, incoming):
 merge_agents = merge_workspaces
 
 
-def create_server(address, database, token=None):
+def create_server(address, database, token=None, *, enable_web=False, memory_maintenance_enabled=True):
     database = str(database)
-    web_terminals = WebTerminals(database, reader_ssh_endpoints)
+    web_terminals = WebTerminals(database, reader_ssh_endpoints) if enable_web else None
     memory_consolidation_lock = threading.Lock()
     memory_consolidation_users = set()
     memory_consolidation_force_users = set()
@@ -653,8 +653,8 @@ def create_server(address, database, token=None):
                 **{f"/web/{name}.css": ("windows/native/www", f"{name}.css", "text/css")
                    for name in ("app", "layout", "scale", "xterm")},
             }
-            asset = web_assets.get(path)
-            if not asset and (icon := re.fullmatch(r"/web/agent-icons/([a-z0-9-]+\.png)", path)):
+            asset = web_assets.get(path) if web_terminals else None
+            if web_terminals and not asset and (icon := re.fullmatch(r"/web/agent-icons/([a-z0-9-]+\.png)", path)):
                 asset = ("assets/agent-icons", icon[1], "image/png")
             is_web = asset is not None
             if not asset and (reader_asset := reader_assets.get(path)):
@@ -775,6 +775,8 @@ def create_server(address, database, token=None):
             path = urlsplit(self.path).path
             if self.serve_frontend_asset(path):
                 return
+            if not web_terminals and (path in {"/web", "/web/"} or path.startswith(("/web/", "/v1/web/"))):
+                return self.reply(404, {"error": "not found"})
             if path == "/v1/web/output":
                 if not self.authorized(): return
                 return web_terminals.output(self)
@@ -915,6 +917,8 @@ def create_server(address, database, token=None):
 
         def do_POST(self):
             path = urlsplit(self.path).path
+            if path.startswith("/v1/web/") and not web_terminals:
+                return self.reply(404, {"error": "not found"})
             if path.startswith("/v1/web/") and path != "/v1/web/logout":
                 if not self.authorized(): return
                 return web_terminals.request(self, path.rsplit("/", 1)[-1])
@@ -965,7 +969,8 @@ def create_server(address, database, token=None):
                 if bearer:
                     with sqlite3.connect(database) as db:
                         db.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (hashlib.sha256(bearer.encode()).digest(),))
-                web_terminals.drop_account(self.user_id, bearer)
+                if web_terminals:
+                    web_terminals.drop_account(self.user_id, bearer)
                 if path == "/v1/web/logout":
                     return self.reply(200, {"logged_out": True})
                 with READER_CONNECTIONS_LOCK:
@@ -1626,7 +1631,8 @@ def create_server(address, database, token=None):
                     for table in ("auth_tokens", "account_sessions", "account_workspaces", "workspace_history", "account_agents", "agent_history", "account_host_state", "account_hosts", "account_operation_logs", "jarvis_short_memories", "jarvis_memory_turns", "jarvis_memory_recalls", "jarvis_memory_namespaces"):
                         db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
                     db.execute("DELETE FROM users WHERE id = ?", (user_id,))
-                web_terminals.drop_account(user_id)
+                if web_terminals:
+                    web_terminals.drop_account(user_id)
                 return self.reply(200, {"deleted": user_id})
             if not self.authorized(): return
             if path.startswith("/v1/hosts/") and path.count("/") == 3:
@@ -1666,7 +1672,8 @@ def create_server(address, database, token=None):
 
     class SyncHTTPServer(ThreadingHTTPServer):
         def server_close(self):
-            web_terminals.close()
+            if web_terminals:
+                web_terminals.close()
             super().server_close()
 
     server = SyncHTTPServer(address, Handler)
@@ -1687,7 +1694,8 @@ def create_server(address, database, token=None):
                 pass
             server.memory_maintenance_stop.wait(interval)
 
-    threading.Thread(target=memory_maintenance, name="jarvis-memory-maintenance", daemon=True).start()
+    if memory_maintenance_enabled:
+        threading.Thread(target=memory_maintenance, name="jarvis-memory-maintenance", daemon=True).start()
     return server
 
 
@@ -1696,10 +1704,13 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--database", default="~/.local/share/remote-dev-terminal/sessions.db")
+    parser.add_argument("--enable-web-terminal", action="store_true", help="serve the Web terminal and its SSH API")
+    parser.add_argument("--no-memory-maintenance", action="store_true", help="skip the scheduled Jarvis memory worker")
     args = parser.parse_args()
     database = Path(args.database).expanduser()
     database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    server = create_server((args.host, args.port), database)
+    server = create_server((args.host, args.port), database, enable_web=args.enable_web_terminal,
+                           memory_maintenance_enabled=not args.no_memory_maintenance)
     os.chmod(database, 0o600)
     try:
         server.serve_forever()

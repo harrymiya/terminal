@@ -29,7 +29,8 @@ class SyncServerTest(unittest.TestCase):
         self.bootstrap_env.start()
         self.addCleanup(self.bootstrap_env.stop)
         self.token = ""
-        self.server = sync_server.create_server(("127.0.0.1", 0), self.db)
+        self.server = sync_server.create_server(("127.0.0.1", 0), self.db, enable_web=True,
+                                                memory_maintenance_enabled=False)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         status, login = self.request("POST", "/v1/auth/login", {"username": "test-user", "password": "test-password-123"})

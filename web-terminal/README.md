@@ -5,10 +5,12 @@
 ## 启动与连接
 
 ```bash
-python3 backend/server.py --host 127.0.0.1 --port 8765
+python3 backend/server.py --host 127.0.0.1 --port 8765 --enable-web-terminal
 ```
 
 同步服务运行在 Linux 或其他支持 POSIX PTY 的系统上，需要系统 OpenSSH 客户端。开发主机需安装 tmux。首次使用可点击「添加主机」，填写 SSH 用户名和内网或外网端点。点击「编辑」后可维护 Agent、浏览远端目录并添加工作区，随后点击工作区打开终端。
+
+若已有同步或 Kindle 服务，可在另一个端口使用同一数据库启动 Web 端，并加上 `--no-memory-maintenance`，让原服务继续运行 Jarvis 定时任务。
 
 主机设置填写 SSH 密码后，服务端会按登录令牌和主机在内存中暂存，活动终端会续期，闲置 15 分钟后过期。若使用密钥，设置服务端环境变量 `RDT_WEB_SSH_KEYS`，并将专用 OpenSSH 私钥放在该目录的 `<同步账号数字 ID>/<主机档案 ID>`，权限设为 `0600`。该方式使用未加密的专用密钥。主机密钥由运行服务的系统账号记录。跨公网访问请通过 HTTPS。
 
