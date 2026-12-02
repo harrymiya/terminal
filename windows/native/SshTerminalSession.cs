@@ -492,7 +492,9 @@ RDT_PY
         var launchScript = $"if ({(launch.Length == 0 ? ":" : launch)}); then code=0; else code=$?; fi; " +
                            "printf '\\n[命令已退出，状态 %s；Shell 仍然可用]\\n' \"$code\"";
         var encodedLaunch = Convert.ToBase64String(Encoding.UTF8.GetBytes(launchScript));
-        var launchLine = $"eval \"$(printf '%s' {encodedLaunch} | base64 -d)\"";
+        var launchPath = $"/tmp/{session}_launch.sh";
+        var stageLaunch = $"umask 077 && printf '%s' {encodedLaunch} | base64 -d > {ShellQuote(launchPath)}";
+        var launchLine = $"bash --noprofile --norc {ShellQuote(launchPath)}";
         var paneTarget = target + ":0.0";
         var create = $"tmux new-session -d -s {session} -c {qDirectory} /bin/bash --noprofile --norc -i";
         var sendLaunch = $"tmux send-keys -l -t {ShellQuote(paneTarget)} {ShellQuote(launchLine)} && " +
@@ -503,7 +505,7 @@ RDT_PY
                       $"if ! tmux has-session -t {target} 2>/dev/null; then {create} || exit $?; _rdt_created=1; fi; " +
                       $"tmux set-option -t {session} mouse on && " +
                       $"tmux set-window-option -t {target} remain-on-exit on && " +
-                      $"if [ \"$_rdt_created\" -eq 1 ]; then {sendLaunch}; fi && " +
+                      $"if [ \"$_rdt_created\" -eq 1 ]; then {stageLaunch} && {sendLaunch}; fi && " +
                       $"printf '%s\\n' {ShellQuote(readyMarker + "T")} && exec tmux attach-session -t {target}";
         return EncodeRemoteCommand(command);
     }
