@@ -1,9 +1,12 @@
+import base64
 import http.client
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -63,6 +66,49 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(self.request("DELETE", path)[0], 200)
         self.assertEqual(self.request("GET", "/v1/sessions")[1]["sessions"], [])
 
+    @unittest.skipUnless(os.name == "posix", "Web terminals require POSIX PTY")
+    def test_web_terminal_keeps_live_channels_private_to_the_login(self):
+        host_id = "web-host"
+        session_id = "d" * 32
+        profile = {"id": host_id, "name": "Web host", "lan_address": "127.0.0.1", "port": 2200, "username": "dev"}
+        endpoint = "/v1/hosts/" + host_id
+        self.assertEqual(self.request("PUT", endpoint, profile)[0], 200)
+        self.assertEqual(self.request("PUT", endpoint + "/users/dev/sessions/" + session_id, {
+            "id": session_id, "directory_path": "/srv/work", "directory_name": "work",
+            "agent_name": "Shell", "agent_command": "bash -l", "display_name": "Web shell",
+        })[0], 200)
+        other_token = self.request("POST", "/v1/auth/login", {
+            "username": "test-user", "password": "test-password-123",
+        })[1]["access_token"]
+        connect = {"host_id": host_id, "session_id": session_id, "cols": 80, "rows": 24}
+        self.assertEqual(self.request("POST", "/v1/web/connect", connect, token="")[0], 401)
+
+        def fixture_ssh(owner, host, address, command, interactive=False):
+            self.assertTrue(interactive)
+            self.assertIn("rdt_" + session_id[:18], command)
+            marker = re.search(r"RDT_WEB_READY_[0-9a-f]+", command)[0]
+            script = "import os, sys; os.write(1, (sys.argv[1] + '\\nready').encode()); os.write(1, os.read(0, 1024))"
+            return [sys.executable, "-c", script, marker], os.environ.copy()
+
+        with patch.object(sync_server.WebTerminals, "run", return_value=(b"", ("127.0.0.1", 2200))), \
+                patch.object(sync_server.WebTerminals, "ssh", side_effect=fixture_ssh):
+            status, payload = self.request("POST", "/v1/web/connect", connect)
+            self.assertEqual(status, 200, payload)
+            channel = payload["channel"]
+            output = "/v1/web/output?channel=" + channel
+            self.assertEqual(self.request("GET", output + ":0", token=other_token)[1]["channels"][channel], {"expired": True})
+            status, payload = self.request("GET", output + ":0")
+            self.assertEqual(status, 200)
+            state = payload["channels"][channel]
+            self.assertTrue(state["ready"])
+            self.assertEqual(base64.b64decode(state["data"]), b"ready")
+            self.assertEqual(self.request("POST", "/v1/web/input", {"channel": channel, "data": "hello"}, token=other_token)[0], 400)
+            self.assertEqual(self.request("POST", "/v1/web/input", {"channel": channel, "data": "hello"})[0], 200)
+            state = self.request("GET", output + ":" + str(state["offset"]))[1]["channels"][channel]
+            self.assertEqual(base64.b64decode(state["data"]), b"hello")
+            self.assertEqual(self.request("POST", "/v1/web/detach", {"channels": [channel]})[0], 200)
+            self.assertEqual(self.request("GET", output + ":0")[1]["channels"][channel], {"expired": True})
+
     def test_kindle_reader_connects_to_shared_tmux_and_sends_input(self):
         host_id = "kindle-reader-host"
         session_id = "c" * 32
@@ -80,18 +126,20 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(self.request("PUT", endpoint, session)[0], 200)
 
         self.assertEqual(self.request("POST", "/v1/reader/ssh-password", {"password": "ssh-secret"})[0], 200)
-        with patch.object(sync_server, "reader_ssh", side_effect=[(0, "screen one"), (0, "screen two"), (0, "")]) as ssh, \
+        with patch.object(sync_server, "reader_ssh", side_effect=[(0, "screen one"), (0, "history"), (0, "screen two"), (0, "")]) as ssh, \
                 patch.object(sync_server, "reader_close_ssh") as close_ssh:
             status, connected = self.request("POST", "/v1/reader/connect", {
                 "host_id": host_id, "session_id": session_id,
             })
             self.assertEqual(status, 200)
             self.assertEqual(connected["screen"], "screen one")
+            self.assertEqual(connected["history"], "history")
             connection_id = connected["id"]
 
             status, screen = self.request("GET", f"/v1/reader/screen?id={connection_id}")
             self.assertEqual(status, 200)
             self.assertEqual(screen["screen"], "screen two")
+            self.assertEqual(screen["history"], "history")
 
             status, sent = self.request("POST", "/v1/reader/input", {
                 "id": connection_id, "text": "echo kindle", "enter": True,
@@ -102,8 +150,8 @@ class SyncServerTest(unittest.TestCase):
             self.assertIn("tmux capture-pane", ssh.call_args_list[0].args[1])
             self.assertIn(target, ssh.call_args_list[0].args[1])
             self.assertEqual(ssh.call_args_list[0].args[0]["password"], "ssh-secret")
-            self.assertIn("tmux paste-buffer", ssh.call_args_list[2].args[1])
-            self.assertIn("tmux send-keys -t " + target + " Enter", ssh.call_args_list[2].args[1])
+            self.assertIn("tmux paste-buffer", ssh.call_args_list[3].args[1])
+            self.assertIn("tmux send-keys -t " + target + " Enter", ssh.call_args_list[3].args[1])
 
             status, disconnected = self.request("POST", "/v1/reader/disconnect", {"id": connection_id})
             self.assertEqual(status, 200)

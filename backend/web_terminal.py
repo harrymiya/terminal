@@ -1,0 +1,512 @@
+"""Account-scoped SSH transport for the browser terminal."""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import select
+import shlex
+import signal
+import sqlite3
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from omarchy import core, host_metrics
+
+if os.name == "posix":
+    import fcntl
+    import pty
+    import termios
+    import tty
+
+IDLE_TIMEOUT = 15 * 60
+MAX_OUTPUT = 2 * 1024 * 1024
+MAX_FILE = 20 * 1024 * 1024
+
+
+def string(data, key, maximum=4096):
+    value = data.get(key, "")
+    if not isinstance(value, str) or len(value) > maximum or "\0" in value:
+        raise ValueError(f"无效的字段 {key}")
+    return value
+
+
+def dimensions(data):
+    cols, rows = data.get("cols"), data.get("rows")
+    if type(cols) is not int or type(rows) is not int or not (2 <= cols <= 500 and 1 <= rows <= 200):
+        raise ValueError("无效的终端尺寸")
+    return struct.pack("HHHH", rows, cols, 0, 0)
+
+
+def session_command(session_id, directory, agent, restore, marker):
+    name = "rdt_" + session_id[:18]
+    target = name
+    script = "command -v tmux >/dev/null 2>&1 || { printf '%s\\n' '远程主机需要安装 tmux'; exit 43; }; "
+    if restore:
+        script += f"tmux has-session -t {target} 2>/dev/null || exit 42; "
+    else:
+        path = shlex.quote(directory)
+        launch = shlex.quote(core.wrap_agent_command(session_id, agent))
+        shell = '"${SHELL:-/bin/sh}"'
+        startup = f'{shell} -l -c {launch}; code=$?; printf "\\n[命令退出：%s]\\n" "$code"; exec {shell} -l'
+        script += (f"if ! tmux has-session -t {target} 2>/dev/null; then "
+                   f"cd -- {path} && tmux new-session -d -s {name} -c {path} {shlex.quote(startup)} "
+                   f"|| tmux has-session -t {target} 2>/dev/null || exit 44; fi; ")
+    return (script + f"tmux set-option -t {target} mouse on && "
+            f"printf '%s\\n' {shlex.quote(marker)} && exec tmux attach-session -t {target}")
+
+
+class Terminal:
+    def __init__(self, argv, env, size, marker, owner, host, session_id, endpoint, notify):
+        self.owner = owner
+        self.host = host
+        self.session_id = session_id
+        self.endpoint = endpoint
+        self.expires = time.monotonic() + IDLE_TIMEOUT
+        self.lock = threading.Lock()
+        self.notify = notify
+        self.ready = False
+        self.code = None
+        self.buffer = bytearray()
+        self.base = 0
+        self.master, slave = pty.openpty()
+        try:
+            tty.setraw(slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
+            self.process = subprocess.Popen(argv, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                            start_new_session=True)
+        except BaseException:
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
+        os.set_blocking(self.master, False)
+        threading.Thread(target=self.receive, args=(marker.encode(),), daemon=True).start()
+
+    def receive(self, marker):
+        tail = b""
+        try:
+            while True:
+                if not select.select([self.master], [], [], 1)[0]:
+                    if self.process.poll() is not None:
+                        break
+                    continue
+                chunk = os.read(self.master, 65536)
+                if not chunk:
+                    break
+                with self.lock:
+                    if not self.ready:
+                        chunk = tail + chunk
+                        match = re.search(re.escape(marker) + rb"\r?\n", chunk)
+                        if match:
+                            chunk = chunk[:match.start()] + chunk[match.end():]
+                            self.ready = True
+                            tail = b""
+                        else:
+                            limit = len(marker) + 2
+                            chunk, tail = chunk[:-limit], chunk[-limit:]
+                    self.buffer.extend(chunk)
+                    extra = len(self.buffer) - MAX_OUTPUT
+                    if extra > 0:
+                        del self.buffer[:extra]
+                        self.base += extra
+                self.notify()
+        except OSError:
+            pass
+        finally:
+            try:
+                code = self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                code = self.process.wait()
+            with self.lock:
+                os.close(self.master)
+                self.buffer.extend(tail)
+                self.code = code
+            self.notify()
+
+    def read(self, cursor):
+        with self.lock:
+            start = min(max(cursor - self.base, 0), len(self.buffer))
+            end = min(start + 131072, len(self.buffer))
+            return {
+                "offset": self.base + end,
+                "data": base64.b64encode(self.buffer[start:end]).decode("ascii"),
+                "ready": self.ready,
+                "code": self.code if end == len(self.buffer) else None,
+            }
+
+    def send(self, data):
+        with self.lock:
+            if not self.ready or self.code is not None:
+                raise ValueError("终端尚未连接")
+            remaining = memoryview(data)
+            deadline = time.monotonic() + 2
+            while remaining:
+                if not select.select([], [self.master], [], max(0, deadline - time.monotonic()))[1]:
+                    raise OSError("终端输入超时")
+                remaining = remaining[os.write(self.master, remaining):]
+
+    def resize(self, size):
+        with self.lock:
+            if self.code is None:
+                fcntl.ioctl(self.master, termios.TIOCSWINSZ, size)
+                self.process.send_signal(signal.SIGWINCH)
+
+    def close(self):
+        self.process.terminate()
+
+
+class WebTerminals:
+    def __init__(self, database, endpoints):
+        self.database = database
+        self.endpoints = endpoints
+        self.channels = {}
+        self.passwords = {}
+        self.changed = threading.Condition()
+        self.stopped = threading.Event()
+        self.pending = {}
+        self.temp = None
+        threading.Thread(target=self._maintain, daemon=True).start()
+
+    def _maintain(self):
+        while not self.stopped.wait(30):
+            with self.changed:
+                now = time.monotonic()
+                for key, (_, expiry) in list(self.passwords.items()):
+                    if expiry <= now:
+                        del self.passwords[key]
+                for channel, term in list(self.channels.items()):
+                    if term.expires <= now:
+                        del self.channels[channel]
+                        term.close()
+                self.changed.notify_all()
+
+    def close(self):
+        self.stopped.set()
+        with self.changed:
+            for term in self.channels.values():
+                term.close()
+            self.channels.clear()
+            self.passwords.clear()
+            if self.temp:
+                self.temp.cleanup()
+                self.temp = None
+            self.changed.notify_all()
+
+    def drop_account(self, user_id, bearer=None):
+        digest = hashlib.sha256(bearer.encode()).digest() if bearer else None
+        with self.changed:
+            for channel, term in list(self.channels.items()):
+                if term.owner[0] == user_id and (digest is None or term.owner[1] == digest):
+                    del self.channels[channel]
+                    term.close()
+            for key in list(self.passwords):
+                if key[0] == user_id and (digest is None or key[1] == digest):
+                    del self.passwords[key]
+            self.changed.notify_all()
+
+    @staticmethod
+    def owner(handler):
+        return handler.user_id, hashlib.sha256(handler.headers.get("Authorization", "")[7:].encode()).digest()
+
+    def host(self, owner, data):
+        id_ = string(data, "host_id", 64)
+        with sqlite3.connect(self.database) as db:
+            row = db.execute("SELECT payload FROM account_hosts WHERE user_id=? AND host_id=? AND deleted=0",
+                             (owner[0], id_)).fetchone()
+        if not row:
+            raise ValueError("账号下没有这个主机")
+        host = json.loads(row[0])
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", host.get("username", "")):
+            raise ValueError("无效的 SSH 用户名")
+        return host
+
+    def ssh(self, owner, host, endpoint, command, interactive=False):
+        address, port = endpoint
+        env = os.environ.copy()
+        env["TERM"] = "xterm-256color"
+        args = ["ssh", "-F", "/dev/null", "-tt" if interactive else "-T",
+                "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=5",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                "-o", "NumberOfPasswordPrompts=1", "-o", "ClearAllForwardings=yes"]
+        if known_hosts := os.environ.get("RDT_WEB_SSH_KNOWN_HOSTS"):
+            args += ["-o", "UserKnownHostsFile=" + known_hosts]
+        key = (*owner, host["id"])
+        with self.changed:
+            if self.stopped.is_set():
+                raise OSError("终端服务已停止")
+            password, expiry = self.passwords.get(key, ("", 0))
+            if expiry <= time.monotonic():
+                password = ""
+            if password:
+                if self.temp is None:
+                    self.temp = tempfile.TemporaryDirectory(prefix="rdt-web-")
+                    helper = Path(self.temp.name) / "askpass"
+                    helper.write_text('#!/bin/sh\nprintf "%s\\n" "$RDT_WEB_SSH_PASSWORD"\n')
+                    helper.chmod(0o700)
+                env.update(SSH_ASKPASS=str(Path(self.temp.name) / "askpass"), SSH_ASKPASS_REQUIRE="force",
+                           DISPLAY="rdt-web", RDT_WEB_SSH_PASSWORD=password)
+        if password:
+            args += ["-o", "IdentityFile=none", "-o", "PreferredAuthentications=password,keyboard-interactive"]
+        else:
+            key_root = os.environ.get("RDT_WEB_SSH_KEYS")
+            identity = Path(key_root) / str(owner[0]) / host["id"] if key_root and re.fullmatch(r"[\w.-]+", host["id"]) else None
+            if not identity or host["id"] in {".", ".."} or not identity.is_file():
+                raise ValueError("请在主机设置中填写 SSH 密码，或由服务管理员配置 SSH 密钥")
+            args += ["-o", "BatchMode=yes", "-i", str(identity)]
+        return args + ["-p", str(port), "-l", host["username"], "--", address, command], env
+
+    def run(self, owner, host, command, data=None, endpoints=None, timeout=12):
+        error = ""
+        for endpoint in endpoints or self.endpoints(host):
+            argv, env = self.ssh(owner, host, endpoint, command)
+            try:
+                result = subprocess.run(argv, input=data or b"", capture_output=True, env=env, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                continue
+            if result.returncode == 0:
+                return result.stdout, endpoint
+            if result.returncode != 255:
+                raise ValueError(result.stderr.decode("utf-8", "replace")[-1024:].strip() or "远端命令执行失败")
+            error = result.stderr.decode("utf-8", "replace")[-1024:].strip()
+        raise ValueError(error or "SSH 连接超时")
+
+    def terminal(self, owner, channel):
+        term = self.channels.get(channel)
+        if term and term.owner == owner:
+            if term.expires <= time.monotonic():
+                del self.channels[channel]
+                term.close()
+                return None
+            term.expires = time.monotonic() + IDLE_TIMEOUT
+            key = (*owner, term.host["id"])
+            password, expiry = self.passwords.get(key, ("", 0))
+            if expiry > time.monotonic():
+                self.passwords[key] = (password, term.expires)
+            return term
+        return None
+
+    def notify(self):
+        with self.changed:
+            self.changed.notify_all()
+
+    def output(self, handler):
+        owner = self.owner(handler)
+        items = parse_qs(urlsplit(handler.path).query).get("channel", [])
+        if not 1 <= len(items) <= 8 or any(not re.fullmatch(r"[a-f0-9]{32}:\d{1,16}", item) for item in items):
+            return handler.reply(400, {"error": "无效的终端输出请求"})
+        channels = [item.split(":", 1) for item in items]
+        deadline = time.monotonic() + 4
+        with self.changed:
+            while True:
+                output = {}
+                for channel, raw in channels:
+                    term = self.terminal(owner, channel)
+                    if term is None:
+                        output[channel] = {"expired": True}
+                        continue
+                    state = term.read(int(raw))
+                    if state["data"] or state["code"] is not None or state["offset"] != int(raw):
+                        output[channel] = state
+                remaining = deadline - time.monotonic()
+                if output or remaining <= 0:
+                    # A ready marker can arrive without any application output.
+                    for channel, raw in channels:
+                        if channel not in output:
+                            output[channel] = self.terminal(owner, channel).read(int(raw))
+                    break
+                self.changed.wait(remaining)
+        return handler.reply(200, {"channels": output})
+
+    def connect(self, owner, host, data):
+        if os.name != "posix":
+            raise ValueError("Web 终端服务需要支持 POSIX PTY 的系统")
+        session_id = string(data, "session_id", 32)
+        if not re.fullmatch(r"[a-f0-9]{32}", session_id):
+            raise ValueError("无效的会话 ID")
+        with sqlite3.connect(self.database) as db:
+            row = db.execute("SELECT payload FROM account_sessions WHERE user_id=? AND host_id=? AND username=? AND id=?",
+                             (owner[0], host["id"], host["username"], session_id)).fetchone()
+        if not row:
+            raise ValueError("无法找到此主机的共享会话")
+        item = json.loads(row[0])
+        directory = string(item, "directory_path")
+        agent = string(item, "agent_command")
+        if not directory.startswith("/") or not agent:
+            raise ValueError("无效的工作区或 Agent 命令")
+        size = dimensions(data)
+        with self.changed:
+            for channel, term in list(self.channels.items()):
+                if term.owner == owner and term.host["id"] == host["id"] and term.session_id == session_id:
+                    del self.channels[channel]
+                    term.close()
+            active = sum(term.owner[0] == owner[0] and term.code is None for term in self.channels.values())
+            if active + self.pending.get(owner[0], 0) >= 8 or len(self.channels) + sum(self.pending.values()) >= 128:
+                raise ValueError("当前终端连接已达上限")
+            self.pending[owner[0]] = self.pending.get(owner[0], 0) + 1
+        try:
+            _, endpoint = self.run(owner, host, "true")
+            channel = secrets.token_hex(16)
+            marker = "RDT_WEB_READY_" + secrets.token_hex(12)
+            command = session_command(session_id, directory, agent, data.get("restore_only") is True, marker)
+            argv, env = self.ssh(owner, host, endpoint, command, interactive=True)
+            with self.changed:
+                if self.stopped.is_set():
+                    raise OSError("终端服务已停止")
+                term = Terminal(argv, env, size, marker, owner, host, session_id, endpoint, self.notify)
+                self.channels[channel] = term
+            return {"channel": channel, "address": endpoint[0], "port": endpoint[1]}
+        finally:
+            with self.changed:
+                self.pending[owner[0]] -= 1
+                if not self.pending[owner[0]]:
+                    del self.pending[owner[0]]
+
+    def request(self, handler, action):
+        try:
+            length = int(handler.headers.get("Content-Length", "-1"))
+            maximum = 4 * ((MAX_FILE + 2) // 3) + 4096 if action == "upload" else 262144
+            if not 0 <= length <= maximum:
+                raise ValueError("无效的请求大小")
+            data = json.loads(handler.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("无效的终端请求")
+            result = self.action(self.owner(handler), action, data)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            return handler.reply(400, {"error": str(error)[:1024] or "终端操作失败"})
+        return handler.reply(200, result)
+
+    def action(self, owner, action, data):
+        if action == "detach":
+            channels = data.get("channels")
+            if not isinstance(channels, list) or len(channels) > 8 or any(
+                not isinstance(channel, str) or not re.fullmatch(r"[a-f0-9]{32}", channel) for channel in channels
+            ):
+                raise ValueError("无效的终端关闭请求")
+            with self.changed:
+                for channel in channels:
+                    term = self.terminal(owner, channel)
+                    if term:
+                        del self.channels[channel]
+                        term.close()
+                self.changed.notify_all()
+            return {}
+        if action in {"input", "resize", "close", "upload"}:
+            channel = string(data, "channel", 32)
+            with self.changed:
+                term = self.terminal(owner, channel)
+                if term and action == "close":
+                    self.channels.pop(channel)
+                    self.changed.notify_all()
+            if term is None:
+                if action == "close":
+                    return {}
+                raise ValueError("终端连接已过期")
+            if action == "input":
+                value = data.get("data", "")
+                if not isinstance(value, str) or len(value) > 65536:
+                    raise ValueError("终端输入过长")
+                term.send(value.encode())
+            elif action == "resize":
+                term.resize(dimensions(data))
+            elif action == "close":
+                term.close()
+                if data.get("terminate_remote") is True:
+                    self.run(owner, term.host, core.close_remote_session_command(term.session_id), endpoints=[term.endpoint])
+            else:
+                return self.upload(owner, term, data)
+            return {}
+
+        if action not in {"password", "connect", "browse", "metrics", "quota", "title"}:
+            raise ValueError("未知的终端接口")
+        host = self.host(owner, data)
+        key = (*owner, host["id"])
+        if action == "password":
+            password = string(data, "password", 1024)
+            with self.changed:
+                if password:
+                    self.passwords[key] = (password, time.monotonic() + IDLE_TIMEOUT)
+                else:
+                    self.passwords.pop(key, None)
+            return {}
+        if action == "connect":
+            return self.connect(owner, host, data)
+        if action == "browse":
+            path = string(data, "path")
+            if path not in {"", "~"} and not path.startswith("/"):
+                raise ValueError("请输入以 / 开头的远端目录")
+            directory = shlex.quote(path) if path.startswith("/") else '"$HOME"'
+            command = f"cd -- {directory} && printf '\\0%s\\0' \"$PWD\" && find . -mindepth 1 -maxdepth 1 -type d -print0 | head -z -n 500"
+            output, _ = self.run(owner, host, command)
+            _, current, *paths = output.decode("utf-8", "replace").split("\0")
+            if not current.startswith("/"):
+                raise ValueError("远端未返回有效目录")
+            return {"current": current, "directories": [{"name": path[2:], "path": current.rstrip("/") + path[1:]}
+                                                         for path in sorted(paths, key=str.casefold) if path.startswith("./")]}
+        if action == "metrics":
+            output, _ = self.run(owner, host, host_metrics.REMOTE_COMMAND)
+            values = host_metrics.parse_metrics(output.decode("utf-8", "replace"))
+            return {"memory": values[0], "cpu": values[1]} if values else {}
+        if action == "title":
+            session_id = string(data, "session_id", 32)
+            kind = string(data, "kind", 10)
+            if not re.fullmatch(r"[a-f0-9]{32}", session_id) or kind not in {"codex", "agy"}:
+                raise ValueError("无效的会话信息")
+            with sqlite3.connect(self.database) as db:
+                row = db.execute("SELECT payload FROM account_sessions WHERE user_id=? AND host_id=? AND username=? AND id=?",
+                                 (owner[0], host["id"], host["username"], session_id)).fetchone()
+            if not row:
+                return {}
+            directory = json.loads(row[0]).get("directory_path", "")
+            output, _ = self.run(owner, host, core.agent_session_title_command(session_id, kind, directory))
+            title = output.decode("utf-8", "replace").strip()
+            return {"title": title.removeprefix("RDT_TITLE:")[:512] if title.startswith("RDT_TITLE:") else ""}
+        return self.quota(owner, host, data)
+
+    def quota(self, owner, host, data):
+        kind, executable = core.quota_agent(string(data, "command"))
+        if not kind:
+            return {"windows": []}
+        # Execute the configured Agent only if this host has that preset.
+        with sqlite3.connect(self.database) as db:
+            row = db.execute("SELECT payload FROM account_agents WHERE user_id=? AND host_id=?",
+                             (owner[0], host["id"])).fetchone()
+        allowed = json.loads(row[0]) if row else core.DEFAULT_AGENTS
+        if not any(item["command"] == data["command"] for item in allowed):
+            return {"windows": []}
+        argv_tail = '-p "/usage" --output-format json' if kind == "agy" else "app-server --listen stdio://"
+        command = core.quota_remote_command(None, executable, argv_tail)
+        _, endpoint = self.run(owner, host, "true")
+        argv, env = self.ssh(owner, host, endpoint, command)
+        return {"windows": [{"label": "7d" if mins == 10080 else f"{mins // 60}h" if mins % 60 == 0 else f"{mins}min",
+                             "remaining": percent, "reset": reset}
+                            for mins, percent, reset in core.read_quota_from_argv(kind, argv, env)]}
+
+    def upload(self, owner, term, data):
+        encoded = string(data, "data", 4 * ((MAX_FILE + 2) // 3))
+        content = base64.b64decode(encoded, validate=True)
+        if not 0 < len(content) <= MAX_FILE:
+            raise ValueError("文件为空或超过 20 MB")
+        if data.get("image") is True:
+            command = core.image_upload_command(".jpg")
+            prompt = "请查看这张图片："
+        else:
+            extension = Path(string(data, "file_name", 256)).suffix.lower()
+            command = core.file_upload_command(extension if re.fullmatch(r"\.[a-z0-9]{1,15}", extension) else "")
+            prompt = "请查看这个文件："
+        output, _ = self.run(owner, term.host, command, data=content, endpoints=[term.endpoint], timeout=60)
+        parts = output.split(b"\0")
+        path = parts[-2].decode("utf-8", "replace") if len(parts) >= 3 and parts[-1] == b"" else ""
+        if not path.startswith("/") or "\r" in path or "\n" in path:
+            raise ValueError("远端未返回有效的文件路径")
+        term.send((prompt + shlex.quote(path) + "\r").encode())
+        return {"path": path}

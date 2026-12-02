@@ -21,6 +21,7 @@ import {
 } from './floating-layout.js';
 
 const $ = (id) => document.getElementById(id);
+const browserClient = window.chrome?.webview?.browser === true;
 const hostList = $('host-list');
 const agentList = $('agent-list');
 const workspaceList = $('workspace-list');
@@ -55,7 +56,7 @@ const quotaByAgent = new Map();
 const sshEndpoints = new Map();
 const encoder = new TextEncoder();
 const tileLayouts = {grid:'⊞ 网格', columns:'⬓ 左右', rows:'⬒ 上下'};
-const uiScale = {min:50, max:200, step:5};
+const uiScale = {min:50, max:200, step:browserClient ? 1 : 5};
 const tileResizeWeights = new Map();
 const pendingTileFitIds = new Set();
 let tileFitFrame = 0;
@@ -67,7 +68,7 @@ function post(message) {
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
 }
-function allHosts() { return [config.local_host, ...(config.hosts || [])].filter(Boolean); }
+function allHosts() { return [config.local_host, ...(config.hosts || [])].filter(host => host && (!browserClient || !host.is_local)); }
 function currentHost() { return allHosts().find((h) => h.id === activeHost) || null; }
 function sessionMatchesHost(session, host) {
   if (!session) return false;
@@ -1130,8 +1131,11 @@ function editHost(host=null) {
     {key:'external_address',label:'外网地址（可选）',placeholder:'dev.example.com'},
     {key:'external_port',label:'外网端口（填写外网地址时必填）',placeholder:'22'},
     {key:'sync_id',label:'多端同步标识（可选）',placeholder:'同一主机在各设备使用相同标识'},
-    {key:'password',label:'SSH 密码',type:'password',placeholder:host?.credential_saved?'已保存，留空保留':'可留空，使用密钥或连接时输入'},
-    {key:'save_password',label:'保存 SSH 密码',type:'checkbox',value:true,title:'密码加密保存在本机。取消勾选并保存会清除已保存的密码。'}
+    {key:'password',label:'SSH 密码',type:'password',placeholder:browserClient
+      ? (host?.credential_saved ? '已暂存，留空保留' : '使用密钥时可留空')
+      : (host?.credential_saved ? '已保存，留空保留' : '可留空，使用密钥或连接时输入')},
+    {key:'save_password',label:browserClient?'本次登录暂存 SSH 密码':'保存 SSH 密码',type:'checkbox',value:true,
+      title:browserClient?'密码暂存于服务端内存，取消勾选并保存会清除密码。':'密码加密保存在本机。取消勾选并保存会清除已保存的密码。'}
   ],{...host,password:'',lan_address:lan.address,lan_port:lan.port||'',external_address:external.address,external_port:external.port||''},(v)=>{
     if (!v.name || !v.username) return '请填写名称和 SSH 用户名。';
     let endpoints;
@@ -1277,6 +1281,13 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
 function openSession(workspaceIndex) {
   const host=currentHost(), agent=currentAgent(), workspace=host?.directories?.[workspaceIndex];
   if(!host||!agent||!workspace){showError('请先配置主机、开发者和工作区。');return '';}
+  if (browserClient) {
+    const existing = findExistingSession(sessions.values(), {hostId: host.id, directoryPath: workspace.path, agentCommand: agent.command});
+    if (existing) {
+      restoreSession(existing.id);
+      return existing.id;
+    }
+  }
   if(sessions.size>=8){showError('最多同时打开 8 个终端。');return '';}
   const id=makeId(), title=formatSessionTitle({workspace,agent});
   const session=createTerminalSession({id,title,host,workspace,agent,restoreOnly:false,activate:true});
@@ -1707,6 +1718,17 @@ $('add-host').addEventListener('click',()=>editHost());
 $('add-agent').addEventListener('click',()=>editAgent());
 $('add-workspace').addEventListener('click',()=>editWorkspace()); $('empty-add-host').addEventListener('click',()=>editHost());
 $('edit-mode').addEventListener('click',()=>{editing=!editing;updateEditing();});
+if (browserClient) {
+  const scaleInput = $('scale-value');
+  scaleInput.addEventListener('change', () => {
+    const value = Number(scaleInput.value.trim().replace(/%$/, ''));
+    applyUiScale(value > 0 ? value : config.ui_scale);
+    sendConfig();
+  });
+  scaleInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter') scaleInput.blur();
+  });
+}
 $('sidebar-toggle').addEventListener('click',()=>{config.sidebar_hidden=!document.body.classList.contains('sidebar-hidden');document.body.classList.toggle('sidebar-hidden',config.sidebar_hidden);fitSessions();sendConfig();});
 const sidebarResizer=$('sidebar-resizer');
 let resizingSidebar=false;

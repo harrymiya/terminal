@@ -1,0 +1,537 @@
+(() => {
+  'use strict';
+
+  const authKey = 'rdt-web-token';
+  const bridge = new EventTarget();
+  const connections = new Map();
+  const aliases = new Map();
+  const revisions = new Map();
+  const passwordHosts = new Set();
+  const probes = new Map();
+  const defaults = [
+    {name: 'Codex', command: 'codex', icon: 'brand:codex'},
+    {name: 'OpenCode', command: 'opencode', icon: 'brand:opencode'},
+    {name: 'Antigravity', command: 'agy', icon: 'brand:antigravity'},
+    {name: 'Shell', command: 'bash -l', icon: 'brand:shell'},
+  ];
+  const preferenceKeys = [
+    'theme', 'current_host_id', 'default_host_id', 'tiled', 'tile_layout', 'ui_scale',
+    'sidebar_hidden', 'sidebar_width', 'auto_enter', 'auto_enter_delay', 'auto_sync_enabled',
+    'sync_interval_seconds', 'host_metrics_interval_seconds', 'agent_quota_interval_seconds',
+  ];
+  const $ = id => document.getElementById(id);
+  const emit = (type, fields = {}) => bridge.dispatchEvent(new MessageEvent('message', {data: {type, ...fields}}));
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const canonical = id => aliases.get(id) || id;
+  const hostPath = id => '/hosts/' + encodeURIComponent(canonical(id));
+  const sessionPath = host => hostPath(host.id) + '/users/' + encodeURIComponent(host.username) + '/sessions';
+  const changed = (before, after) => JSON.stringify(before) !== JSON.stringify(after);
+  let token = sessionStorage.getItem(authKey) || '';
+  let account = null;
+  let config = null;
+  let preferences = {};
+  let queue = Promise.resolve();
+  let version = 0;
+  let lastSync = 0;
+  let scheduledSync = false;
+  let polling = false;
+
+  if (!crypto.randomUUID) {
+    crypto.randomUUID = () => {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+      return hex.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
+    };
+  }
+
+  async function request(path, method = 'GET', body) {
+    const headers = {'Accept': 'application/json'};
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const response = await fetch('/v1' + path, {method, headers, cache: 'no-store', body: JSON.stringify(body)});
+    const payload = await response.json();
+    if (!response.ok) {
+      const error = new Error(payload.error || ('请求失败（' + response.status + '）'));
+      error.status = response.status;
+      if (response.status === 401 && account) {
+        token = '';
+        account = null;
+        sessionStorage.removeItem(authKey);
+        location.reload();
+      }
+      throw error;
+    }
+    return payload;
+  }
+
+  const web = (action, fields) => request('/web/' + action, 'POST', fields);
+  const status = message => { $('connection-status').title = message; };
+
+  function serialize(work) {
+    const next = queue.then(work);
+    queue = next.catch(() => {});
+    return next;
+  }
+
+  function showLogin(error = '') {
+    const label = $('web-login-error');
+    label.textContent = error;
+    label.hidden = !error;
+    if (!$('web-login').open) $('web-login').showModal();
+  }
+
+  function accountConfig(hosts) {
+    return {
+      auto_sync_enabled: true, sync_interval_seconds: 5, host_metrics_interval_seconds: 10,
+      agent_quota_interval_seconds: 60, auto_enter: false, tiled: false, ...preferences,
+      theme: account.theme || preferences.theme || 'cyberpunk',
+      hosts, agents: defaults.map(agent => ({...agent})), local_host: {name: '本机', hidden: true},
+      sync_url: location.origin, sync_token: 'active', sync_username: account.username,
+      sync_is_admin: account.is_admin, offline_mode: false,
+    };
+  }
+
+  async function start(profile) {
+    account = profile;
+    try { preferences = JSON.parse(localStorage.getItem('rdt-web-prefs:' + profile.username) || '{}') || {}; }
+    catch { preferences = {}; }
+    config = accountConfig([]);
+    emit('config', {config: structuredClone(config)});
+    $('web-login').close();
+    await synchronize({force: true});
+  }
+
+  async function load() {
+    if (!token) return showLogin();
+    let profile;
+    try {
+      profile = await request('/auth/me');
+    } catch (error) {
+      if (error.status === 401) {
+        token = '';
+        sessionStorage.removeItem(authKey);
+      }
+      return showLogin(error.status === 401 ? '登录已过期，请重新登录。' : error.message);
+    }
+    await start(profile);
+  }
+
+  async function synchronize({force = false, expected = version} = {}) {
+    if (!account) return;
+    const [{hosts: profiles}, {theme}] = await Promise.all([request('/hosts'), request('/preferences')]);
+    const syncedSessions = {};
+    const hosts = await Promise.all(profiles.filter(host => !host.deleted).map(async profile => {
+      const id = encodeURIComponent(profile.id);
+      const [agents, workspaces, sessions] = await Promise.all([
+        request('/agents/' + id), request('/workspaces/' + id), request(sessionPath(profile)),
+      ]);
+      revisions.set(profile.id, {agents: agents.revision, workspaces: workspaces.revision});
+      syncedSessions[profile.id] = sessions.sessions;
+      const list = agents.configured ? agents.agents : defaults.map(agent => ({...agent}));
+      return {
+        ...profile, directories: workspaces.workspaces, agents: list,
+        selected_agent: Math.max(0, list.findIndex(agent => agent.command === profile.selected_agent_command)),
+        credential_saved: passwordHosts.has(profile.id),
+      };
+    }));
+    lastSync = Date.now();
+    if (expected !== version) return;
+    account.theme = theme;
+    config = accountConfig(hosts);
+    for (const key of ['default_host_id', 'current_host_id']) config[key] = canonical(config[key]);
+    emit('config', {config: structuredClone(config)});
+    if (force || config.auto_sync_enabled) {
+      emit('sync-sessions', {hosts: syncedSessions, remapped_hosts: Object.fromEntries(aliases)});
+    }
+  }
+
+  function hostFields(host) {
+    const port = Number(host.lan_port || host.external_port || host.port) || 22;
+    return {
+      id: canonical(host.id), name: host.name, username: host.username, icon: host.icon || '',
+      lan_address: host.lan_address || '', external_address: host.external_address || '',
+      port, lan_port: Number(host.lan_port) || port, external_port: Number(host.external_port) || port,
+      selected_agent_command: host.agents?.[host.selected_agent]?.command || '',
+      legacy_keys: [...new Set([...(host.legacy_keys || []), host.sync_id].filter(Boolean))].slice(0, 16),
+    };
+  }
+
+  function listFields(list, kind) {
+    return (list || []).map(item => ({
+      id: item.id || crypto.randomUUID().replaceAll('-', ''), name: item.name, icon: item.icon || '✳',
+      ...(kind === 'agents' ? {command: item.command} : {path: item.path}),
+    }));
+  }
+
+  function save(message) {
+    if (!account) return;
+    const expected = ++version;
+    const previous = config;
+    const next = structuredClone(message.config);
+    config = next;
+    for (const key of preferenceKeys) preferences[key] = next[key];
+    localStorage.setItem('rdt-web-prefs:' + account.username, JSON.stringify(preferences));
+    return serialize(async () => {
+      let remoteChanged = false;
+      for (const host of next.hosts) {
+        const old = previous?.hosts.find(item => canonical(item.id) === canonical(host.id));
+        const fields = hostFields(host);
+        if (!old || changed(hostFields(old), fields)) {
+          const {host: saved} = await request(hostPath(host.id), 'PUT', fields);
+          if (saved.id !== host.id) aliases.set(host.id, saved.id);
+          remoteChanged = true;
+        }
+        const id = canonical(host.id);
+        for (const [kind, key] of [['agents', 'agents'], ['workspaces', 'directories']]) {
+          if (!changed(old?.[key] || [], host[key] || [])) continue;
+          const path = '/' + kind + '/' + encodeURIComponent(id);
+          const base = revisions.get(id)?.[kind] ?? (await request(path)).revision;
+          const result = await request(path, 'PUT', {base_revision: base, [kind]: listFields(host[key], kind)});
+          revisions.set(id, {...revisions.get(id), [kind]: result.revision});
+          remoteChanged = true;
+        }
+      }
+      const password = message.ssh_password_change;
+      if (password) {
+        const id = canonical(password.host_id);
+        await web('password', {...password, host_id: id});
+        if (password.password) passwordHosts.add(id);
+        else passwordHosts.delete(id);
+        for (const key of probes.keys()) if (key.startsWith(id + ':')) probes.delete(key);
+        remoteChanged = true;
+      }
+      if (next.theme && next.theme !== account.theme) {
+        const {theme} = await request('/preferences', 'PUT', {theme: next.theme});
+        account.theme = theme;
+      }
+      if (remoteChanged) await synchronize({expected});
+      emit('saved');
+    });
+  }
+
+  async function connect(message) {
+    const item = {id: message.id, attempt: message.attempt, host: message.host, agent: message.agent,
+      offset: 0, pending: '', ending: false};
+    resize(item, message);
+    const previous = connections.get(item.id);
+    connections.set(item.id, item);
+    try {
+      await queue;
+      if (previous?.channel) await web('close', {channel: previous.channel});
+      const response = await web('connect', {host_id: canonical(item.host.id), session_id: item.id,
+        cols: item.cols, rows: item.rows, restore_only: message.restore_only});
+      item.channel = response.channel;
+      if (connections.get(item.id) !== item) {
+        await web('close', {channel: item.channel, terminate_remote: item.terminate});
+        return;
+      }
+      emit('endpoint-selected', {...response, id: item.id, attempt: item.attempt});
+      resize(item, item);
+      void poll();
+    } catch (error) {
+      if (connections.get(item.id) === item) {
+        emit('error', {id: item.id, attempt: item.attempt, message: error.message});
+      }
+    }
+  }
+
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try {
+      while (account) {
+        const active = [...connections.values()].filter(item => item.channel && !item.ending);
+        if (!active.length) return;
+        const query = new URLSearchParams(active.map(item => ['channel', item.channel + ':' + item.offset]));
+        try {
+          const {channels} = await request('/web/output?' + query);
+          for (const item of active) {
+            if (connections.get(item.id) !== item) continue;
+            const state = channels[item.channel];
+            if (!state) continue;
+            const destination = {id: item.id, attempt: item.attempt};
+            if (state.ready && !item.ready) {
+              item.ready = true;
+              emit('connected', {...destination, can_resume: true});
+            }
+            if (state.data) emit('output', {...destination, data: state.data});
+            if (state.offset !== undefined) item.offset = state.offset;
+            if (state.expired || state.code != null) {
+              item.ending = true;
+              emit('closed', {...destination, code: state.expired ? 255 : state.code, remote_session_missing: state.code === 42});
+            }
+          }
+        } catch (error) {
+          status('终端连接：' + error.message);
+          await delay(1000);
+        }
+      }
+    } finally {
+      polling = false;
+    }
+  }
+
+  async function sendInput(item) {
+    if (item.sending) return;
+    item.sending = true;
+    try {
+      while (item.pending && connections.get(item.id) === item && item.ready && !item.ending) {
+        let size = Math.min(16000, item.pending.length);
+        if (/[\uD800-\uDBFF]/.test(item.pending[size - 1]) && size < item.pending.length) size -= 1;
+        const data = item.pending.slice(0, size);
+        item.pending = item.pending.slice(size);
+        await web('input', {channel: item.channel, data});
+      }
+    } catch (error) {
+      item.pending = '';
+      status(error.message);
+    } finally {
+      item.sending = false;
+    }
+  }
+
+  function resize(item, {cols, rows}) {
+    item.cols = Math.min(500, Math.max(2, cols));
+    item.rows = Math.min(200, Math.max(1, rows));
+    clearTimeout(item.resizeTimer);
+    if (!item.channel || item.ending) return;
+    item.resizeTimer = setTimeout(() => {
+      if (connections.get(item.id) === item && !item.ending) {
+        void web('resize', {channel: item.channel, cols: item.cols, rows: item.rows}).catch(error => status(error.message));
+      }
+    }, 40);
+  }
+
+  async function close(message) {
+    const item = connections.get(message.id);
+    if (!item) return;
+    connections.delete(message.id);
+    item.terminate = message.terminate_remote;
+    clearTimeout(item.resizeTimer);
+    if (item.channel) await web('close', {channel: item.channel, terminate_remote: item.terminate});
+  }
+
+  function base64(bytes) {
+    let result = '';
+    for (let i = 0; i < bytes.length; i += 8192) result += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(result);
+  }
+
+  function probe(key, interval, work) {
+    if (Date.now() - (probes.get(key) || 0) < interval) return;
+    probes.set(key, Date.now());
+    void work().catch(() => {});
+  }
+
+  function collectIndicators() {
+    const host = config.hosts.find(item => item.id === canonical(config.current_host_id)) || config.hosts[0];
+    if (!host) return;
+    const id = host.id;
+    probe(id + ':metrics', 1000 * (config.host_metrics_interval_seconds || 10), async () => {
+      const metrics = await web('metrics', {host_id: id});
+      if (metrics.memory != null) emit('host-metrics', {host_id: id, ...metrics});
+    });
+    const agents = new Map();
+    const selected = host.agents?.[host.selected_agent];
+    if (selected) agents.set(id + ':' + selected.command, [id, selected.command]);
+    for (const item of connections.values()) {
+      const hostId = canonical(item.host.id);
+      agents.set(hostId + ':' + item.agent.command, [hostId, item.agent.command]);
+      const kind = String(item.agent.command).match(/^(?:\S*\/)?(codex|agy|antigravity)(?:\s|$)/)?.[1];
+      if (!kind || !item.ready || item.ending) continue;
+      probe(hostId + ':title:' + item.id, 15000, async () => {
+        const {title} = await web('title', {host_id: hostId, session_id: item.id, kind: kind === 'codex' ? 'codex' : 'agy'});
+        if (title && title !== item.title && connections.get(item.id) === item) {
+          item.title = title;
+          const osc = '\x1b]0;RDT_TITLE:' + base64(new TextEncoder().encode(title)) + '\x07';
+          emit('output', {id: item.id, attempt: item.attempt, data: base64(new TextEncoder().encode(osc))});
+        }
+      });
+    }
+    for (const [key, [hostId, command]] of agents) {
+      if (!/^(?:\S*\/)?(?:codex|codex2|codx|agy|agy2)(?:\s|$)/.test(command)) continue;
+      probe(key, 1000 * (config.agent_quota_interval_seconds || 60), async () => {
+        const {windows} = await web('quota', {host_id: hostId, command});
+        emit('agent-quota', {host_id: hostId, command, windows});
+      });
+    }
+  }
+
+  async function sendFile(message) {
+    const item = connections.get(message.id);
+    const image = message.action === 'upload-image';
+    try {
+      if (!item?.ready || item.ending) throw new Error('请先连接终端');
+      await web('upload', {channel: item.channel, image, file_name: message.file_name || '', data: message.data});
+      emit(image ? 'image-uploaded' : 'file-uploaded', {id: message.id});
+    } catch (error) {
+      emit('error', {id: message.id, message: error.message});
+    }
+  }
+
+  async function readClipboard(id) {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const type = item.types.find(value => value.startsWith('image/'));
+        if (!type) continue;
+        const file = await item.getType(type);
+        if (file.size <= 20 * 1024 * 1024) {
+          const data = base64(new Uint8Array(await file.arrayBuffer()));
+          return emit('clipboard-image', {id, success: true, data});
+        }
+      }
+    } catch {}
+    emit('clipboard-image', {id, success: false, message: '请直接粘贴图片，或选择本地图片。'});
+  }
+
+  async function copyText(text) {
+    if (!text) return;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {}
+    }
+    const active = document.activeElement;
+    const input = document.createElement('textarea');
+    input.value = text;
+    input.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.append(input);
+    try {
+      input.select();
+      if (!document.execCommand('copy')) status('浏览器未允许写入剪贴板');
+    } finally {
+      input.remove();
+      active?.focus();
+    }
+  }
+
+  async function updateUser(message) {
+    try {
+      const path = '/admin/users' + (message.user_id ? '/' + encodeURIComponent(message.user_id) : '');
+      const deleting = message.action === 'admin-user-delete';
+      await request(path, deleting ? 'DELETE' : message.user_id ? 'PUT' : 'POST', deleting ? undefined : {
+        username: message.username, password: message.password, is_admin: message.is_admin,
+      });
+      emit('admin-result', {success: true});
+    } catch (error) {
+      emit('admin-result', {success: false, message: error.message});
+    }
+  }
+
+  async function handle(message) {
+    switch (message.action) {
+      case 'load-config': return load();
+      case 'sync-auth':
+        if (message.mode === 'logout') {
+          try {
+            await web('logout', {});
+            sessionStorage.removeItem(authKey);
+            location.reload();
+          } catch (error) {
+            emit('sync-auth-result', {auth: true, success: false, message: error.message});
+          }
+        }
+        return;
+      case 'save-config': return save(message);
+      case 'sync-now': return serialize(() => synchronize({force: true}));
+      case 'connect': return connect(message);
+      case 'close': return close(message);
+      case 'input': {
+        const item = connections.get(message.id);
+        if (!item?.ready || item.ending) return;
+        item.pending += message.data;
+        return sendInput(item);
+      }
+      case 'resize': {
+        const item = connections.get(message.id);
+        if (item) resize(item, message);
+        return;
+      }
+      case 'delete-host-profile':
+        return serialize(() => request(hostPath(message.host_id), 'DELETE'));
+      case 'session-sync':
+        return serialize(() => request(sessionPath(message.host) + '/' + encodeURIComponent(message.id), message.method, message.item));
+      case 'record-operation-log':
+        return serialize(() => request('/operation-logs', 'POST', {...message.entry,
+          host_id: canonical(message.entry.host_id), client: 'web'}));
+      case 'sync-operation-logs': {
+        const {logs} = await request('/operation-logs');
+        return emit('operation-logs', {logs});
+      }
+      case 'browse-directories':
+        try {
+          await queue;
+          const result = await web('browse', {host_id: canonical(message.host.id), path: message.path});
+          return emit('browse-result', {...result, request_id: message.request_id});
+        } catch (error) {
+          return emit('browse-result', {error: error.message, request_id: message.request_id});
+        }
+      case 'upload-file':
+      case 'upload-image':
+        return sendFile(message);
+      case 'read-clipboard-image':
+        return readClipboard(message.id);
+      case 'write-clipboard-text':
+        return copyText(message.text);
+      case 'admin-users':
+        return emit('admin-users', await request('/admin/users'));
+      case 'admin-user-save':
+      case 'admin-user-delete':
+        return updateUser(message);
+    }
+  }
+
+  bridge.postMessage = message => {
+    void handle(message).catch(error => emit('notice', {message: error.message}));
+  };
+  bridge.browser = true;
+  (window.chrome ||= {}).webview = bridge;
+
+  $('web-login').addEventListener('cancel', event => event.preventDefault());
+  $('web-login-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('button');
+    submit.disabled = true;
+    const credentials = Object.fromEntries(new FormData(form));
+    try {
+      const profile = await request('/auth/login', 'POST', credentials);
+      token = profile.access_token;
+      sessionStorage.setItem(authKey, token);
+      form.reset();
+      await start(profile);
+    } catch (error) {
+      if (account) status(error.message);
+      else showLogin(error.message);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  if (location.pathname === '/web') history.replaceState(null, '', '/web/' + location.search + location.hash);
+  window.addEventListener('online', () => emit('network-resume'));
+  window.addEventListener('pagehide', event => {
+    if (event.persisted || !token) return;
+    const channels = [...connections.values()].map(item => item.channel).filter(Boolean);
+    if (!channels.length) return;
+    void fetch('/v1/web/detach', {method: 'POST', keepalive: true,
+      headers: {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
+      body: JSON.stringify({channels}),
+    }).catch(() => {});
+  });
+  setInterval(() => {
+    if (!account || !config || document.hidden) return;
+    if (config.auto_sync_enabled && !scheduledSync && Date.now() - lastSync >= 1000 * (config.sync_interval_seconds || 5)) {
+      scheduledSync = true;
+      void serialize(() => synchronize()).catch(error => status(error.message)).finally(() => {
+        lastSync = Date.now();
+        scheduledSync = false;
+      });
+    }
+    collectIndicators();
+  }, 1000);
+})();

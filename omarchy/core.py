@@ -35,9 +35,9 @@ def format_file_size(size):
     return f"{max(1, round(size / 1024))} KB"
 
 
-def image_upload_command():
+def image_upload_command(extension=".png"):
     """Write stdin atomically to a private remote file and return its absolute path."""
-    name = uuid.uuid4().hex + ".png"
+    name = uuid.uuid4().hex + extension
     return ("umask 077; dir=\"$HOME/.remote-dev-terminal/images\"; "
             "mkdir -p -- \"$dir\" || exit 1; "
             f'tmp="$dir/.{name}.tmp"; target="$dir/{name}"; '
@@ -1227,19 +1227,17 @@ def read_agent_quota(host, command, directory=None, control_path=None):
                 "-p", str(port), "-l", host["username"], "--", address]
         env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
         env["RDT_SSH_NONINTERACTIVE"] = "1"
+    arguments = '-p "/usage" --output-format json' if kind == "agy" else "app-server --listen stdio://"
+    command = "exec " + shlex.quote(executable) + " " + arguments if local else quota_remote_command(directory, executable, arguments)
+    return read_quota_from_argv(kind, base + [command], env, cwd)
+
+
+def read_quota_from_argv(kind, args, env, cwd=None):
     if kind == "agy":
-        if local:
-            args = base + ["exec " + shlex.join([executable, "-p", "/usage", "--output-format", "json"])]
-        else:
-            args = base + [quota_remote_command(directory, executable, '-p "/usage" --output-format json')]
         output = subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          env=env, cwd=cwd, timeout=30)
         return quota_from_agy(json.loads(output[output.index(b"{"):]))
 
-    if local:
-        args = base + ["exec " + shlex.join([executable, "app-server", "--listen", "stdio://"])]
-    else:
-        args = base + [quota_remote_command(directory, executable, "app-server --listen stdio://")]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, env=env, cwd=cwd, bufsize=0) as proc:
         try:

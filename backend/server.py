@@ -12,6 +12,7 @@ import secrets
 import shlex
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -21,6 +22,10 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from backend.web_terminal import WebTerminals
 
 MAX_BODY = 65536
 MAX_MEMORY_BODY = 2 * 1024 * 1024
@@ -491,6 +496,7 @@ merge_agents = merge_workspaces
 
 def create_server(address, database, token=None):
     database = str(database)
+    web_terminals = WebTerminals(database, reader_ssh_endpoints)
     memory_consolidation_lock = threading.Lock()
     memory_consolidation_users = set()
     memory_consolidation_force_users = set()
@@ -631,28 +637,46 @@ def create_server(address, database, token=None):
         threading.Thread(target=worker, name="jarvis-memory-consolidation", daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
-        def serve_reader_asset(self, path):
+        def serve_frontend_asset(self, path):
             reader_assets = {
                 "/reader": ("index.html", "text/html; charset=utf-8"),
                 "/reader/": ("index.html", "text/html; charset=utf-8"),
                 "/reader/app.js": ("app.js", "application/javascript; charset=utf-8"),
                 "/reader/style.css": ("style.css", "text/css; charset=utf-8"),
             }
-            asset = reader_assets.get(path)
+            web_assets = {
+                "/web": ("web-terminal", "index.html", "text/html"),
+                "/web/": ("web-terminal", "index.html", "text/html"),
+                "/web/bridge.js": ("web-terminal", "app.js", "application/javascript"),
+                "/web/web.css": ("web-terminal", "style.css", "text/css"),
+                "/web/app.js": ("windows/native/www", "app.js", "application/javascript"),
+                **{f"/web/{name}.css": ("windows/native/www", f"{name}.css", "text/css")
+                   for name in ("app", "layout", "scale", "xterm")},
+            }
+            asset = web_assets.get(path)
+            if not asset and (icon := re.fullmatch(r"/web/agent-icons/([a-z0-9-]+\.png)", path)):
+                asset = ("assets/agent-icons", icon[1], "image/png")
+            is_web = asset is not None
+            if not asset and (reader_asset := reader_assets.get(path)):
+                filename, content_type = reader_asset
+                asset = ("kindle-reader", filename, content_type)
             if asset is None:
                 return False
-            filename, content_type = asset
+            directory, filename, content_type = asset
             try:
-                body = (Path(__file__).resolve().parent.parent / "kindle-reader" / filename).read_bytes()
+                body = (Path(__file__).resolve().parent.parent / directory / filename).read_bytes()
             except OSError:
                 self.send_error(404)
                 return True
             self.send_response(200)
-            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Type", content_type + "; charset=utf-8"
+                             if is_web and not content_type.startswith("image/") else content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            styles = "'self' 'unsafe-inline'" if is_web else "'self'"
+            images = "'self' data: blob:" if is_web else "'self' data:"
+            self.send_header("Content-Security-Policy", f"default-src 'self'; script-src 'self'; style-src {styles}; connect-src 'self'; img-src {images}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(body)
             return True
@@ -748,8 +772,12 @@ def create_server(address, database, token=None):
                                    "theme": (account[1] or "") if account else ""})
 
         def do_GET(self):
-            if self.serve_reader_asset(urlsplit(self.path).path):
+            path = urlsplit(self.path).path
+            if self.serve_frontend_asset(path):
                 return
+            if path == "/v1/web/output":
+                if not self.authorized(): return
+                return web_terminals.output(self)
             if urlsplit(self.path).path == "/v1/reader/screen":
                 if not self.authorized(): return
                 query = dict(parse_qsl(urlsplit(self.path).query))
@@ -887,6 +915,9 @@ def create_server(address, database, token=None):
 
         def do_POST(self):
             path = urlsplit(self.path).path
+            if path.startswith("/v1/web/") and path != "/v1/web/logout":
+                if not self.authorized(): return
+                return web_terminals.request(self, path.rsplit("/", 1)[-1])
             if path == "/v1/admin/users":
                 if not self.admin_authorized(): return
                 try:
@@ -928,12 +959,15 @@ def create_server(address, database, token=None):
                     db.execute("UPDATE users SET salt = ?, password_hash = ?, must_change = 0 WHERE id = ?", (salt, password_hash, self.user_id))
                 self.must_change = False
                 return self.reply(200, {"password_changed": True})
-            if path == "/v1/auth/logout":
+            if path in {"/v1/auth/logout", "/v1/web/logout"}:
                 if not self.authorized(): return
                 bearer = self.headers.get("Authorization", "")[7:]
                 if bearer:
                     with sqlite3.connect(database) as db:
                         db.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (hashlib.sha256(bearer.encode()).digest(),))
+                web_terminals.drop_account(self.user_id, bearer)
+                if path == "/v1/web/logout":
+                    return self.reply(200, {"logged_out": True})
                 with READER_CONNECTIONS_LOCK:
                     dropped = [READER_CONNECTIONS.pop(connection_id) for connection_id in [key for key, item in READER_CONNECTIONS.items() if item["user_id"] == self.user_id]]
                     READER_CREDENTIALS.pop(self.user_id, None)
@@ -1592,6 +1626,7 @@ def create_server(address, database, token=None):
                     for table in ("auth_tokens", "account_sessions", "account_workspaces", "workspace_history", "account_agents", "agent_history", "account_host_state", "account_hosts", "account_operation_logs", "jarvis_short_memories", "jarvis_memory_turns", "jarvis_memory_recalls", "jarvis_memory_namespaces"):
                         db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
                     db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+                web_terminals.drop_account(user_id)
                 return self.reply(200, {"deleted": user_id})
             if not self.authorized(): return
             if path.startswith("/v1/hosts/") and path.count("/") == 3:
@@ -1629,7 +1664,12 @@ def create_server(address, database, token=None):
                 db.execute("DELETE FROM account_sessions WHERE user_id = ? AND host_id = 'legacy' AND username = 'legacy' AND id = ?", (self.user_id, session_id))
             self.reply(200, {"deleted": session_id})
 
-    server = ThreadingHTTPServer(address, Handler)
+    class SyncHTTPServer(ThreadingHTTPServer):
+        def server_close(self):
+            web_terminals.close()
+            super().server_close()
+
+    server = SyncHTTPServer(address, Handler)
     server.memory_maintenance_stop = threading.Event()
 
     def memory_maintenance():

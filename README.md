@@ -51,3 +51,7 @@ To verify an already published version through the same Wish backend path, run `
 各端使用相同的版本号，以 `android/app/build.gradle.kts` 的 `versionName` 为准。修改版本后运行 `python3 scripts/sync-desktop-versions.py`，提交各桌面目录生成的 `version.py`；使用 `python3 scripts/sync-desktop-versions.py --check` 检查是否一致。Android 的 `versionCode` 仍需在发布时单独递增。
 
 跨设备共享会话的服务、frp 示例及客户端配置见 [同步服务说明](backend/README.md)。
+
+## Web 客户端
+
+启动同步服务后，打开 `/web/` 使用 [Remote Dev Terminal Web](web-terminal/README.md)，或打开 `/reader/` 使用 [Kindle 阅读页](kindle-reader/README.md)。

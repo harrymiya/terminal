@@ -3,7 +3,10 @@ import math
 import subprocess
 from pathlib import Path
 
-from core import ssh_address, ssh_port, ssh_auth_environment
+if __package__:
+    from .core import ssh_address, ssh_port, ssh_auth_environment
+else:
+    from core import ssh_address, ssh_port, ssh_auth_environment
 
 
 # The CPU sample is an interval measurement; Linux iowait counts as idle.
