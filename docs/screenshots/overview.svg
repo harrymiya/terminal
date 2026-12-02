@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1260" height="650" viewBox="0 0 1260 650" role="img" aria-labelledby="title desc">
+  <title id="title">Remote Dev Terminal · 切换设备，开发继续</title>
+  <desc id="desc">在 Linux 开发机的工作区运行 CLI Agent，通过 tmux 持续工作，使用自动确认、跨端同步和 Android Jarvis 语音助手接续任务。</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#081827"/>
+      <stop offset="1" stop-color="#100e25"/>
+    </linearGradient>
+    <linearGradient id="accent">
+      <stop stop-color="#57e8ea"/>
+      <stop offset="1" stop-color="#b6a7ff"/>
+    </linearGradient>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <path d="M 30 0 H 0 V 30" fill="none" stroke="#8de5ed" stroke-opacity=".065"/>
+    </pattern>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif; }
+      .title { font-size: 54px; font-weight: 800; fill: #f4fcff; }
+      .brand { font-size: 18px; font-weight: 700; letter-spacing: 3px; fill: #76ebed; }
+      .sub { font-size: 21px; fill: #b3c7db; }
+      .heading { font-size: 24px; font-weight: 700; fill: #f4fcff; }
+      .label { font-size: 18px; font-weight: 700; fill: #e2f4ff; }
+      .copy { font-size: 17px; fill: #bccde1; }
+      .small { font-size: 15px; fill: #b3c7db; }
+      .cyan { fill: #76ebed; }
+      .violet { fill: #c2b3ff; }
+    </style>
+  </defs>
+  <rect width="1260" height="650" rx="28" fill="url(#background)"/>
+  <rect width="1260" height="650" rx="28" fill="url(#grid)"/>
+  <rect x="47" y="50" width="4" height="110" rx="2" fill="url(#accent)"/>
+  <text x="68" y="66" class="brand">REMOTE DEV TERMINAL</text>
+  <text x="66" y="126" class="title">切换设备，开发继续</text>
+  <text x="68" y="163" class="sub">CLI Agent 运行于 Linux 开发机，从 PC、Android 或 Web 接续同一个会话。</text>
+
+  <g transform="translate(48 205)">
+    <rect width="364" height="319" rx="20" fill="#101f31" stroke="#315264"/>
+    <path d="M27 29h16l5 6h24v24H27z" fill="none" stroke="#76ebed" stroke-width="2.5" stroke-linejoin="round"/>
+    <text x="27" y="96" class="heading">Agent × 工作区</text>
+    <text x="27" y="124" class="copy">每个项目搭配合适的工具，并行开发。</text>
+    <rect x="27" y="147" width="310" height="42" rx="9" fill="#1b3044"/>
+    <text x="43" y="174" class="label cyan">Codex</text>
+    <text x="181" y="174" class="copy">API 开发与测试</text>
+    <rect x="27" y="198" width="310" height="42" rx="9" fill="#1b3044"/>
+    <text x="43" y="225" class="label cyan">OpenCode</text>
+    <text x="181" y="225" class="copy">Android 排障</text>
+    <rect x="27" y="249" width="310" height="42" rx="9" fill="#1b3044"/>
+    <text x="43" y="276" class="label cyan">Antigravity</text>
+    <text x="181" y="276" class="copy">部署与回归</text>
+  </g>
+
+  <g transform="translate(448 205)">
+    <rect width="364" height="319" rx="20" fill="#111e33" stroke="#435579"/>
+    <rect x="27" y="28" width="45" height="31" rx="5" fill="none" stroke="#8de8ee" stroke-width="2.5"/>
+    <path d="m37 37 6 6-6 6m11 0h12" fill="none" stroke="#8de8ee" stroke-width="2" stroke-linecap="round"/>
+    <text x="27" y="96" class="heading">持续工作</text>
+    <text x="27" y="124" class="copy">SSH 连接 Linux，tmux 保留工作现场。</text>
+    <rect x="27" y="149" width="310" height="142" rx="13" fill="#1a2a42"/>
+    <text x="45" y="185" class="label cyan">自动确认</text>
+    <text x="45" y="216" class="copy">可按规则和延时确认匹配的提示。</text>
+    <path d="M45 235h273" stroke="#3b5269"/>
+    <text x="45" y="264" class="small">客户端离开后，存活的远端任务可继续运行。</text>
+  </g>
+
+  <g transform="translate(848 205)">
+    <rect width="364" height="319" rx="20" fill="#1b1934" stroke="#574d79"/>
+    <rect x="27" y="27" width="39" height="25" rx="4" fill="none" stroke="#c2b3ff" stroke-width="2.5"/>
+    <path d="M36 59h16m-8-7v7" stroke="#c2b3ff" stroke-width="2" stroke-linecap="round"/>
+    <rect x="59" y="39" width="15" height="22" rx="3" fill="#1b1934" stroke="#c2b3ff" stroke-width="2"/>
+    <text x="27" y="96" class="heading">多端同步</text>
+    <text x="27" y="124" class="copy">同步主机、Agent、工作区和会话记录。</text>
+    <text x="27" y="162" class="label violet">PC · Android · Web · Kindle</text>
+    <rect x="27" y="189" width="310" height="102" rx="13" fill="#2a2346"/>
+    <text x="45" y="225" class="label violet">Jarvis · Android 语音助手</text>
+    <text x="45" y="256" class="copy">语音发起任务、查询或播报进度。</text>
+  </g>
+
+  <path d="M419 363h22m-7-7 7 7-7 7M819 363h22m-7-7 7 7-7 7" fill="none" stroke="url(#accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="48" y="552" width="1164" height="55" rx="14" fill="#142338" stroke="#30445d"/>
+  <text x="630" y="587" text-anchor="middle" class="copy">桌面并行开发　·　通勤时查看进度　·　手机接手审批　·　浏览器临时处理　·　Kindle 巡看会话</text>
+</svg>

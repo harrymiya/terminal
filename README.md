@@ -1,8 +1,63 @@
 # Remote Dev Terminal
 
-Kotlin Android app for opening SSH development sessions and running remote CLI agents.
+**切换设备，开发继续。** 把 Codex、OpenCode、Antigravity 或自定义 CLI 放进不同的远端工作区。任务在 Linux 开发机上运行，在 PC、Android 或 Web 上打开共享会话就能接着处理。
 
-## Build
+**远端开发机目前支持 Linux。** 开发机需要运行 SSH 服务，使用断线恢复和共享终端会话时需要安装 tmux。Windows 是 PC 客户端平台之一。
+
+![Remote Dev Terminal 总览：Agent 与工作区自由组合，通过远端 tmux 持续运行，支持自动确认、多端同步和 Android Jarvis 语音助手](docs/screenshots/overview.svg)
+
+## 核心能力
+
+| 能力 | 实际用法 |
+| --- | --- |
+| **Agent × 工作区** | 给 API 项目配 Codex、给 Android 项目配 OpenCode，再开一个 Shell 排查部署。主机可各自维护工作区和命令预设。 |
+| **持续工作** | SSH 断开或客户端离开时，远端 tmux 中仍存活的任务可以继续运行。回来后重连，或从共享会话和操作历史找回现场。 |
+| **自动确认** | 可开启带延时的规则匹配，自动回应支持的肯定选项或回车提示。适合可信工作区的重复确认，高影响操作仍应保留人工判断。 |
+| **多端同步** | 用同一个同步账号在 PC、Android 和 Web 查看主机、Agent、工作区和共享会话。Kindle 提供轻量会话阅读入口。 |
+| **Jarvis 语音助手** | 在 Android 上通过语音发起或查询任务、听进度播报。监工模式可用响铃或震动提示，会议记录可做实时转写与要点纪要。 |
+
+桌面与 Web 可用标签、平铺和浮动终端同时看多个任务。工作区支持浏览远端目录，终端可将图片和文件发给 Agent，操作历史可找回之前打开的会话。Android 提供双行快捷键、触屏输入、多任务切换和中文双宽字符渲染，并使用 Android Keystore 保护已保存的 SSH 密码。
+
+## 界面预览
+
+**PC · Omarchy 工作台**
+
+在同一台演示主机上并排查看 Codex 的 API 测试和 OpenCode 的 Android 排障。
+
+![Omarchy 工作台，左侧是主机、开发者和工作区，右侧是两个并排运行的演示终端](docs/screenshots/desktop.png)
+
+<table>
+  <tr>
+    <th>Android · 移动开发</th>
+    <th>Jarvis · 语音助手</th>
+    <th>自动确认与额度</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/android.png" alt="Android 工作台中的演示主机、Agent 和工作区" width="245"></td>
+    <td><img src="docs/screenshots/jarvis.png" alt="Android 的 Jarvis 设置，包含语音播报、会议记录和监工模式" width="245"></td>
+    <td><img src="docs/screenshots/automation.png" alt="Android 的自动回车倒计时与开发者额度设置" width="245"></td>
+  </tr>
+</table>
+
+PC 截自 Omarchy 工作台，Android 截自独立模拟器。主机和终端内容均为演示数据。
+
+## 选择客户端
+
+| 客户端 | 使用入口 |
+| --- | --- |
+| Android | [构建与安装](android/README.md) |
+| PC | [Omarchy](omarchy/README.md) · [Ubuntu](ubuntu/README.md) · [Windows 原生版](windows/README.md) |
+| Web | 同步服务启动时加上 `--enable-web-terminal`，浏览器打开 `/web/`。[Web 使用说明](web-terminal/README.md) |
+| Kindle | 浏览器打开同步服务的 `/reader/`。[Kindle 使用说明](kindle-reader/README.md) |
+
+跨设备会话、账号和网络部署见[同步服务说明](backend/README.md)。
+
+## 构建与发布
+
+<details>
+<summary>Android 打包、测试上传与 OSS 发布</summary>
+
+### Build
 
 ```bash
 bash scripts/build-apk.sh
@@ -15,7 +70,7 @@ advance the Android patch version and version code, synchronize desktop version
 files and build the new release. Publishing scripts read the APK's build record
 and verify its bytes before upload.
 
-## Build and upload to APP test
+### Build and upload to APP test
 
 Set `APK_RELEASE_TOKEN` or store the token in the ignored file
 `config/app-release-upload.token`, then run:
@@ -28,30 +83,14 @@ The upload creates a non-forced draft on the APP test management endpoint. Publi
 [`remote-dev-terminal-apk`](.agents/skills/remote-dev-terminal-apk/SKILL.md)
 for the full packaging workflow.
 
-## OSS release and Android self-update
+### OSS release and Android self-update
 
 Copy `config/app-update-oss.env.example` to the ignored `config/app-update-oss.env` and set the fixed bucket and Wish download host. The Wish deployment container provides the shared storage client and `WISH_HEALTH_OSS_ACCESS_KEY_ID` / `WISH_HEALTH_OSS_ACCESS_KEY_SECRET`; credentials never belong in this repository. Build with `bash scripts/build-apk.sh`, then publish with `APK_RELEASE_UPDATE_LOG="release notes" bash scripts/release-oss.sh`.
 
 Release and management uploads are staged to the Wish deployment container and run as detached background tasks in `dfp-wish-app1-ddd`. These scripts do not implement OSS requests. The Wish worker publishes the fixed objects `remote-dev-terminal/android/stable/RemoteDevTerminal.apk` and `remote-dev-terminal/android/stable/version.json`, then downloads the APK through Wish HTTPS and checks the full SHA-256 and byte range. The Android app checks and downloads through `https://rxapp.ruixinjiankang.com.cn/downloads/remote-dev-terminal/` only; no CDN or direct phone-to-OSS access is used. The in-app updater verifies the SHA-256 and opens Android's package installer, which still requires the device owner's install confirmation.
 
-To verify an already published version through the same Wish backend path, run `bash scripts/verify-apk-update.sh`. Bucket provisioning and legacy custom OSS-domain setup are handled by Wish operations; the old terminal-side OSS provisioning tools have been removed.
+To verify an already published version through the same Wish backend path, run `bash scripts/verify-apk-update.sh`. Wish operations handles bucket provisioning and legacy custom OSS domains.
 
-## Included
+</details>
 
-- Local SSH host, project directory, and agent configuration with editable names and emoji icons.
-- Password encryption backed by Android Keystore and first-connection SSH host-key confirmation.
-- Interactive SSH PTY with reconnect attempts and a separate tmux session for every task.
-- Multiple task tabs with horizontal swipe, output activity, unread indicators, and approval-prompt notices.
-- Termux-style fixed two-row key strip, transparent terminal input, double-width CJK rendering, and a keyboard toggle.
-
-# 桌面版
-
-桌面版本分别位于 [Omarchy](omarchy/README.md)、[Ubuntu](ubuntu/README.md) 和 [Windows](windows/README.md) 目录。Windows 版本通过 WSLg 运行，需要 WSL 2 和 Ubuntu。
-
-各端使用相同的版本号，以 `android/app/build.gradle.kts` 的 `versionName` 为准。修改版本后运行 `python3 scripts/sync-desktop-versions.py`，提交各桌面目录生成的 `version.py`；使用 `python3 scripts/sync-desktop-versions.py --check` 检查是否一致。Android 的 `versionCode` 仍需在发布时单独递增。
-
-跨设备共享会话的服务、frp 示例及客户端配置见 [同步服务说明](backend/README.md)。
-
-## Web 客户端
-
-启动同步服务后，打开 `/reader/` 使用 [Kindle 阅读页](kindle-reader/README.md)。启动时加上 `--enable-web-terminal` 即可打开 `/web/` 使用 [Remote Dev Terminal Web](web-terminal/README.md)。
+桌面版本与 Android 的 `versionName` 对齐。改版后运行 `python3 scripts/sync-desktop-versions.py` 更新版本文件，或加上 `--check` 验证一致性。Android 发布时仍需单独递增 `versionCode`。
