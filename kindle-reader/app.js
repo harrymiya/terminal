@@ -626,12 +626,13 @@
   document.addEventListener("click", function (event) {
     if (!sessionPicker.contains(event.target)) closeSessionOptions(false);
   });
-  window.addEventListener("resize", function () {
+  function handleReaderViewportChange() {
     updateReaderViewportHeight();
     positionSessionOptions();
     updateTerminalScrollbar();
-  });
-  if (window.visualViewport) window.visualViewport.addEventListener("resize", updateReaderViewportHeight);
+  }
+  window.addEventListener("resize", handleReaderViewportChange);
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", handleReaderViewportChange);
   terminalOutput.addEventListener("scroll", updateTerminalScrollbar);
   terminalScrollbar.addEventListener("keydown", function (event) {
     var step = event.shiftKey ? terminalOutput.clientHeight : 40;
