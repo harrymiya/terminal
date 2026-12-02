@@ -392,7 +392,9 @@
   }
 
   function showScreen(screen) {
-    var value = String(screen || "");
+    var lines = String(screen || "").replace(/\r/g, "").split("\n");
+    while (lines.length > 1 && /^[\t ]*$/.test(lines[lines.length - 1])) lines.pop();
+    var value = lines.join("\n");
     if (value !== lastScreen) {
       var distanceFromBottom = terminalOutput.scrollHeight - terminalOutput.scrollTop - terminalOutput.clientHeight;
       var wasAtBottom = distanceFromBottom <= 16;
