@@ -36,8 +36,12 @@
   var sessionSelectLabel = document.getElementById("session-select-label");
   var sessionOptions = document.getElementById("session-options");
   var terminalOutput = document.getElementById("terminal-output");
+  var terminalScrollbar = document.getElementById("terminal-scrollbar");
+  var terminalScrollThumb = document.getElementById("terminal-scroll-thumb");
   var terminalInputForm = document.getElementById("terminal-input-form");
   var terminalInput = document.getElementById("terminal-input");
+  var draggingTerminalScrollbar = false;
+  var terminalScrollbarDragOffset = 0;
 
   function request(path, method, data) {
     var options = { method: method || "GET", headers: { "Accept": "application/json" } };
@@ -390,8 +394,68 @@
       if (wasAtBottom) terminalOutput.scrollTop = terminalOutput.scrollHeight;
       else terminalOutput.scrollTop = Math.min(previousScrollTop, terminalOutput.scrollHeight - terminalOutput.clientHeight);
       lastScreen = value;
+      updateTerminalScrollbar();
     }
     setMessage(readerMessage, "");
+  }
+
+  function updateTerminalScrollbar() {
+    var trackHeight = terminalScrollbar.clientHeight;
+    var viewportHeight = terminalOutput.clientHeight;
+    if (!trackHeight || !viewportHeight) return;
+    var contentHeight = Math.max(terminalOutput.scrollHeight, viewportHeight);
+    var maxScrollTop = Math.max(0, contentHeight - viewportHeight);
+    var thumbHeight = maxScrollTop ? Math.max(38, trackHeight * viewportHeight / contentHeight) : trackHeight;
+    thumbHeight = Math.min(trackHeight, thumbHeight);
+    var thumbTravel = Math.max(0, trackHeight - thumbHeight);
+    var thumbTop = maxScrollTop ? thumbTravel * terminalOutput.scrollTop / maxScrollTop : 0;
+    terminalScrollThumb.style.height = thumbHeight + "px";
+    terminalScrollThumb.style.top = thumbTop + "px";
+    terminalScrollbar.setAttribute("aria-valuenow", String(maxScrollTop ? Math.round(100 * terminalOutput.scrollTop / maxScrollTop) : 100));
+  }
+
+  function setTerminalScrollFromPointer(clientY, dragOffset) {
+    var trackRect = terminalScrollbar.getBoundingClientRect();
+    var trackHeight = terminalScrollbar.clientHeight;
+    var thumbHeight = terminalScrollThumb.offsetHeight;
+    var maxScrollTop = Math.max(0, terminalOutput.scrollHeight - terminalOutput.clientHeight);
+    var thumbTravel = Math.max(0, trackHeight - thumbHeight);
+    if (!maxScrollTop || !thumbTravel) return;
+    var thumbTop = Math.min(thumbTravel, Math.max(0, clientY - trackRect.top - dragOffset));
+    terminalOutput.scrollTop = maxScrollTop * thumbTop / thumbTravel;
+    updateTerminalScrollbar();
+  }
+
+  function eventClientY(event) {
+    if (event.touches && event.touches.length) return event.touches[0].clientY;
+    if (event.changedTouches && event.changedTouches.length) return event.changedTouches[0].clientY;
+    return event.clientY;
+  }
+
+  function beginTerminalScrollbarDrag(event) {
+    var clientY = eventClientY(event);
+    if (typeof clientY !== "number") return;
+    event.preventDefault();
+    var thumbRect = terminalScrollThumb.getBoundingClientRect();
+    terminalScrollbarDragOffset = terminalScrollThumb.contains(event.target) ? clientY - thumbRect.top : thumbRect.height / 2;
+    draggingTerminalScrollbar = true;
+    setTerminalScrollFromPointer(clientY, terminalScrollbarDragOffset);
+    if (event.pointerId !== undefined && terminalScrollbar.setPointerCapture) {
+      try { terminalScrollbar.setPointerCapture(event.pointerId); } catch (ignore) {}
+    }
+  }
+
+  function moveTerminalScrollbarDrag(event) {
+    if (!draggingTerminalScrollbar) return;
+    var clientY = eventClientY(event);
+    if (typeof clientY === "number") {
+      if (event.cancelable) event.preventDefault();
+      setTerminalScrollFromPointer(clientY, terminalScrollbarDragOffset);
+    }
+  }
+
+  function endTerminalScrollbarDrag() {
+    draggingTerminalScrollbar = false;
   }
 
   function pollScreen() {
@@ -553,7 +617,38 @@
   document.addEventListener("click", function (event) {
     if (!sessionPicker.contains(event.target)) closeSessionOptions(false);
   });
-  window.addEventListener("resize", positionSessionOptions);
+  window.addEventListener("resize", function () {
+    positionSessionOptions();
+    updateTerminalScrollbar();
+  });
+  terminalOutput.addEventListener("scroll", updateTerminalScrollbar);
+  terminalScrollbar.addEventListener("keydown", function (event) {
+    var step = event.shiftKey ? terminalOutput.clientHeight : 40;
+    if (event.key === "ArrowDown") terminalOutput.scrollTop += step;
+    else if (event.key === "ArrowUp") terminalOutput.scrollTop -= step;
+    else if (event.key === "PageDown") terminalOutput.scrollTop += terminalOutput.clientHeight;
+    else if (event.key === "PageUp") terminalOutput.scrollTop -= terminalOutput.clientHeight;
+    else if (event.key === "Home") terminalOutput.scrollTop = 0;
+    else if (event.key === "End") terminalOutput.scrollTop = terminalOutput.scrollHeight;
+    else return;
+    event.preventDefault();
+    updateTerminalScrollbar();
+  });
+
+  if (window.PointerEvent) {
+    terminalScrollbar.addEventListener("pointerdown", beginTerminalScrollbarDrag);
+    window.addEventListener("pointermove", moveTerminalScrollbarDrag);
+    window.addEventListener("pointerup", endTerminalScrollbarDrag);
+    window.addEventListener("pointercancel", endTerminalScrollbarDrag);
+  } else {
+    terminalScrollbar.addEventListener("mousedown", beginTerminalScrollbarDrag);
+    window.addEventListener("mousemove", moveTerminalScrollbarDrag);
+    window.addEventListener("mouseup", endTerminalScrollbarDrag);
+    terminalScrollbar.addEventListener("touchstart", beginTerminalScrollbarDrag, { passive: false });
+    window.addEventListener("touchmove", moveTerminalScrollbarDrag, { passive: false });
+    window.addEventListener("touchend", endTerminalScrollbarDrag);
+    window.addEventListener("touchcancel", endTerminalScrollbarDrag);
+  }
 
   document.getElementById("terminal-input-form").addEventListener("submit", function (event) {
     event.preventDefault();

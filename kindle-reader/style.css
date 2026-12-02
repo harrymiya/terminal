@@ -435,31 +435,66 @@ body.reader-active .page {
   cursor: pointer;
 }
 
-.terminal-output {
+.terminal-output-frame {
+  position: relative;
   flex: 1 1 0;
   min-height: 0;
-  max-height: none;
+  overflow: hidden;
+}
+
+.terminal-output {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
   border: 0;
-  padding: 8px 2px;
+  padding: 8px 24px 8px 2px;
   overflow-x: auto;
   overflow-y: scroll;
-  scrollbar-width: thin;
-  scrollbar-color: #555 #e8e8e8;
+  scrollbar-width: none;
 }
 
-.terminal-output::-webkit-scrollbar {
-  width: 12px;
+.terminal-output::-webkit-scrollbar:vertical {
+  width: 0;
 }
 
-.terminal-output::-webkit-scrollbar-track {
-  border-left: 1px solid #aaa;
-  background: #e8e8e8;
+.terminal-output::-webkit-scrollbar:horizontal {
+  height: 10px;
 }
 
-.terminal-output::-webkit-scrollbar-thumb {
+.terminal-output::-webkit-scrollbar-thumb:horizontal {
   border: 2px solid #e8e8e8;
   background: #555;
+}
+
+.terminal-scrollbar {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  right: 0;
+  bottom: 8px;
+  width: 20px;
+  border-left: 1px solid #aaa;
+  background: #e8e8e8;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.terminal-scroll-thumb {
+  position: absolute;
+  top: 0;
+  right: 3px;
+  left: 3px;
+  height: 100%;
+  min-height: 38px;
+  border: 1px solid #222;
+  background: #555;
+  cursor: grab;
+}
+
+.terminal-scroll-thumb:active {
+  cursor: grabbing;
 }
 
 .terminal-input-form {

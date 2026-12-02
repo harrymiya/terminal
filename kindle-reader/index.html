@@ -75,7 +75,12 @@
         <button id="refresh-button" class="plain-button" type="button">刷新</button>
       </div>
       <p id="reader-message" class="message" role="status" hidden></p>
-      <pre id="terminal-output" class="terminal-output" aria-live="polite"></pre>
+      <div class="terminal-output-frame">
+        <pre id="terminal-output" class="terminal-output" aria-live="polite"></pre>
+        <div id="terminal-scrollbar" class="terminal-scrollbar" role="scrollbar" tabindex="0" aria-label="终端历史滚动条" aria-controls="terminal-output" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+          <div id="terminal-scroll-thumb" class="terminal-scroll-thumb"></div>
+        </div>
+      </div>
       <form id="terminal-input-form" class="terminal-input-form">
         <input id="terminal-input" type="text" autocomplete="off" autocapitalize="off" aria-label="会话输入" placeholder="输入并按回车发送">
       </form>
