@@ -689,7 +689,7 @@ def create_server(address, database, token=None):
                     return self.reply(410, {"error": "终端连接已过期，请重新连接"})
                 target = reader_tmux_target(connection["session_id"])
                 with connection["io_lock"]:
-                    status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S -100 -t " + target)
+                    status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S - -t " + target)
                 if status != 0:
                     return self.reply(status, {"error": screen or "无法读取终端画面"})
                 return self.reply(200, {"screen": screen, "updated_at": int(time.time() * 1000)})
@@ -938,7 +938,7 @@ def create_server(address, database, token=None):
                         "io_lock": threading.Lock(),
                     }
                     with connection["io_lock"]:
-                        status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S -100 -t " + target)
+                        status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S - -t " + target)
                     if status != 0:
                         reader_close_ssh(connection)
                         return self.reply(status, {"error": screen or "无法读取终端画面"})

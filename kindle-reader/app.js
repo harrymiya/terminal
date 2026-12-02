@@ -62,6 +62,7 @@
   }
 
   function showLogin(message) {
+    document.body.classList.remove("reader-active");
     loginHead.hidden = false;
     loginPanel.hidden = false;
     settingsPanel.hidden = true;
@@ -77,6 +78,7 @@
   }
 
   function showResume(message) {
+    document.body.classList.remove("reader-active");
     loginHead.hidden = false;
     loginPanel.hidden = false;
     settingsPanel.hidden = true;
@@ -93,11 +95,13 @@
     loginHead.hidden = true;
     loginPanel.hidden = true;
     settingsPanel.hidden = true;
+    document.body.classList.add("reader-active");
     readerPanel.hidden = false;
   }
 
   function openSettings() {
     settingsReturnToResume = !resumePanel.hidden;
+    document.body.classList.remove("reader-active");
     loginHead.hidden = true;
     loginPanel.hidden = true;
     readerPanel.hidden = true;
@@ -109,6 +113,7 @@
     loginHead.hidden = false;
     loginPanel.hidden = false;
     readerPanel.hidden = true;
+    document.body.classList.remove("reader-active");
     resumePanel.hidden = !settingsReturnToResume;
     loginForm.hidden = settingsReturnToResume;
   }
@@ -378,8 +383,12 @@
   function showScreen(screen) {
     var value = String(screen || "");
     if (value !== lastScreen) {
+      var distanceFromBottom = terminalOutput.scrollHeight - terminalOutput.scrollTop - terminalOutput.clientHeight;
+      var wasAtBottom = distanceFromBottom <= 16;
+      var previousScrollTop = terminalOutput.scrollTop;
       terminalOutput.textContent = value || " ";
-      terminalOutput.scrollTop = terminalOutput.scrollHeight;
+      if (wasAtBottom) terminalOutput.scrollTop = terminalOutput.scrollHeight;
+      else terminalOutput.scrollTop = Math.min(previousScrollTop, terminalOutput.scrollHeight - terminalOutput.clientHeight);
       lastScreen = value;
     }
     setMessage(readerMessage, "");
@@ -525,6 +534,7 @@
   });
 
   document.getElementById("refresh-button").addEventListener("click", function () {
+    // loadHosts refreshes the host selector, then reloads sessions for the active host.
     loadHosts();
   });
 

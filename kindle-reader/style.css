@@ -292,11 +292,29 @@ code {
 .reader-panel {
   display: flex;
   flex-direction: column;
-  min-height: calc(100vh - 32px);
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .reader-panel[hidden] {
   display: none !important;
+}
+
+body.reader-active {
+  height: 100vh;
+  overflow: hidden;
+}
+
+body.reader-active .page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+@supports (height: 100dvh) {
+  body.reader-active {
+    height: 100dvh;
+  }
 }
 
 .toolbar {
@@ -418,11 +436,30 @@ code {
 }
 
 .terminal-output {
-  flex: 1 1 auto;
-  min-height: 45vh;
+  flex: 1 1 0;
+  min-height: 0;
   max-height: none;
+  margin: 0;
   border: 0;
   padding: 8px 2px;
+  overflow-x: auto;
+  overflow-y: scroll;
+  scrollbar-width: thin;
+  scrollbar-color: #555 #e8e8e8;
+}
+
+.terminal-output::-webkit-scrollbar {
+  width: 12px;
+}
+
+.terminal-output::-webkit-scrollbar-track {
+  border-left: 1px solid #aaa;
+  background: #e8e8e8;
+}
+
+.terminal-output::-webkit-scrollbar-thumb {
+  border: 2px solid #e8e8e8;
+  background: #555;
 }
 
 .terminal-input-form {
@@ -569,10 +606,6 @@ code {
 
 @media (orientation: landscape) {
   .reader-panel {
-    min-height: calc(100vh - 24px);
-  }
-
-  .terminal-output {
-    min-height: 0;
+    flex: 1 1 auto;
   }
 }
