@@ -967,7 +967,7 @@ def create_server(address, database, token=None):
                         return self.reply(410, {"error": "终端连接已过期，请重新连接"})
                     target = reader_tmux_target(connection["session_id"])
                     key = str(data.get("key", ""))
-                    key_map = {"enter": "Enter", "tab": "Tab", "escape": "Escape", "backspace": "BSpace", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "ctrl_c": "C-c"}
+                    key_map = {"enter": "Enter", "tab": "Tab", "escape": "Escape", "backspace": "BSpace", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "page_up": "PageUp", "page_down": "PageDown", "ctrl_c": "C-c"}
                     text = data.get("text", "")
                     enter = data.get("enter", True)
                     if key:

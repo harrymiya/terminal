@@ -42,6 +42,8 @@
   var terminalInput = document.getElementById("terminal-input");
   var draggingTerminalScrollbar = false;
   var terminalScrollbarDragOffset = 0;
+  var pagingTerminalScreen = false;
+  var terminalTouchStartY = null;
 
   function updateReaderViewportHeight() {
     var viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
@@ -460,11 +462,27 @@
     if (typeof clientY === "number") {
       if (event.cancelable) event.preventDefault();
       setTerminalScrollFromPointer(clientY, terminalScrollbarDragOffset);
+      var trackRect = terminalScrollbar.getBoundingClientRect();
+      var maxScrollTop = Math.max(0, terminalOutput.scrollHeight - terminalOutput.clientHeight);
+      if (clientY <= trackRect.top + 2 && terminalOutput.scrollTop <= 0) pageTerminalScreen("page_up");
+      else if (clientY >= trackRect.bottom - 2 && terminalOutput.scrollTop >= maxScrollTop) pageTerminalScreen("page_down");
     }
   }
 
   function endTerminalScrollbarDrag() {
     draggingTerminalScrollbar = false;
+  }
+
+  function pageTerminalScreen(direction) {
+    if (!connectionId || pagingTerminalScreen) return;
+    pagingTerminalScreen = true;
+    request("/v1/reader/input", "POST", { id: connectionId, key: direction }).then(function () {
+      window.setTimeout(pollScreen, 300);
+    }).catch(function (error) {
+      setMessage(readerMessage, error.message || "翻页失败");
+    }).then(function () {
+      window.setTimeout(function () { pagingTerminalScreen = false; }, 450);
+    });
   }
 
   function pollScreen() {
@@ -634,12 +652,40 @@
   window.addEventListener("resize", handleReaderViewportChange);
   if (window.visualViewport) window.visualViewport.addEventListener("resize", handleReaderViewportChange);
   terminalOutput.addEventListener("scroll", updateTerminalScrollbar);
+  terminalOutput.addEventListener("wheel", function (event) {
+    var maxScrollTop = Math.max(0, terminalOutput.scrollHeight - terminalOutput.clientHeight);
+    if (event.deltaY < 0 && terminalOutput.scrollTop <= 0) {
+      event.preventDefault();
+      pageTerminalScreen("page_up");
+    } else if (event.deltaY > 0 && terminalOutput.scrollTop >= maxScrollTop) {
+      event.preventDefault();
+      pageTerminalScreen("page_down");
+    }
+  }, { passive: false });
+  terminalOutput.addEventListener("touchstart", function (event) {
+    terminalTouchStartY = event.touches && event.touches.length ? event.touches[0].clientY : null;
+  }, { passive: true });
+  terminalOutput.addEventListener("touchend", function (event) {
+    if (terminalTouchStartY === null || !event.changedTouches || !event.changedTouches.length) return;
+    var movement = event.changedTouches[0].clientY - terminalTouchStartY;
+    terminalTouchStartY = null;
+    var maxScrollTop = Math.max(0, terminalOutput.scrollHeight - terminalOutput.clientHeight);
+    if (movement > 48 && terminalOutput.scrollTop <= 0) pageTerminalScreen("page_up");
+    else if (movement < -48 && terminalOutput.scrollTop >= maxScrollTop) pageTerminalScreen("page_down");
+  }, { passive: true });
   terminalScrollbar.addEventListener("keydown", function (event) {
     var step = event.shiftKey ? terminalOutput.clientHeight : 40;
+    var maxScrollTop = Math.max(0, terminalOutput.scrollHeight - terminalOutput.clientHeight);
     if (event.key === "ArrowDown") terminalOutput.scrollTop += step;
     else if (event.key === "ArrowUp") terminalOutput.scrollTop -= step;
-    else if (event.key === "PageDown") terminalOutput.scrollTop += terminalOutput.clientHeight;
-    else if (event.key === "PageUp") terminalOutput.scrollTop -= terminalOutput.clientHeight;
+    else if (event.key === "PageDown") {
+      if (terminalOutput.scrollTop >= maxScrollTop) pageTerminalScreen("page_down");
+      else terminalOutput.scrollTop += terminalOutput.clientHeight;
+    }
+    else if (event.key === "PageUp") {
+      if (terminalOutput.scrollTop <= 0) pageTerminalScreen("page_up");
+      else terminalOutput.scrollTop -= terminalOutput.clientHeight;
+    }
     else if (event.key === "Home") terminalOutput.scrollTop = 0;
     else if (event.key === "End") terminalOutput.scrollTop = terminalOutput.scrollHeight;
     else return;
