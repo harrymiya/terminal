@@ -486,17 +486,25 @@ RDT_PY
         }
         // tmux starts Bash directly. Bash and zsh can also run the agent wrapper in the login
         // environment, where CODEX_HOME may be defined. Other shells only run the agent itself.
+        // Keep the pane shell independent from Codex startup: if the agent command fails before
+        // attach completes, tmux must still have a live session to attach to.
         var launch = WrapAgentCommand(id, agent, separateLoginShell: true);
-        var loginLaunch = RunAgentInLoginShell(WrapAgentCommand(id, agent, separateLoginShell: false));
-        var inner = "case \"${SHELL:-/bin/bash}\" in */bash|bash|*/zsh|zsh) " + loginLaunch +
-                    ";; *) (" + (launch.Length == 0 ? ":" : launch) + ");; esac";
-        inner = $"if ({inner}); then code=0; else code=$?; fi; printf '\\n[命令已退出，状态 %s；Shell 仍然可用]\\n' \"$code\"; " +
-                "exec /bin/bash --noprofile --norc -i";
-        var create = $"tmux new-session -d -s {session} -c {qDirectory} /bin/bash --noprofile --norc -c {ShellQuote(inner)}";
+        var launchScript = $"if ({(launch.Length == 0 ? ":" : launch)}); then code=0; else code=$?; fi; " +
+                           "printf '\\n[命令已退出，状态 %s；Shell 仍然可用]\\n' \"$code\"";
+        var encodedLaunch = Convert.ToBase64String(Encoding.UTF8.GetBytes(launchScript));
+        var launchLine = $"eval \"$(printf '%s' {encodedLaunch} | base64 -d)\"";
+        var paneTarget = target + ":0.0";
+        var create = $"tmux new-session -d -s {session} -c {qDirectory} /bin/bash --noprofile --norc -i";
+        var sendLaunch = $"tmux send-keys -l -t {ShellQuote(paneTarget)} {ShellQuote(launchLine)} && " +
+                         $"tmux send-keys -t {ShellQuote(paneTarget)} C-m";
         var command = $"if ! command -v tmux >/dev/null 2>&1; then cd -- {qDirectory} && printf '%s\\n' {ShellQuote(readyMarker + "D")} && printf '%s\\n' RDT_TMUX_MISSING && exec \"${{SHELL:-/bin/bash}}\" -l -i; fi; " +
                       $"cd -- {qDirectory} && " +
-                      $"(tmux has-session -t {target} 2>/dev/null || {create} || tmux has-session -t {target} 2>/dev/null) && " +
-                      $"{attach}";
+                      $"_rdt_created=0; " +
+                      $"if ! tmux has-session -t {target} 2>/dev/null; then {create} || exit $?; _rdt_created=1; fi; " +
+                      $"tmux set-option -t {session} mouse on && " +
+                      $"tmux set-window-option -t {target} remain-on-exit on && " +
+                      $"if [ \"$_rdt_created\" -eq 1 ]; then {sendLaunch}; fi && " +
+                      $"printf '%s\\n' {ShellQuote(readyMarker + "T")} && exec tmux attach-session -t {target}";
         return EncodeRemoteCommand(command);
     }
 
