@@ -193,16 +193,78 @@ code {
   white-space: pre-wrap;
 }
 
-.terminal-note {
-  min-height: 120px;
+.terminal-panel {
   margin-top: 12px;
   border: 1px solid #555;
   padding: 12px;
 }
 
-.terminal-note p {
-  margin-bottom: 0;
+.terminal-panel p {
+  margin-bottom: 10px;
   line-height: 1.55;
+}
+
+.connect-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.connect-form label {
+  grid-column: 1 / -1;
+}
+
+.connect-form input,
+.terminal-input-form input {
+  min-width: 0;
+  padding: 8px;
+}
+
+.terminal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.terminal-output {
+  min-height: 260px;
+  max-height: 54vh;
+  overflow: auto;
+  margin: 0 0 10px;
+  border: 1px solid #222;
+  padding: 8px;
+  background: #fff;
+  color: #111;
+  font: 14px/1.25 "Courier New", monospace;
+  white-space: pre;
+}
+
+.terminal-input-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.terminal-input-form label {
+  grid-column: 1 / -1;
+}
+
+.key-row {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-top: 8px;
+}
+
+.key-row button {
+  flex: 0 0 auto;
+  min-width: 48px;
+  min-height: 42px;
+  padding: 6px 10px;
 }
 
 @media (orientation: landscape) and (min-width: 700px) {
@@ -234,7 +296,8 @@ code {
     align-items: start;
   }
 
-  .terminal-note {
-    min-height: 48vh;
+  .terminal-output {
+    min-height: 50vh;
+    max-height: 58vh;
   }
 }

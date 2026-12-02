@@ -8,6 +8,9 @@
   var hosts = [];
   var sessions = [];
   var activeSessionId = "";
+  var connectionId = "";
+  var pollTimer = null;
+  var lastScreen = null;
 
   var loginPanel = document.getElementById("login-panel");
   var readerPanel = document.getElementById("reader-panel");
@@ -19,6 +22,10 @@
   var hostSelect = document.getElementById("host-select");
   var tabs = document.getElementById("session-tabs");
   var sessionView = document.getElementById("session-view");
+  var connectPanel = document.getElementById("connect-panel");
+  var connectedPanel = document.getElementById("connected-panel");
+  var terminalOutput = document.getElementById("terminal-output");
+  var connectionStatus = document.getElementById("connection-status");
 
   function request(path, method, data) {
     var options = { method: method || "GET", headers: { "Accept": "application/json" } };
@@ -27,6 +34,7 @@
       options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(data);
     }
+    options.cache = "no-store";
     return fetch(path, options).then(function (response) {
       return response.text().then(function (body) {
         var result = {};
@@ -63,7 +71,19 @@
   function clearSessionView() {
     tabs.innerHTML = "";
     sessionView.hidden = true;
-    activeSessionId = "";
+  }
+
+  function stopConnection() {
+    if (pollTimer) window.clearInterval(pollTimer);
+    pollTimer = null;
+    lastScreen = null;
+    if (connectionId) {
+      request("/v1/reader/disconnect", "POST", { id: connectionId }).catch(function () {});
+      connectionId = "";
+    }
+    connectPanel.hidden = false;
+    connectedPanel.hidden = true;
+    terminalOutput.textContent = "";
   }
 
   function sessionTitle(item) {
@@ -80,6 +100,8 @@
     document.getElementById("session-agent").textContent = item.agent_name || item.agent_command || "—";
     document.getElementById("session-id").textContent = item.id || "—";
     sessionView.hidden = false;
+    connectPanel.hidden = Boolean(connectionId);
+    connectedPanel.hidden = !connectionId;
   }
 
   function renderTabs() {
@@ -98,6 +120,7 @@
         button.textContent = sessionTitle(item);
         button.setAttribute("aria-selected", item.id === activeSessionId ? "true" : "false");
         button.addEventListener("click", function () {
+          if (activeSessionId !== item.id) stopConnection();
           activeSessionId = item.id;
           renderTabs();
         });
@@ -118,6 +141,7 @@
   }
 
   function loadSessions() {
+    stopConnection();
     var host = hosts[hostSelect.selectedIndex];
     clearSessionView();
     if (!host) {
@@ -171,6 +195,7 @@
   }
 
   function forgetToken() {
+    stopConnection();
     token = "";
     username = "";
     try {
@@ -208,6 +233,7 @@
   });
 
   logoutButton.addEventListener("click", function () {
+    stopConnection();
     request("/v1/auth/logout", "POST", {}).catch(function () {}).then(function () {
       forgetToken();
       sessions = [];
@@ -215,6 +241,92 @@
       showLogin("");
     });
   });
+
+  function currentSession() {
+    for (var i = 0; i < sessions.length; i += 1) {
+      if (sessions[i].id === activeSessionId) return sessions[i];
+    }
+    return null;
+  }
+
+  function showScreen(screen) {
+    var value = String(screen || "");
+    if (value !== lastScreen) {
+      terminalOutput.textContent = value || "（终端当前没有输出）";
+      terminalOutput.scrollTop = terminalOutput.scrollHeight;
+      lastScreen = value;
+    }
+    connectionStatus.textContent = "已连接 · 自动刷新 10 秒";
+  }
+
+  function pollScreen() {
+    if (!connectionId) return;
+    request("/v1/reader/screen?id=" + encodeURIComponent(connectionId)).then(function (data) {
+      showScreen(data.screen);
+    }).catch(function (error) {
+      connectionStatus.textContent = error.message || "读取失败";
+      if (error.status === 410) {
+        stopConnection();
+        readerMessage.textContent = "连接过期，请重新连接会话。";
+      }
+    });
+  }
+
+  document.getElementById("connect-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    var host = hosts[hostSelect.selectedIndex];
+    var session = currentSession();
+    if (!host || !session) return;
+    var button = document.getElementById("connect-button");
+    var passwordField = document.getElementById("ssh-password");
+    button.disabled = true;
+    setMessage(readerMessage, "正在连接 SSH 并读取 tmux 画面…");
+    request("/v1/reader/connect", "POST", {
+      host_id: host.id,
+      session_id: session.id,
+      ssh_password: passwordField.value
+    }).then(function (data) {
+      connectionId = data.id;
+      passwordField.value = "";
+      connectPanel.hidden = true;
+      connectedPanel.hidden = false;
+      showScreen(data.screen);
+      setMessage(readerMessage, "已连接：" + sessionTitle(session));
+      pollTimer = window.setInterval(pollScreen, 10000);
+    }).catch(function (error) {
+      setMessage(readerMessage, error.message || "连接失败");
+    }).then(function () {
+      button.disabled = false;
+    });
+  });
+
+  document.getElementById("screen-refresh-button").addEventListener("click", pollScreen);
+
+  document.getElementById("terminal-input-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    var field = document.getElementById("terminal-input");
+    if (!connectionId || !field.value) return;
+    var sentText = field.value;
+    request("/v1/reader/input", "POST", { id: connectionId, text: sentText, enter: true }).then(function () {
+      field.value = "";
+      connectionStatus.textContent = "已发送";
+      window.setTimeout(pollScreen, 500);
+    }).catch(function (error) {
+      connectionStatus.textContent = error.message || "发送失败";
+    });
+  });
+
+  var keyButtons = document.querySelectorAll("[data-key]");
+  for (var keyIndex = 0; keyIndex < keyButtons.length; keyIndex += 1) {
+    keyButtons[keyIndex].addEventListener("click", function () {
+      if (!connectionId) return;
+      request("/v1/reader/input", "POST", { id: connectionId, key: this.getAttribute("data-key") }).then(function () {
+        window.setTimeout(pollScreen, 500);
+      }).catch(function (error) {
+        connectionStatus.textContent = error.message || "发送按键失败";
+      });
+    });
+  }
 
   try {
     token = localStorage.getItem(tokenKey) || "";

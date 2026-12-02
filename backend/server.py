@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small authenticated, persistent registry of remote terminal sessions."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import hmac
 import hashlib
@@ -9,6 +10,8 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -26,6 +29,117 @@ WORKSPACE_FIELDS = ("id", "name", "path", "icon")
 AGENT_FIELDS = ("id", "name", "command", "icon")
 MEMORY_CATEGORIES = {"profile", "preference", "project", "decision", "goal", "environment", "general"}
 MEM0_DEFAULT_URL = "http://192.168.20.45:8888"
+READER_CONNECTIONS = {}
+READER_CONNECTIONS_LOCK = threading.RLock()
+READER_CONNECTION_TTL = 15 * 60
+
+
+def reader_tmux_target(session_id):
+    normalized = str(session_id or "").replace("-", "").lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", normalized):
+        raise ValueError("invalid session id")
+    return "rdt_" + normalized[:18]
+
+
+def reader_ssh_endpoints(host):
+    endpoints = []
+    for address_key, port_key in (("lan_address", "lan_port"), ("external_address", "external_port")):
+        address = str(host.get(address_key, "")).strip()
+        if not address or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:.%_-]{0,252}", address):
+            continue
+        try:
+            port = int(host.get(port_key, host.get("port")))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535 and (address, port) not in endpoints:
+            endpoints.append((address, port))
+    if not endpoints:
+        raise ValueError("主机没有可用的 SSH 地址和端口")
+    return endpoints
+
+
+def reader_ssh(connection, remote_command):
+    username = connection["username"]
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", username):
+        return 255, "SSH 用户名格式不支持"
+    password = connection.get("password", "")
+    errors = []
+    endpoints = connection["endpoints"]
+    preferred = connection.get("preferred_endpoint", 0)
+    order = list(range(len(endpoints)))
+    if preferred in order:
+        order.remove(preferred)
+        order.insert(0, preferred)
+    for endpoint_index in order:
+        address, port = endpoints[endpoint_index]
+        askpass_path = ""
+        env = os.environ.copy()
+        args = [
+            "ssh", "-T", "-p", str(port),
+            "-o", "ConnectTimeout=8",
+            "-o", "ConnectionAttempts=1",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ServerAliveInterval=5",
+            "-o", "ServerAliveCountMax=1",
+            "-o", "NumberOfPasswordPrompts=1",
+        ]
+        if password:
+            try:
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", prefix="rdt-reader-askpass-", delete=False) as helper:
+                    askpass_path = helper.name
+                    helper.write("#!/bin/sh\nprintf '%s\\n' \"$RDT_READER_SSH_PASSWORD\"\n")
+                os.chmod(askpass_path, 0o700)
+            except OSError:
+                return 500, "无法准备 SSH 登录"
+            env["SSH_ASKPASS"] = askpass_path
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["DISPLAY"] = "rdt-reader"
+            env["RDT_READER_SSH_PASSWORD"] = password
+            args += ["-o", "BatchMode=no", "-o", "PreferredAuthentications=password,keyboard-interactive,publickey"]
+        else:
+            args += ["-o", "BatchMode=yes"]
+        args += [username + "@" + address, remote_command]
+        try:
+            result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=18, env=env, check=False)
+        except subprocess.TimeoutExpired:
+            errors.append("SSH 连接超时")
+            continue
+        except OSError:
+            return 500, "系统没有可用的 SSH 客户端"
+        finally:
+            if askpass_path:
+                try:
+                    os.unlink(askpass_path)
+                except OSError:
+                    pass
+        if result.returncode == 0:
+            connection["preferred_endpoint"] = endpoint_index
+            return 0, result.stdout.decode("utf-8", "replace")
+        error_text = result.stderr.decode("utf-8", "replace")[-2048:]
+        if "Permission denied" in error_text or "Authentication failed" in error_text:
+            errors.append("SSH 认证失败，请检查主机 SSH 密码或密钥")
+        elif "RDT_SESSION_NOT_FOUND" in error_text:
+            errors.append("这个共享 tmux 实例已不存在")
+        elif "Could not resolve hostname" in error_text:
+            errors.append("无法解析主机地址 " + address)
+        elif "Connection timed out" in error_text or "Connection refused" in error_text or "No route to host" in error_text:
+            errors.append("无法连接 " + address + ":" + str(port))
+        else:
+            errors.append(error_text.strip() or "SSH 连接失败")
+    return 502, errors[-1] if errors else "SSH 连接失败"
+
+
+def reader_connection_for(user_id, connection_id):
+    now = time.time()
+    with READER_CONNECTIONS_LOCK:
+        for old_id in [key for key, item in READER_CONNECTIONS.items() if item["expires_at"] < now]:
+            READER_CONNECTIONS.pop(old_id, None)
+        item = READER_CONNECTIONS.get(connection_id)
+        if not item or item["user_id"] != user_id:
+            return None
+        item["expires_at"] = now + READER_CONNECTION_TTL
+        return item
 
 
 def call_mem0(method, path, payload=None):
@@ -412,7 +526,7 @@ def create_server(address, database, token=None):
                 return False
             filename, content_type = asset
             try:
-                body = (Path(__file__).resolve().parent / "kindle-reader" / filename).read_bytes()
+                body = (Path(__file__).resolve().parent.parent / "kindle-reader" / filename).read_bytes()
             except OSError:
                 self.send_error(404)
                 return True
@@ -459,6 +573,7 @@ def create_server(address, database, token=None):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -518,6 +633,21 @@ def create_server(address, database, token=None):
         def do_GET(self):
             if self.serve_reader_asset(urlsplit(self.path).path):
                 return
+            if urlsplit(self.path).path == "/v1/reader/screen":
+                if not self.authorized(): return
+                query = dict(parse_qsl(urlsplit(self.path).query))
+                connection_id = query.get("id", "")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", connection_id):
+                    return self.reply(400, {"error": "无效的终端连接"})
+                connection = reader_connection_for(self.user_id, connection_id)
+                if not connection:
+                    return self.reply(410, {"error": "终端连接已过期，请重新连接"})
+                target = reader_tmux_target(connection["session_id"])
+                with connection["io_lock"]:
+                    status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S -100 -t " + target)
+                if status != 0:
+                    return self.reply(status, {"error": screen or "无法读取终端画面"})
+                return self.reply(200, {"screen": screen, "updated_at": int(time.time() * 1000)})
             if urlsplit(self.path).path == "/v1/hosts":
                 if not self.authorized(): return
                 with sqlite3.connect(database) as db:
@@ -687,7 +817,108 @@ def create_server(address, database, token=None):
                 if bearer:
                     with sqlite3.connect(database) as db:
                         db.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (hashlib.sha256(bearer.encode()).digest(),))
+                with READER_CONNECTIONS_LOCK:
+                    for connection_id in [key for key, item in READER_CONNECTIONS.items() if item["user_id"] == self.user_id]:
+                        READER_CONNECTIONS.pop(connection_id, None)
                 return self.reply(200, {"logged_out": True})
+            if path.startswith("/v1/reader/"):
+                if not self.authorized(): return
+                try:
+                    length = int(self.headers.get("Content-Length", "-1"))
+                    if length < 0 or length > 8192: raise ValueError()
+                    data = json.loads(self.rfile.read(length))
+                    if not isinstance(data, dict): raise ValueError()
+                except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                    return self.reply(400, {"error": "无效的终端请求"})
+
+                if path == "/v1/reader/connect":
+                    host_id = str(data.get("host_id", ""))
+                    session_id = str(data.get("session_id", "")).replace("-", "").lower()
+                    password = data.get("ssh_password", "")
+                    try:
+                        target = reader_tmux_target(session_id)
+                    except ValueError:
+                        return self.reply(400, {"error": "无效的会话 ID"})
+                    if not host_id or len(host_id) > 256 or not isinstance(password, str) or len(password) > 1024 or "\x00" in password:
+                        return self.reply(400, {"error": "主机或 SSH 密码无效"})
+                    with sqlite3.connect(database) as db:
+                        host_row = db.execute("SELECT payload FROM account_hosts WHERE user_id=? AND host_id=? AND deleted=0", (self.user_id, host_id)).fetchone()
+                    if not host_row:
+                        return self.reply(404, {"error": "账号下没有这个主机或共享实例"})
+                    host = json.loads(host_row[0])
+                    username = str(host.get("username", ""))
+                    with sqlite3.connect(database) as db:
+                        session_row = db.execute("SELECT 1 FROM account_sessions WHERE user_id=? AND host_id=? AND username=? AND id=?", (self.user_id, host_id, username, session_id)).fetchone()
+                    if not session_row:
+                        return self.reply(404, {"error": "账号下没有这个主机或共享实例"})
+                    try:
+                        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", username): raise ValueError()
+                        endpoints = reader_ssh_endpoints(host)
+                    except ValueError as exc:
+                        return self.reply(400, {"error": str(exc) or "主机 SSH 配置无效"})
+                    now = time.time()
+                    with READER_CONNECTIONS_LOCK:
+                        for old_id in [key for key, item in READER_CONNECTIONS.items() if item["expires_at"] < now]:
+                            READER_CONNECTIONS.pop(old_id, None)
+                        user_connections = sum(1 for item in READER_CONNECTIONS.values() if item["user_id"] == self.user_id)
+                    if user_connections >= 4:
+                        return self.reply(429, {"error": "同时最多连接 4 个共享实例"})
+                    connection = {
+                        "user_id": self.user_id,
+                        "host_id": host_id,
+                        "session_id": session_id,
+                        "username": username,
+                        "endpoints": endpoints,
+                        "preferred_endpoint": 0,
+                        "password": password,
+                        "expires_at": now + READER_CONNECTION_TTL,
+                        "io_lock": threading.Lock(),
+                    }
+                    with connection["io_lock"]:
+                        status, screen = reader_ssh(connection, "tmux has-session -t " + target + " 2>/dev/null || { echo RDT_SESSION_NOT_FOUND >&2; exit 20; }; tmux capture-pane -p -S -100 -t " + target)
+                    if status != 0:
+                        return self.reply(status, {"error": screen or "无法读取终端画面"})
+                    connection_id = secrets.token_urlsafe(24)
+                    with READER_CONNECTIONS_LOCK:
+                        READER_CONNECTIONS[connection_id] = connection
+                    return self.reply(200, {"id": connection_id, "screen": screen, "updated_at": int(time.time() * 1000)})
+
+                connection_id = str(data.get("id", ""))
+                if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", connection_id):
+                    return self.reply(400, {"error": "无效的终端连接"})
+                if path == "/v1/reader/disconnect":
+                    with READER_CONNECTIONS_LOCK:
+                        connection = READER_CONNECTIONS.get(connection_id)
+                        if connection and connection["user_id"] == self.user_id:
+                            READER_CONNECTIONS.pop(connection_id, None)
+                    return self.reply(200, {"disconnected": True})
+                if path == "/v1/reader/input":
+                    connection = reader_connection_for(self.user_id, connection_id)
+                    if not connection:
+                        return self.reply(410, {"error": "终端连接已过期，请重新连接"})
+                    target = reader_tmux_target(connection["session_id"])
+                    key = str(data.get("key", ""))
+                    key_map = {"enter": "Enter", "tab": "Tab", "escape": "Escape", "backspace": "BSpace", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "ctrl_c": "C-c"}
+                    text = data.get("text", "")
+                    enter = data.get("enter", True)
+                    if key:
+                        if key not in key_map: return self.reply(400, {"error": "不支持的按键"})
+                        command = "tmux send-keys -t " + target + " " + key_map[key]
+                    else:
+                        if not isinstance(text, str) or len(text) > 4096 or "\x00" in text or not isinstance(enter, bool):
+                            return self.reply(400, {"error": "输入内容无效"})
+                        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+                        command = "true"
+                        if encoded:
+                            command = "printf '%s' '" + encoded + "' | base64 -d | tmux load-buffer - && tmux paste-buffer -d -t " + target
+                        if enter:
+                            command += " && tmux send-keys -t " + target + " Enter"
+                    with connection["io_lock"]:
+                        status, result = reader_ssh(connection, command)
+                    if status != 0:
+                        return self.reply(status, {"error": result or "发送输入失败"})
+                    return self.reply(200, {"sent": True})
+                return self.reply(404, {"error": "未知的终端接口"})
             if path.startswith("/v1/jarvis/"):
                 if not self.authorized(): return
                 try:

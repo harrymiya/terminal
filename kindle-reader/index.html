@@ -47,9 +47,36 @@
           <div><span class="meta-label">Agent</span><code id="session-agent"></code></div>
           <div><span class="meta-label">实例 ID</span><code id="session-id"></code></div>
         </div>
-        <section class="terminal-note" aria-label="终端内容状态">
-          <h3>终端内容</h3>
-          <p>账号同步服务目前只提供共享实例列表和信息，尚未提供浏览器读取终端画面或发送输入的通道。</p>
+        <section class="terminal-panel" aria-label="终端内容">
+          <h3>终端画面</h3>
+          <div id="connect-panel" class="connect-panel">
+            <p>连接到主机 SSH 后读取这个共享 tmux 实例。密码只在服务端内存中暂存，15 分钟无操作后过期；留空时尝试服务端已有的 SSH 密钥。</p>
+            <form id="connect-form" class="connect-form">
+              <label for="ssh-password">主机 SSH 密码（可留空）</label>
+              <input id="ssh-password" type="password" autocomplete="current-password">
+              <button id="connect-button" class="action-button" type="submit">连接会话</button>
+            </form>
+          </div>
+          <div id="connected-panel" hidden>
+            <div class="terminal-toolbar">
+              <span id="connection-status" class="muted">正在连接</span>
+              <button id="screen-refresh-button" class="plain-button" type="button">刷新画面</button>
+            </div>
+            <pre id="terminal-output" class="terminal-output" tabindex="0"></pre>
+            <form id="terminal-input-form" class="terminal-input-form">
+              <label for="terminal-input">发送到会话</label>
+              <input id="terminal-input" type="text" autocomplete="off" autocapitalize="off">
+              <button class="action-button" type="submit">发送并回车</button>
+            </form>
+            <div class="key-row" aria-label="常用按键">
+              <button type="button" data-key="ctrl_c">Ctrl-C</button>
+              <button type="button" data-key="up">↑</button>
+              <button type="button" data-key="down">↓</button>
+              <button type="button" data-key="tab">Tab</button>
+              <button type="button" data-key="escape">Esc</button>
+              <button type="button" data-key="enter">Enter</button>
+            </div>
+          </div>
         </section>
       </article>
     </section>
