@@ -8,6 +8,7 @@ shared storage client and runtime credentials.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -32,7 +33,7 @@ def http_get(url: str, *, byte_range: tuple[int, int] | None = None):
     return urllib.request.urlopen(request, timeout=90)
 
 
-def publish(args: argparse.Namespace) -> dict[str, object]:
+async def publish(args: argparse.Namespace) -> dict[str, object]:
     # Wish DDD's shared storage abstraction owns credentials and OSS operations.
     from core.storage.aliyun_oss import OssStore
 
@@ -61,7 +62,7 @@ def publish(args: argparse.Namespace) -> dict[str, object]:
         raise RuntimeError("staged APK SHA-256 does not match build metadata")
 
     with apk.open("rb") as source:
-        store.put_object_file(
+        await store.put_object_file(
             apk_key,
             source,
             size,
@@ -78,7 +79,7 @@ def publish(args: argparse.Namespace) -> dict[str, object]:
         "buildTime": args.build_time,
         "publishedAt": int(time.time()),
     }
-    store.put_object(
+    await store.put_object(
         manifest_key,
         json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
         "application/json; charset=utf-8",
@@ -177,7 +178,7 @@ def main() -> int:
     try:
         write_status(status_file, "running", operation=args.operation)
         if args.operation == "publish":
-            result = publish(args)
+            result = asyncio.run(publish(args))
         elif args.operation == "verify":
             result = verify(args)
         else:
