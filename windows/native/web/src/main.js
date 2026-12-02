@@ -1247,6 +1247,15 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     opened: false,
   };
   session.autoState = createAutoConfirmState();
+  term.attachCustomKeyEventHandler((event) => {
+    const key = String(event.key || '').toLowerCase();
+    const copyShortcut = (event.ctrlKey || event.metaKey) && key === 'c';
+    if (event.type !== 'keydown' || !copyShortcut || !term.hasSelection()) return true;
+    const text = term.getSelection();
+    if (text) post({ action: 'write-clipboard-text', text });
+    event.preventDefault();
+    return false;
+  });
   session.term.onTitleChange((terminalTitle) => {
     const marker = 'RDT_TITLE:';
     if (!String(terminalTitle || '').startsWith(marker)) return;

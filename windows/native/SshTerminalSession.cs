@@ -489,8 +489,10 @@ RDT_PY
         // Keep the pane shell independent from Codex startup: if the agent command fails before
         // attach completes, tmux must still have a live session to attach to.
         var launch = WrapAgentCommand(id, agent, separateLoginShell: true);
-        var launchScript = $"if ({(launch.Length == 0 ? ":" : launch)}); then code=0; else code=$?; fi; " +
-                           "printf '\\n[命令已退出，状态 %s；Shell 仍然可用]\\n' \"$code\"";
+        var launchScript = ($"if ({(launch.Length == 0 ? ":" : launch)}); then code=0; else code=$?; fi; " +
+                           "printf '\\n[命令已退出，状态 %s；Shell 仍然可用]\\n' \"$code\"")
+            .Replace("\r\n", "\n")
+            .Replace('\r', '\n');
         var encodedLaunch = Convert.ToBase64String(Encoding.UTF8.GetBytes(launchScript));
         var launchPath = $"/tmp/{session}_launch.sh";
         var stageLaunch = $"umask 077 && printf '%s' {encodedLaunch} | base64 -d > {ShellQuote(launchPath)}";

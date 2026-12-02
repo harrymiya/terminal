@@ -97,6 +97,7 @@ public partial class MainWindow : Window
                 case "upload-image": _ = UploadImageAsync(message); break;
                 case "upload-file": _ = UploadFileAsync(message); break;
                 case "read-clipboard-image": ReadClipboardImage(message); break;
+                case "write-clipboard-text": WriteClipboardText(message); break;
                 case "upload-image-path": _ = UploadImagePathAsync(message); break;
                 case "get-ssh-public-key": _ = GetSshPublicKeyAsync(message); break;
                 case "sync-auth": _ = SyncAuthAsync(message); break;
@@ -1769,6 +1770,12 @@ public partial class MainWindow : Window
         {
             Send(new { type = "clipboard-image", id, success = false, message = ex.Message });
         }
+    }
+
+    private static void WriteClipboardText(JsonElement message)
+    {
+        var text = Text(message, "text");
+        if (text.Length > 0) Clipboard.SetText(text, TextDataFormat.UnicodeText);
     }
 
     private async Task<string> UploadImageBytesAsync(JsonObject host, byte[] bytes, string extension)
