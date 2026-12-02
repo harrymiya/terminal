@@ -43,6 +43,13 @@
   var draggingTerminalScrollbar = false;
   var terminalScrollbarDragOffset = 0;
 
+  function updateReaderViewportHeight() {
+    var viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    if (viewportHeight > 0) {
+      document.documentElement.style.setProperty("--reader-viewport-height", Math.round(viewportHeight) + "px");
+    }
+  }
+
   function request(path, method, data) {
     var options = { method: method || "GET", headers: { "Accept": "application/json" } };
     if (token) options.headers.Authorization = "Bearer " + token;
@@ -618,9 +625,11 @@
     if (!sessionPicker.contains(event.target)) closeSessionOptions(false);
   });
   window.addEventListener("resize", function () {
+    updateReaderViewportHeight();
     positionSessionOptions();
     updateTerminalScrollbar();
   });
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", updateReaderViewportHeight);
   terminalOutput.addEventListener("scroll", updateTerminalScrollbar);
   terminalScrollbar.addEventListener("keydown", function (event) {
     var step = event.shiftKey ? terminalOutput.clientHeight : 40;
@@ -674,6 +683,7 @@
     }
   });
 
+  updateReaderViewportHeight();
   restoreReaderSettings();
   try {
     token = localStorage.getItem(tokenKey) || "";

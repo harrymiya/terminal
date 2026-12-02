@@ -301,7 +301,7 @@ code {
 }
 
 body.reader-active {
-  height: 100vh;
+  height: var(--reader-viewport-height, 100vh);
   overflow: hidden;
 }
 
@@ -309,12 +309,7 @@ body.reader-active .page {
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-
-@supports (height: 100dvh) {
-  body.reader-active {
-    height: 100dvh;
-  }
+  padding-bottom: 0;
 }
 
 .toolbar {
