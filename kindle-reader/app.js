@@ -4,6 +4,8 @@
   var tokenKey = "rdt-kindle-reader-token";
   var usernameKey = "rdt-kindle-reader-user";
   var stateKey = "rdt-kindle-reader-state";
+  var refreshRateKey = "rdt-kindle-reader-refresh-rate";
+  var inputVisibleKey = "rdt-kindle-reader-input-visible";
   var token = "";
   var username = "";
   var hosts = [];
@@ -14,19 +16,27 @@
   var pollTimer = null;
   var lastScreen = null;
   var connecting = false;
+  var refreshIntervalMs = 5000;
+  var showTerminalInput = true;
+  var settingsReturnToResume = false;
 
   var loginHead = document.getElementById("login-head");
   var loginPanel = document.getElementById("login-panel");
+  var settingsPanel = document.getElementById("reader-settings-panel");
   var resumePanel = document.getElementById("resume-panel");
   var readerPanel = document.getElementById("reader-panel");
   var loginForm = document.getElementById("login-form");
   var loginMessage = document.getElementById("login-message");
   var readerMessage = document.getElementById("reader-message");
+  var refreshRateSelect = document.getElementById("refresh-rate-select");
+  var inputVisibleSwitch = document.getElementById("input-visible-switch");
   var hostSelect = document.getElementById("host-select");
-  var tabs = document.getElementById("session-tabs");
-  var tabLeft = document.getElementById("tab-left");
-  var tabRight = document.getElementById("tab-right");
+  var sessionPicker = document.getElementById("session-picker");
+  var sessionSelectButton = document.getElementById("session-select-button");
+  var sessionSelectLabel = document.getElementById("session-select-label");
+  var sessionOptions = document.getElementById("session-options");
   var terminalOutput = document.getElementById("terminal-output");
+  var terminalInputForm = document.getElementById("terminal-input-form");
   var terminalInput = document.getElementById("terminal-input");
 
   function request(path, method, data) {
@@ -54,6 +64,7 @@
   function showLogin(message) {
     loginHead.hidden = false;
     loginPanel.hidden = false;
+    settingsPanel.hidden = true;
     readerPanel.hidden = true;
     resumePanel.hidden = true;
     loginForm.hidden = false;
@@ -68,6 +79,7 @@
   function showResume(message) {
     loginHead.hidden = false;
     loginPanel.hidden = false;
+    settingsPanel.hidden = true;
     readerPanel.hidden = true;
     resumePanel.hidden = false;
     loginForm.hidden = true;
@@ -80,7 +92,41 @@
   function showReader() {
     loginHead.hidden = true;
     loginPanel.hidden = true;
+    settingsPanel.hidden = true;
     readerPanel.hidden = false;
+  }
+
+  function openSettings() {
+    settingsReturnToResume = !resumePanel.hidden;
+    loginHead.hidden = true;
+    loginPanel.hidden = true;
+    readerPanel.hidden = true;
+    settingsPanel.hidden = false;
+  }
+
+  function closeSettings() {
+    settingsPanel.hidden = true;
+    loginHead.hidden = false;
+    loginPanel.hidden = false;
+    readerPanel.hidden = true;
+    resumePanel.hidden = !settingsReturnToResume;
+    loginForm.hidden = settingsReturnToResume;
+  }
+
+  function restoreReaderSettings() {
+    var savedRate = "";
+    var savedInputVisibility = "";
+    try {
+      savedRate = localStorage.getItem(refreshRateKey) || "";
+      savedInputVisibility = localStorage.getItem(inputVisibleKey) || "";
+    } catch (ignore) {}
+    var allowedRates = [1000, 2000, 5000, 10000, 20000, 30000, 60000, 120000, 300000, 600000];
+    var parsedRate = Number(savedRate);
+    refreshIntervalMs = allowedRates.indexOf(parsedRate) >= 0 ? parsedRate : 5000;
+    refreshRateSelect.value = String(refreshIntervalMs);
+    showTerminalInput = savedInputVisibility !== "false";
+    inputVisibleSwitch.checked = showTerminalInput;
+    terminalInputForm.hidden = !showTerminalInput;
   }
 
   function setMessage(target, text) {
@@ -131,63 +177,95 @@
     saveState();
   }
 
-  function updateTabArrows() {
-    var overflow = tabs.scrollWidth > tabs.clientWidth + 2;
-    tabLeft.hidden = !overflow || tabs.scrollLeft <= 1;
-    tabRight.hidden = !overflow || tabs.scrollLeft + tabs.clientWidth >= tabs.scrollWidth - 2;
-  }
-
-  function moveTabRow(direction) {
-    tabs.scrollLeft += direction * Math.max(70, Math.floor(tabs.clientWidth * 0.72));
-    updateTabArrows();
-  }
-
   function sessionTitle(item) {
     return item.display_name || [item.directory_name, item.agent_name].filter(Boolean).join(" · ") || "未命名会话";
   }
 
-  function renderTabs() {
-    tabs.innerHTML = "";
-    if (!sessions.length) {
-      terminalOutput.textContent = "此主机没有共享会话。";
-      setMessage(readerMessage, "");
-      updateTabArrows();
-      return;
-    }
+  function closeSessionOptions(restoreFocus) {
+    sessionOptions.hidden = true;
+    sessionSelectButton.setAttribute("aria-expanded", "false");
+    sessionPicker.classList.remove("is-open");
+    if (restoreFocus) sessionSelectButton.focus();
+  }
+
+  function positionSessionOptions() {
+    if (sessionOptions.hidden) return;
+    var anchor = sessionPicker.getBoundingClientRect();
+    var viewportWidth = Math.max(0, window.innerWidth - 32);
+    var viewportHeight = Math.max(0, window.innerHeight - 16);
+    sessionOptions.style.left = "-10000px";
+    sessionOptions.style.top = "0px";
+    sessionOptions.style.maxWidth = viewportWidth + "px";
+    sessionOptions.style.maxHeight = Math.min(viewportHeight, Math.max(160, window.innerHeight * 0.65)) + "px";
+    sessionOptions.style.width = "max-content";
+    var menuWidth = Math.min(Math.max(anchor.width, sessionOptions.scrollWidth), viewportWidth);
+    sessionOptions.style.width = menuWidth + "px";
+    var left = Math.min(Math.max(16, anchor.right - menuWidth), window.innerWidth - menuWidth - 16);
+    var maxHeight = Math.min(viewportHeight, Math.max(160, window.innerHeight * 0.65));
+    var menuHeight = Math.min(sessionOptions.scrollHeight, maxHeight);
+    var top = anchor.bottom + 4;
+    if (top + menuHeight > window.innerHeight - 8) top = Math.max(8, anchor.top - menuHeight - 4);
+    sessionOptions.style.left = left + "px";
+    sessionOptions.style.top = top + "px";
+  }
+
+  function openSessionOptions() {
+    if (sessionSelectButton.disabled) return;
+    sessionOptions.hidden = false;
+    sessionSelectButton.setAttribute("aria-expanded", "true");
+    sessionPicker.classList.add("is-open");
+    positionSessionOptions();
+  }
+
+  function renderSessionOptions() {
+    var selected = currentSession();
+    sessionOptions.innerHTML = "";
+    sessionOptions.hidden = true;
+    sessionSelectButton.disabled = !sessions.length;
+    sessionSelectLabel.textContent = selected ? sessionTitle(selected) : "此主机没有共享会话";
+    sessionSelectButton.title = selected ? sessionTitle(selected) : "此主机没有共享会话";
+    sessionSelectButton.setAttribute("aria-label", selected ? "会话：" + sessionTitle(selected) : "选择会话");
+    sessionSelectButton.setAttribute("aria-expanded", "false");
+    sessionPicker.classList.remove("is-open");
     for (var i = 0; i < sessions.length; i += 1) {
       (function (item) {
-        var button = document.createElement("button");
-        button.type = "button";
-        button.className = "session-tab";
-        button.setAttribute("role", "tab");
-        button.textContent = sessionTitle(item);
-        button.setAttribute("aria-selected", item.id === activeSessionId ? "true" : "false");
-        button.addEventListener("click", function () {
+        var option = document.createElement("button");
+        var label = document.createElement("span");
+        option.type = "button";
+        option.className = "session-option";
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", item.id === activeSessionId ? "true" : "false");
+        label.className = "session-option-label";
+        label.textContent = sessionTitle(item);
+        option.title = sessionTitle(item);
+        option.appendChild(label);
+        option.addEventListener("click", function () {
+          closeSessionOptions(false);
           if (activeSessionId === item.id) return;
           stopConnection();
           activeSessionId = item.id;
           saveState();
           renderCurrentSession();
-          updateTabArrows();
         });
-        tabs.appendChild(button);
+        option.addEventListener("keydown", function (event) {
+          var options = sessionOptions.querySelectorAll("[role='option']");
+          var optionIndex = Array.prototype.indexOf.call(options, option);
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            var nextIndex = event.key === "ArrowDown" ? Math.min(options.length - 1, optionIndex + 1) : Math.max(0, optionIndex - 1);
+            options[nextIndex].focus();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            closeSessionOptions(true);
+          }
+        });
+        sessionOptions.appendChild(option);
       }(sessions[i]));
     }
-    var selectedTab = null;
-    for (var j = 0; j < tabs.children.length; j += 1) {
-      if (tabs.children[j].getAttribute("aria-selected") === "true") selectedTab = tabs.children[j];
-    }
-    if (selectedTab) {
-      var tabStart = selectedTab.offsetLeft;
-      var tabEnd = tabStart + selectedTab.offsetWidth;
-      if (tabStart < tabs.scrollLeft) tabs.scrollLeft = tabStart;
-      else if (tabEnd > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = tabEnd - tabs.clientWidth;
-    }
-    updateTabArrows();
   }
 
   function renderCurrentSession() {
-    renderTabs();
+    renderSessionOptions();
     terminalOutput.textContent = "正在连接会话…";
     setMessage(readerMessage, "");
     connectSession();
@@ -198,7 +276,7 @@
     if (!host) {
       stopConnection();
       sessions = [];
-      tabs.innerHTML = "";
+      renderSessionOptions();
       terminalOutput.textContent = "账号下没有可用主机。";
       return Promise.resolve();
     }
@@ -221,7 +299,7 @@
         connectionId = state.connection_id || "";
       }
       saveState();
-      renderTabs();
+      renderSessionOptions();
       if (selected) {
         if (connectionId) {
           pollScreen();
@@ -233,6 +311,8 @@
       }
     }).catch(function (error) {
       sessions = [];
+      activeSessionId = "";
+      renderSessionOptions();
       setMessage(readerMessage, error.message || "读取共享实例失败");
     });
   }
@@ -257,7 +337,8 @@
         stopConnection();
         activeHostId = "";
         activeSessionId = "";
-        tabs.innerHTML = "";
+        sessions = [];
+        renderSessionOptions();
         terminalOutput.textContent = "账号下没有可用主机。";
         return;
       }
@@ -323,7 +404,7 @@
   }
 
   function startScreenPolling() {
-    if (!pollTimer) pollTimer = window.setInterval(pollScreen, 3000);
+    if (!pollTimer) pollTimer = window.setInterval(pollScreen, refreshIntervalMs);
   }
 
   function connectSession() {
@@ -346,31 +427,6 @@
       connecting = false;
       if (connectionId) startScreenPolling();
     });
-  }
-
-  function toggleFullscreen() {
-    var nativeFullscreen = document.fullscreenElement === readerPanel || document.webkitFullscreenElement === readerPanel;
-    var isFullscreen = nativeFullscreen || readerPanel.classList.contains("reader-fullscreen");
-    if (isFullscreen) {
-      if (document.fullscreenElement && document.exitFullscreen) {
-        var exitResult = document.exitFullscreen();
-        if (exitResult && exitResult.catch) exitResult.catch(function () {});
-      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
-        document.webkitExitFullscreen();
-      }
-      readerPanel.classList.remove("reader-fullscreen");
-      document.getElementById("fullscreen-button").textContent = "全屏";
-      return;
-    }
-    readerPanel.classList.add("reader-fullscreen");
-    var requestFullscreen = readerPanel.requestFullscreen || readerPanel.webkitRequestFullscreen;
-    if (requestFullscreen) {
-      try {
-        var result = requestFullscreen.call(readerPanel);
-        if (result && result.catch) result.catch(function () {});
-      } catch (ignore) {}
-    }
-    document.getElementById("fullscreen-button").textContent = "退出全屏";
   }
 
   loginForm.addEventListener("submit", function (event) {
@@ -439,6 +495,27 @@
     document.getElementById("ssh-password").value = cachedSshPassword(this.value);
   });
 
+  document.getElementById("open-settings-button").addEventListener("click", openSettings);
+  document.getElementById("settings-back-button").addEventListener("click", closeSettings);
+
+  refreshRateSelect.addEventListener("change", function () {
+    var selectedRate = Number(refreshRateSelect.value);
+    if (!selectedRate) return;
+    refreshIntervalMs = selectedRate;
+    try { localStorage.setItem(refreshRateKey, String(refreshIntervalMs)); } catch (ignore) {}
+    if (pollTimer) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+      startScreenPolling();
+    }
+  });
+
+  inputVisibleSwitch.addEventListener("change", function () {
+    showTerminalInput = inputVisibleSwitch.checked;
+    terminalInputForm.hidden = !showTerminalInput;
+    try { localStorage.setItem(inputVisibleKey, showTerminalInput ? "true" : "false"); } catch (ignore) {}
+  });
+
   hostSelect.addEventListener("change", function () {
     stopConnection();
     activeHostId = hosts[hostSelect.selectedIndex] ? hosts[hostSelect.selectedIndex].id : "";
@@ -451,22 +528,22 @@
     loadHosts();
   });
 
-  tabLeft.addEventListener("click", function () { moveTabRow(-1); });
-  tabRight.addEventListener("click", function () { moveTabRow(1); });
-  tabs.addEventListener("scroll", updateTabArrows);
-  window.addEventListener("resize", updateTabArrows);
-
-  document.getElementById("fullscreen-button").addEventListener("click", toggleFullscreen);
-
-  document.addEventListener("fullscreenchange", function () {
-    var active = document.fullscreenElement === readerPanel || document.webkitFullscreenElement === readerPanel;
-    document.getElementById("fullscreen-button").textContent = active ? "退出全屏" : "全屏";
+  sessionSelectButton.addEventListener("click", function () {
+    if (sessionOptions.hidden) openSessionOptions();
+    else closeSessionOptions(false);
   });
-
-  document.addEventListener("webkitfullscreenchange", function () {
-    var active = document.webkitFullscreenElement === readerPanel;
-    document.getElementById("fullscreen-button").textContent = active ? "退出全屏" : "全屏";
+  sessionSelectButton.addEventListener("keydown", function (event) {
+    if (event.key === "ArrowDown" && sessionOptions.hidden) {
+      event.preventDefault();
+      openSessionOptions();
+      var firstOption = sessionOptions.querySelector("[role='option']");
+      if (firstOption) firstOption.focus();
+    }
   });
+  document.addEventListener("click", function (event) {
+    if (!sessionPicker.contains(event.target)) closeSessionOptions(false);
+  });
+  window.addEventListener("resize", positionSessionOptions);
 
   document.getElementById("terminal-input-form").addEventListener("submit", function (event) {
     event.preventDefault();
@@ -492,6 +569,7 @@
     }
   });
 
+  restoreReaderSettings();
   try {
     token = localStorage.getItem(tokenKey) || "";
     username = localStorage.getItem(usernameKey) || "";

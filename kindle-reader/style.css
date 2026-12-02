@@ -141,29 +141,6 @@ h3 {
   padding: 6px 8px;
 }
 
-.session-tabs {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  border-bottom: 2px solid #111;
-  padding: 2px 0 8px;
-  scrollbar-width: thin;
-  -webkit-overflow-scrolling: touch;
-}
-
-.session-tab {
-  flex: 0 0 auto;
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.session-tab[aria-selected="true"] {
-  border: 2px solid #111;
-  font-weight: bold;
-}
-
 .session-view h2 {
   overflow-wrap: anywhere;
 }
@@ -277,15 +254,6 @@ code {
     padding-bottom: 6px;
   }
 
-  .toolbar {
-    max-width: 760px;
-    padding: 8px 0;
-  }
-
-  .session-tabs {
-    max-width: 100%;
-  }
-
   .session-view {
     min-height: 58vh;
     margin-top: 10px;
@@ -304,7 +272,15 @@ code {
 
 /* Reader view: sparse controls and an unframed text area for e-ink. */
 .login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 18px;
+}
+
+.login-head h1 {
+  margin-bottom: 0;
 }
 
 .login-panel {
@@ -324,78 +300,121 @@ code {
 }
 
 .toolbar {
-  flex: 0 0 auto;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 5fr) auto;
+  align-items: center;
+  gap: 8px;
   padding: 0 0 6px;
 }
 
-.toolbar select {
-  width: 50%;
-  max-width: 50%;
-  flex: 0 1 50%;
-  min-height: 44px;
+.toolbar select,
+.session-select-button,
+#refresh-button {
+  width: 100%;
+  min-height: 48px;
   min-width: 0;
-  border: 0;
-  background: transparent;
+  padding: 6px 8px;
+  border: 1px solid #222;
+  border-radius: 0;
+  background: #fff;
+  color: #111;
+}
+
+.toolbar select {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.toolbar button {
-  border: 0;
-  background: transparent;
+.toolbar select option,
+#refresh-rate-select option {
+  min-height: 48px;
+  height: 48px;
+  padding: 10px 8px;
 }
 
-#refresh-button {
-  margin-left: auto;
-}
-
-.session-strip {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 2px;
+.session-picker {
+  position: relative;
+  width: 100%;
   min-width: 0;
 }
 
-.tab-arrow {
-  flex: 0 0 34px;
-  min-width: 34px;
-  min-height: 40px;
-  border: 0;
-  padding: 2px;
-  background: transparent;
-  font-size: 1.5rem;
-  line-height: 1;
+.session-select-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
 }
 
-.session-tabs {
+.session-select-button:disabled {
+  color: #555;
+  cursor: default;
+}
+
+#session-select-label {
+  display: block;
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 42px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  border-bottom: 1px solid #888;
-  padding: 0 0 4px;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-picker-arrow {
+  flex: 0 0 auto;
+}
+
+.session-options {
+  position: fixed;
+  z-index: 50;
+  display: grid;
+  width: max-content;
+  min-width: 0;
+  max-width: calc(100vw - 32px);
+  max-height: 65vh;
+  overflow: auto;
+  border: 2px solid #222;
+  background: #fff;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
   -webkit-overflow-scrolling: touch;
 }
 
-.session-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.session-tab,
-.session-tab[aria-selected="true"] {
+.session-option {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 12px;
   border: 0;
-  border-bottom: 2px solid transparent;
-  padding: 6px 10px;
+  border-bottom: 1px solid #888;
+  background: #fff;
+  color: #111;
+  text-align: left;
 }
 
-.session-tab[aria-selected="true"] {
-  border-bottom-color: #111;
+.session-option:last-child {
+  border-bottom: 0;
+}
+
+.session-option[aria-selected="true"] {
+  font-weight: bold;
+  background: #eee;
+}
+
+.session-option-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#refresh-button {
+  justify-self: end;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .terminal-output {
@@ -420,38 +439,87 @@ code {
   padding: 8px 4px;
 }
 
-.reader-fullscreen {
-  position: fixed;
-  z-index: 10;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
+.reader-settings-panel {
   width: 100%;
-  height: 100vh;
-  min-height: 100vh;
-  padding: 8px;
-  background: #fff;
+  max-width: 460px;
+  margin: 0 auto;
+  padding: 0 8px;
 }
 
-.reader-panel:fullscreen {
-  width: 100%;
-  height: 100vh;
-  min-height: 100vh;
-  padding: 8px;
-  background: #fff;
+.settings-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
 }
 
-.reader-panel:-webkit-full-screen {
-  width: 100%;
-  height: 100vh;
-  min-height: 100vh;
-  padding: 8px;
-  background: #fff;
-}
-
-.login-head {
+.settings-header h2 {
+  margin: 0;
   text-align: center;
+}
+
+.settings-header button {
+  justify-self: start;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 64px;
+  border-bottom: 1px solid #888;
+  padding: 10px 0;
+}
+
+#refresh-rate-select {
+  width: 150px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 8px;
+}
+
+.capsule-switch {
+  position: relative;
+  flex: 0 0 58px;
+  width: 58px;
+  height: 34px;
+  min-height: 34px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 2px solid #222;
+  border-radius: 18px;
+  background: #ddd;
+  cursor: pointer;
+}
+
+.capsule-switch::before {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #222;
+  content: "";
+  transition: transform 120ms ease;
+}
+
+.capsule-switch:checked {
+  background: #222;
+}
+
+.capsule-switch:checked::before {
+  background: #fff;
+  transform: translateX(24px);
+}
+
+.capsule-switch:focus {
+  outline: 2px solid #111;
+  outline-offset: 3px;
 }
 
 .login-panel {
@@ -497,10 +565,6 @@ code {
 
 .resume-panel button {
   margin: 4px;
-}
-
-.session-tabs {
-  max-width: none;
 }
 
 @media (orientation: landscape) {
