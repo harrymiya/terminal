@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows;
+using System.Windows.Controls;
 
 namespace RemoteDevTerminal;
 
@@ -16,9 +18,7 @@ public partial class App : System.Windows.Application
             if (confirm)
             {
                 if (Environment.GetEnvironmentVariable("RDT_ASKPASS_ALLOW_CONFIRM") != "1" ||
-                    System.Windows.MessageBox.Show(prompt, "SSH 主机指纹",
-                        System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question,
-                        System.Windows.MessageBoxResult.No) != System.Windows.MessageBoxResult.Yes)
+                    !ConfirmSshHostKey(prompt))
                 {
                     Shutdown(1);
                     return;
@@ -42,6 +42,58 @@ public partial class App : System.Windows.Application
         }
         base.OnStartup(e);
         new MainWindow().Show();
+    }
+
+    private static bool ConfirmSshHostKey(string prompt)
+    {
+        var dialog = new Window
+        {
+            Title = "SSH 主机指纹确认",
+            Width = 620,
+            Height = 340,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            WindowStyle = WindowStyle.ToolWindow,
+            ShowInTaskbar = true,
+            ShowActivated = true,
+            Topmost = true
+        };
+        var content = new StackPanel { Margin = new Thickness(18) };
+        content.Children.Add(new TextBlock
+        {
+            Text = "这是首次连接或服务器密钥发生变化。请先核对下面的主机指纹与服务器控制台显示一致，再选择是否继续。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+        content.Children.Add(new TextBox
+        {
+            Text = prompt,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Height = 175,
+            Margin = new Thickness(0, 0, 0, 16)
+        });
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var reject = new Button { Content = "拒绝", Width = 92, IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
+        var trust = new Button { Content = "信任并继续", Width = 108 };
+        reject.Click += (_, _) => dialog.DialogResult = false;
+        trust.Click += (_, _) => dialog.DialogResult = true;
+        buttons.Children.Add(reject);
+        buttons.Children.Add(trust);
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        dialog.Loaded += (_, _) =>
+        {
+            dialog.Activate();
+            reject.Focus();
+        };
+        return dialog.ShowDialog() == true;
     }
 
     private static bool WriteAskPassAnswer(string answer)
