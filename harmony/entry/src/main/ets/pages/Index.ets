@@ -1,3 +1,5 @@
+import common from '@ohos.app.ability.common';
+import vibrator from '@ohos.vibrator';
 import { AccountSettings, AgentPreset, HostProfile, ProjectDirectory, defaultAccountSettings } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { syncCoordinator } from '../sync/SyncCoordinator';
@@ -15,6 +17,15 @@ import { SettingsPage, SettingsPageCallbacks } from './SettingsPage';
 import { AutoConfirmAdapter, autoConfirmEngine } from '../settings/AutoConfirmEngine';
 import { quotaReader } from '../settings/QuotaReader';
 import { TerminalRow } from '../terminal/TerminalTypes';
+import { JarvisCoordinator } from '../jarvis/JarvisCoordinator';
+import { JarvisConfig } from '../jarvis/JarvisConfig';
+import { ModelClient } from '../jarvis/ModelClient';
+import { RemoteCliModel } from '../jarvis/RemoteCliModel';
+import { MemoryManager } from '../jarvis/MemoryManager';
+import { JarvisToolRegistry } from '../jarvis/mcp/JarvisToolRegistry';
+import { HarmonyJarvisToolAdapter, JarvisAppToolUi } from '../jarvis/mcp/HarmonyJarvisToolAdapter';
+import { ToolArguments } from '../jarvis/mcp/McpTool';
+import { JarvisPanel } from '../jarvis/ui/JarvisPanel';
 
 interface AppRouteItem {
   id: string;
@@ -28,6 +39,7 @@ const APP_ROUTES: AppRouteItem[] = [
   { id: 'agents', title: 'Agents' },
   { id: 'logs', title: '日志' },
   { id: 'settings', title: '设置' },
+  { id: 'jarvis', title: 'Jarvis' },
   { id: 'login', title: '同步登录' }
 ];
 
@@ -75,6 +87,8 @@ struct Index {
   @State private layoutMode: LayoutOverride = 'auto';
   @State private tiledMode: boolean = true;
   @State private activeCount: number = 0;
+  @State private jarvisCoordinator: JarvisCoordinator | undefined = undefined;
+  private jarvisUiPort: IndexJarvisUiPort | undefined = undefined;
   @State private widthVp: number = 0;
   @State private heightVp: number = 0;
   private quotaIntervalSeconds: number = 60;
@@ -122,6 +136,7 @@ struct Index {
       this.layoutMode = mode === 'pad' || mode === 'phone' ? mode as LayoutOverride : 'auto';
     };
     this.settingsCallbacks.onQuotaIntervalChanged = (seconds: number): void => { this.quotaIntervalSeconds = seconds; };
+    this.initializeJarvis();
     void this.loadSavedData();
   }
 
@@ -168,7 +183,10 @@ struct Index {
               .fontColor(this.currentRoute === route.id ? '#28D7D0' : '#CBD5E5')
               .height(34)
               .backgroundColor(this.currentRoute === route.id ? '#17384A' : '#10182A')
-              .onClick((): void => { this.currentRoute = route.id; });
+              .onClick((): void => {
+                this.currentRoute = route.id;
+                this.jarvisUiPort?.setCurrentRoute(route.id);
+              });
           }, (route: AppRouteItem): string => route.id);
         }
         .padding({ left: 12, right: 12, top: 8, bottom: 8 });
@@ -231,6 +249,8 @@ struct Index {
           callbacks: this.logsCallbacks }).layoutWeight(1);
       } else if (this.currentRoute === 'settings') {
         SettingsPage({ hosts: this.hosts, agents: this.agents, callbacks: this.settingsCallbacks }).layoutWeight(1);
+      } else if (this.currentRoute === 'jarvis' && this.jarvisCoordinator !== undefined) {
+        JarvisPanel({ coordinator: this.jarvisCoordinator, hosts: this.hosts, agents: this.agents, sessions: this.sessions }).layoutWeight(1);
       } else {
         this.placeholderPage();
       }
@@ -286,6 +306,41 @@ struct Index {
 
   private configureAutoConfirm(): void {
     autoConfirmEngine.configure(new HarmonyAutoConfirmAdapter());
+  }
+
+  private initializeJarvis(): void {
+    const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    const ui: IndexJarvisUiPort = new IndexJarvisUiPort(context);
+    this.jarvisUiPort = ui;
+    ui.onNavigate = (route: string): void => { this.currentRoute = route; };
+    ui.onHostsChanged = (hosts: HostProfile[]): void => { this.hosts = hosts.slice(); };
+    ui.onAgentsChanged = (agents: AgentPreset[]): void => { this.agents = agents.slice(); };
+    ui.onHostKeyApproval = async (address: string, port: number, fingerprint: string): Promise<boolean> =>
+      await this.confirmHostKey({ address, port, fingerprint });
+    ui.onConfirm = (name: string, args: ToolArguments): Promise<boolean> => this.confirmJarvisTool(name, args);
+    ui.onVibrate = async (durationMs: number): Promise<void> => {
+      await vibrator.startVibration({ type: 'time', duration: durationMs }, { usage: 'notification' });
+    };
+    ui.onCloseAwake = (): void => { this.jarvisCoordinator?.stop(); };
+    ui.onLayout = (tiled: boolean): void => { this.tiledMode = tiled; };
+    const memory: MemoryManager = new MemoryManager(localStore);
+    const adapter: HarmonyJarvisToolAdapter = new HarmonyJarvisToolAdapter(sessionCoordinator, memory,
+      new JarvisConfig(localStore, syncCoordinator), ui);
+    const registry: JarvisToolRegistry = new JarvisToolRegistry(adapter, ui);
+    this.jarvisCoordinator = new JarvisCoordinator(new JarvisConfig(localStore, syncCoordinator), new ModelClient(),
+      new RemoteCliModel(sessionCoordinator), registry, memory, adapter);
+  }
+
+  private confirmJarvisTool(name: string, args: ToolArguments): Promise<boolean> {
+    const details: string = JSON.stringify(args).slice(0, 1200);
+    return new Promise<boolean>((resolve): void => {
+      AlertDialog.show({
+        title: `Jarvis 请求执行：${name}`,
+        message: `目标和参数：\n${details}\n\n请确认这项操作及其远程副作用。`,
+        primaryButton: { value: '取消', action: (): void => resolve(false) },
+        secondaryButton: { value: '确认执行', action: (): void => resolve(true) }
+      });
+    });
   }
 
   private observeAutoConfirm(sessions: TerminalSessionState[]): void {
@@ -358,6 +413,36 @@ struct Index {
     const item = APP_ROUTES.find((candidate: AppRouteItem): boolean => candidate.id === route);
     return item === undefined ? '工作区' : item.title;
   }
+}
+
+class IndexJarvisUiPort implements JarvisAppToolUi {
+  private readonly abilityContext: common.UIAbilityContext;
+  onNavigate: (route: string) => void = (_route: string): void => {};
+  onHostsChanged: (hosts: HostProfile[]) => void = (_hosts: HostProfile[]): void => {};
+  onAgentsChanged: (agents: AgentPreset[]) => void = (_agents: AgentPreset[]): void => {};
+  onHostKeyApproval: (address: string, port: number, fingerprint: string) => Promise<boolean> =
+    async (_address: string, _port: number, _fingerprint: string): Promise<boolean> => false;
+  onConfirm: (name: string, args: ToolArguments) => Promise<boolean> =
+    async (_name: string, _args: ToolArguments): Promise<boolean> => false;
+  onVibrate: (durationMs: number) => Promise<void> = async (_durationMs: number): Promise<void> => {};
+  onLayout: (tiled: boolean) => void = (_tiled: boolean): void => {};
+  onCloseAwake: () => void = (): void => {};
+  private routeValue: string = 'home';
+
+  constructor(context: common.UIAbilityContext) { this.abilityContext = context; }
+  context(): common.UIAbilityContext { return this.abilityContext; }
+  currentRoute(): string { return this.routeValue; }
+  setCurrentRoute(route: string): void { this.routeValue = route; }
+  navigate(route: string): void { this.routeValue = route; this.onNavigate(route); }
+  hostsChanged(hosts: HostProfile[]): void { this.onHostsChanged(hosts); }
+  agentsChanged(agents: AgentPreset[]): void { this.onAgentsChanged(agents); }
+  async approveHostKey(address: string, port: number, fingerprint: string): Promise<boolean> {
+    return await this.onHostKeyApproval(address, port, fingerprint);
+  }
+  async confirm(name: string, args: ToolArguments): Promise<boolean> { return await this.onConfirm(name, args); }
+  async vibrate(durationMs: number): Promise<void> { await this.onVibrate(durationMs); }
+  closeAwake(): void { this.onCloseAwake(); }
+  updateLayout(tiled: boolean): void { this.onLayout(tiled); }
 }
 
 function parseDimension(value: Length): number {

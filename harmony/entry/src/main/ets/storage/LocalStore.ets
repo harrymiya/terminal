@@ -1,4 +1,5 @@
 import common from '@ohos.app.ability.common';
+import { AccountSecretStore } from './AccountSecretStore';
 import preferences from '@ohos.data.preferences';
 import util from '@ohos.util';
 import {
@@ -51,7 +52,7 @@ interface LegacySettingsWithSecrets {
 }
 
 /** Account-scoped preferences plus encrypted relational history. */
-export class LocalStore {
+export class LocalStore implements AccountSecretStore {
   private preferencesStore: preferences.Preferences | undefined = undefined;
   private activeAccount: string = 'local';
   private readonly sessionStore: SessionStore = new SessionStore();

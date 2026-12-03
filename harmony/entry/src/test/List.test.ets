@@ -13,6 +13,11 @@ import autoConfirmPolicyTest from './ets/test/AutoConfirmPolicy.test';
 import quotaPolicyTest from './ets/test/QuotaPolicy.test';
 import operationLogPolicyTest from './ets/test/OperationLogPolicy.test';
 import updatePolicyTest from './ets/test/UpdatePolicy.test';
+import jarvisPolicyTest from './ets/test/JarvisPolicy.test';
+import jarvisMemoryTest from './ets/test/JarvisMemory.test';
+import jarvisMcpTest from './ets/test/JarvisMcp.test';
+import jarvisRemoteCliTest from './ets/test/JarvisRemoteCli.test';
+import jarvisAgentTest from './ets/test/JarvisAgent.test';
 
 export default function testsuite() {
   modelsTest();
@@ -30,4 +35,9 @@ export default function testsuite() {
   quotaPolicyTest();
   operationLogPolicyTest();
   updatePolicyTest();
+  jarvisPolicyTest();
+  jarvisMemoryTest();
+  jarvisMcpTest();
+  jarvisRemoteCliTest();
+  jarvisAgentTest();
 }

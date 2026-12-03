@@ -230,10 +230,12 @@
 - Consumes: Tasks 2–8 and configured model/API credentials.
 - Produces: `JarvisCoordinator.start/stop/manualWake()`, `respond(text): Promise<JarvisReply>`, `executeTool(name, args): Promise<ToolOpResult>`, `MemoryManager.recall/record/summarize()`, and tool registration with the Android registry's names, parameters, safety/confirmation rules, and return semantics.
 
-- [ ] Port model API configuration (OpenAI-compatible URL/key/model), remote CLI invocation over an explicitly selected SSH host/agent, conversation context, speech-ready responses, and user-configurable target host/agent.
+- [x] Port model API configuration (OpenAI-compatible URL/key/model), remote CLI invocation over an explicitly selected SSH host/agent, conversation context, speech-ready responses, and user-configurable target host/agent.
 - [ ] Port all registered Android MCP tools and behaviors for app state, hosts/agents/workspaces, session dispatch/open/focus/close/reconnect/rename/scroll/input, remote command execution, SSH trust, sync, settings, logs, files, update state, monitoring, memory, and web search/fetch.
-- [ ] Port account-isolated short/long memory behavior and graceful fallback when model endpoints are unavailable; preserve confirmation for impactful operations.
+- [x] Port account-isolated short/long memory behavior and graceful fallback when model endpoints are unavailable; preserve confirmation for impactful operations.
 - [ ] Build the HAP and manually verify voice/text tool dispatch against multiple hosts and same-name workspaces; commit and push.
+
+Task 9 local implementation verification: 80 DevEco ArkTS tests passed, including Jarvis API endpoint policy, explicit host/path target resolution, account-isolated memory, all 46 registered Android MCP tool schemas, confirmation policy, remote CLI quoting/model routing, and bounded model-turn parsing. DevEco built `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`. Monitoring execution is completed in Task 10. Manual multi-host/same-name workspace and voice dispatch checks are deferred to Task 11 because `hdc list targets` is empty and no SSH acceptance host is configured.
 
 ### Task 10: Voice, background lifecycle, monitoring, and meetings
 
