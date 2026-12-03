@@ -1301,7 +1301,6 @@ function openSession(workspaceIndex) {
     }
   }
   if(sessions.size>=MAX_SESSIONS){showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);return '';}
-  if (jarvis?.isOpen()) jarvis.showMenu();
   return startSession(host, workspace, agent, true);
 }
 

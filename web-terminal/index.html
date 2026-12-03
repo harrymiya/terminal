@@ -27,10 +27,7 @@
             <button id="settings" class="icon-button" title="系统设置">⚙</button>
           </div>
         </div>
-        <nav id="jarvis-tabs" aria-label="工作台" hidden>
-          <button id="menu-tab" class="button selected" type="button" aria-pressed="true" aria-controls="session-stage">菜单</button>
-          <button id="jarvis-tab" class="button" type="button" aria-pressed="false" aria-controls="jarvis-panel">助理Jarvis</button>
-        </nav>
+        <button id="jarvis-button" class="button jarvis-open-button" type="button" aria-controls="jarvis-panel" aria-expanded="false" hidden>助理Jarvis</button>
         <section class="sidebar-section">
           <div class="section-heading"><span>主机</span></div>
           <div id="host-list" class="flat-list"></div>
@@ -74,9 +71,12 @@
           <div id="empty-state" class="empty-state"><div class="empty-icon">⌁</div><h2>连接到开发主机</h2><p>从侧边栏选择工作区开始，或先添加主机和工作区。</p><button id="empty-add-host" class="button primary">添加主机</button></div>
           <div id="terminal-grid" class="terminal-grid"></div>
         </div>
-        <section id="jarvis-panel" aria-labelledby="jarvis-title" hidden>
-          <div class="jarvis-chat">
+        <section id="jarvis-panel" class="jarvis-window" aria-labelledby="jarvis-title" hidden>
+          <header id="jarvis-header" class="jarvis-header">
             <h1 id="jarvis-title">助理Jarvis</h1>
+            <button id="jarvis-close" class="icon-button" type="button" aria-label="关闭 Jarvis 对话框">×</button>
+          </header>
+          <div class="jarvis-chat">
             <div id="jarvis-messages" role="log" aria-live="polite"></div>
             <div id="jarvis-status" class="muted" role="status"></div>
             <form id="jarvis-form">

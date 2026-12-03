@@ -36,7 +36,9 @@ export function parseJarvisReply(raw) {
 }
 
 export function createJarvis({ $, post, inventory, start, open, lookup, copy, fit }) {
-  const tabs = $('jarvis-tabs');
+  const launchButton = $('jarvis-button');
+  const panel = $('jarvis-panel');
+  const header = $('jarvis-header');
   const modeButton = $('jarvis-settings');
   const messages = $('jarvis-messages');
   const input = $('jarvis-input');
@@ -69,16 +71,67 @@ export function createJarvis({ $, post, inventory, start, open, lookup, copy, fi
     else pending.resolve(result);
   }
 
-  function select(assistant) {
-    $('jarvis-tab').classList.toggle('selected', assistant);
-    $('menu-tab').classList.toggle('selected', !assistant);
-    $('jarvis-tab').setAttribute('aria-pressed', String(assistant));
-    $('menu-tab').setAttribute('aria-pressed', String(!assistant));
-    $('jarvis-panel').hidden = !assistant;
-    $('session-stage').hidden = assistant;
-    $('sidebar-toggle').disabled = assistant;
-    if (assistant) input.focus();
-    else requestAnimationFrame(fit);
+  function show() {
+    panel.hidden = false;
+    launchButton.setAttribute('aria-expanded', 'true');
+    input.focus();
+  }
+
+  function hide() {
+    panel.hidden = true;
+    launchButton.setAttribute('aria-expanded', 'false');
+    launchButton.focus();
+  }
+
+  function constrainPosition(left, top) {
+    const bounds = panel.getBoundingClientRect();
+    const margin = 8;
+    const visibleWidth = Math.min(bounds.width, 180);
+    const visibleHeader = Math.min(header.offsetHeight, 48);
+    panel.style.left = `${Math.max(margin - bounds.width + visibleWidth, Math.min(window.innerWidth - visibleWidth, left))}px`;
+    panel.style.top = `${Math.max(margin, Math.min(window.innerHeight - visibleHeader, top))}px`;
+    panel.style.transform = 'none';
+  }
+
+  header.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.target.closest('button')) return;
+    const bounds = panel.getBoundingClientRect();
+    const originX = event.clientX;
+    const originY = event.clientY;
+    const left = bounds.left;
+    const top = bounds.top;
+    header.setPointerCapture(event.pointerId);
+    const move = pointer => {
+      constrainPosition(left + pointer.clientX - originX, top + pointer.clientY - originY);
+    };
+    const finish = () => {
+      header.removeEventListener('pointermove', move);
+      header.removeEventListener('pointerup', finish);
+      header.removeEventListener('pointercancel', finish);
+    };
+    header.addEventListener('pointermove', move);
+    header.addEventListener('pointerup', finish);
+    header.addEventListener('pointercancel', finish);
+    event.preventDefault();
+  });
+
+  window.addEventListener('resize', () => {
+    if (!panel.hidden && panel.style.transform === 'none') {
+      const bounds = panel.getBoundingClientRect();
+      constrainPosition(bounds.left, bounds.top);
+    }
+  });
+
+  launchButton.addEventListener('click', () => panel.hidden ? show() : hide());
+  $('jarvis-close').addEventListener('click', hide);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !panel.hidden && !document.querySelector('dialog[open]')) hide();
+  });
+
+  function bringSessionIntoView(sessionId) {
+    if (!lookup(sessionId)) return;
+    hide();
+    open(sessionId);
   }
 
   function append(element) {
@@ -142,8 +195,7 @@ export function createJarvis({ $, post, inventory, start, open, lookup, copy, fi
     launch.hidden = Boolean(sessionId);
     const view = button('打开会话', () => {
       if (!lookup(sessionId)) { output.textContent = '会话已关闭。'; return; }
-      select(false);
-      open(sessionId);
+      bringSessionIntoView(sessionId);
     });
     view.hidden = !sessionId;
     const progress = button('查看进度', report);
@@ -257,9 +309,7 @@ export function createJarvis({ $, post, inventory, start, open, lookup, copy, fi
     finally { settingsSave.disabled = false; }
   });
 
-  tabs.hidden = modeButton.hidden = false;
-  $('menu-tab').addEventListener('click', () => select(false));
-  $('jarvis-tab').addEventListener('click', () => select(true));
+  launchButton.hidden = modeButton.hidden = false;
   $('jarvis-form').addEventListener('submit', submit);
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -278,5 +328,5 @@ export function createJarvis({ $, post, inventory, start, open, lookup, copy, fi
   }
 
   reset();
-  return { receive, reset, showMenu: () => select(false), isOpen: () => !$('jarvis-panel').hidden };
+  return { receive, reset, show, hide, isOpen: () => !panel.hidden };
 }

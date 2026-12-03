@@ -170,11 +170,26 @@ class JarvisPanel:
         self.history = []
         self.conversation = 0
         self.closed = False
-        app.connect("destroy", lambda *_: setattr(self, "closed", True))
-        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, border_width=18)
-        heading = Gtk.Label(label="助理Jarvis", xalign=0)
-        heading.get_style_context().add_class("workspace-title")
-        self.widget.pack_start(heading, False, False, 0)
+        self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        self.window.set_title("助理Jarvis")
+        self.window.set_transient_for(app)
+        self.window.set_destroy_with_parent(True)
+        self.window.set_default_size(540, 620)
+        self.window.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        header = Gtk.HeaderBar()
+        header.set_title("助理Jarvis")
+        header.set_show_close_button(True)
+        self.window.set_titlebar(header)
+        self.window.connect("delete-event", self.hide_on_close)
+        app.connect("destroy", lambda *_: self.close())
+        provider = Gtk.CssProvider()
+        provider.load_from_data(b"""
+            .jarvis-bubble { border-radius: 12px; padding: 8px 12px; }
+            .jarvis-bubble-user { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
+            .jarvis-bubble-assistant { background-color: @theme_base_color; color: @theme_text_color; border: 1px solid @borders; }
+        """)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, border_width=16)
         self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.widget.pack_start(self.scroll, True, True, 0)
         self.messages = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -194,6 +209,23 @@ class JarvisPanel:
         self.status = Gtk.Label(xalign=0)
         self.status.get_style_context().add_class("subtitle")
         self.widget.pack_end(self.status, False, False, 0)
+        self.window.add(self.widget)
+
+    def show(self):
+        if self.closed:
+            return
+        self.window.show_all()
+        self.window.present()
+        self.entry.grab_focus()
+
+    @staticmethod
+    def hide_on_close(window, _event):
+        window.hide()
+        return True
+
+    def close(self):
+        self.closed = True
+        self.window.destroy()
 
     def reset(self):
         self.conversation += 1
@@ -210,9 +242,24 @@ class JarvisPanel:
                               wrap_mode=self.Pango.WrapMode.WORD_CHAR, width_chars=1, max_width_chars=90)
 
     def message(self, who, text):
-        label = self.label(f"{who}\n{text}")
-        self.messages.pack_start(label, False, False, 0)
-        label.show()
+        row = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.set_hexpand(True)
+        bubble = self.Gtk.Frame()
+        bubble.set_shadow_type(self.Gtk.ShadowType.NONE)
+        bubble.get_style_context().add_class("jarvis-bubble")
+        role = "user" if who == "你" else "assistant"
+        bubble.get_style_context().add_class(f"jarvis-bubble-{role}")
+        bubble.add(self.label(text))
+        spacer = self.Gtk.Box()
+        spacer.set_hexpand(True)
+        if role == "user":
+            row.pack_start(spacer, True, True, 0)
+            row.pack_end(bubble, False, False, 0)
+        else:
+            row.pack_start(bubble, False, False, 0)
+            row.pack_end(spacer, True, True, 0)
+        self.messages.pack_start(row, False, False, 0)
+        row.show_all()
 
     def targets(self):
         targets = {}
@@ -333,6 +380,7 @@ class JarvisPanel:
             if not session or session not in self.app.sessions:
                 status.set_text("会话不可用。")
                 return
+            self.hide_on_close(self.window, None)
             self.app.open_terminal(None, session["host"], session["item"])
 
         def dispatch(*_):

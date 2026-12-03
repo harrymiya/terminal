@@ -1272,9 +1272,9 @@ class App(Gtk.Window):
         subtitle = Gtk.Label(label=f"远程开发工作台 · v{VERSION}", xalign=0)
         subtitle.get_style_context().add_class("subtitle")
         sidebar.pack_start(subtitle, False, False, 0)
-        self.jarvis_tabs = Gtk.Stack()
-        self.jarvis_switcher = Gtk.StackSwitcher(stack=self.jarvis_tabs, homogeneous=True)
-        sidebar.pack_start(self.jarvis_switcher, False, False, 0)
+        self.jarvis_button = Gtk.Button(label="助理Jarvis")
+        self.jarvis_button.connect("clicked", lambda *_: self.jarvis_panel.show())
+        sidebar.pack_start(self.jarvis_button, False, False, 0)
         self.refreshing = False
         for title, attr in [("主机", "hosts"), ("开发者", "agents"), ("工作区 · 点击直达", "directories")]:
             heading = Gtk.Label(label=title, xalign=0)
@@ -1402,11 +1402,7 @@ class App(Gtk.Window):
         self.views = Gtk.Stack()
         self.views.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.jarvis_panel = JarvisPanel(self)
-        self.jarvis_tabs.add_titled(self.views, "menu", "菜单")
-        self.jarvis_tabs.add_titled(self.jarvis_panel.widget, "jarvis", "助理Jarvis")
-        self.jarvis_tabs.set_visible_child_name("menu")
-        self.jarvis_tabs.connect("notify::visible-child-name", self.jarvis_tab_changed)
-        workspace.pack_start(self.jarvis_tabs, True, True, 0)
+        workspace.pack_start(self.views, True, True, 0)
         self.tabs = Gtk.Notebook(scrollable=True)
         self.tabs.set_show_tabs(False)
         self.tabs.set_show_border(False)
@@ -3107,13 +3103,6 @@ class App(Gtk.Window):
         dialog.show_all()
         dialog.run()
         dialog.destroy()
-
-    def jarvis_tab_changed(self, stack, _property):
-        if stack.get_visible_child_name() == "jarvis":
-            self.menu_toggle.set_sensitive(False)
-            self.jarvis_panel.entry.grab_focus()
-        else:
-            self.menu_toggle.set_sensitive(True)
 
     def show_settings(self, *_):
         dialog = Gtk.Dialog(title="系统设置", transient_for=self, modal=True)
@@ -5441,8 +5430,6 @@ class App(Gtk.Window):
         dialog.destroy()
 
     def open_terminal(self, _button, shared_host=None, shared_item=None, activate=True, attach_or_create=False, log_action="open"):
-        if activate:
-            self.jarvis_tabs.set_visible_child_name("menu")
         host = shared_host or self.current_host()
         if shared_host and activate:
             self.select_host_id(shared_host.get("id"))

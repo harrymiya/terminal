@@ -1,31 +1,54 @@
-#jarvis-tabs {
+.jarvis-open-button {
+  width: 100%;
+  min-height: 34px;
+  text-align: left;
+}
+
+.jarvis-window {
+  position: fixed;
+  z-index: 100;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(560px, calc(100vw - 28px));
+  height: min(700px, calc(100vh - 28px));
+  min-width: min(320px, calc(100vw - 20px));
+  min-height: min(360px, calc(100vh - 20px));
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 20px 70px rgb(0 0 0 / 52%);
 }
 
-#jarvis-tabs .button {
-  flex: 1;
+.jarvis-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 5px 9px 5px 15px;
+  border-bottom: 1px solid var(--line);
+  background: var(--toolbar-bg);
+  cursor: move;
+  touch-action: none;
+  user-select: none;
 }
 
-#jarvis-panel {
-  flex: 1;
-  min-height: 0;
-  background: var(--bg);
+.jarvis-header h1 {
+  margin: 0;
+  font-size: 1em;
 }
 
 .jarvis-chat {
-  width: min(100%, 820px);
-  height: 100%;
-  margin: auto;
+  min-height: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 18px;
+  padding: 12px;
   gap: 10px;
-}
-
-.jarvis-chat h1 {
-  margin: 0;
-  font-size: 1.2em;
 }
 
 #jarvis-messages {
@@ -34,15 +57,15 @@
   overflow: auto;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 10px;
 }
 
-.jarvis-message, .jarvis-action {
-  max-width: 100%;
+.jarvis-message {
+  max-width: 84%;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 15px;
   background: var(--panel);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -50,11 +73,26 @@
 
 .jarvis-message.user {
   align-self: flex-end;
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  border-bottom-right-radius: 5px;
   background: var(--accent-dark);
+}
+
+.jarvis-message.assistant {
+  align-self: flex-start;
+  border-bottom-left-radius: 5px;
+  background: var(--panel2);
 }
 
 .jarvis-action {
   width: 100%;
+  align-self: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .jarvis-actions, #jarvis-form {
@@ -71,4 +109,11 @@
   resize: vertical;
   font: inherit;
   color: inherit;
+}
+
+@media (max-width: 480px) {
+  .jarvis-window {
+    width: calc(100vw - 16px);
+    height: calc(100vh - 16px);
+  }
 }
