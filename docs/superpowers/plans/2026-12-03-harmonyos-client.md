@@ -67,10 +67,10 @@
 - Produces: `LocalStore.initialize(context): Promise<void>`, `loadHosts(): Promise<HostProfile[]>`, `saveHosts(hosts): Promise<void>`, `loadAgents(): Promise<AgentPreset[]>`, `saveAgents(agents): Promise<void>`, `loadAccountSettings(account): Promise<AccountSettings>`, `saveAccountSettings(account, settings): Promise<void>`, `saveSecret(account, key, value): Promise<void>`, `loadSecret(account, key): Promise<string | undefined>`, `loadTasks(hosts, agents): Promise<TerminalTask[]>`, `saveTask(task): Promise<void>`, and `removeTask(id): Promise<void>`.
 - Produces types matching Android `HostProfile`, `HostEndpoint`, `ProjectDirectory`, `AgentPreset`, `TerminalTask`, `QuotaWindow`, `OperationLogEntry`, `DownloadedFileRecord`, `WechatFriendOpenIdMapping`, and Jarvis settings.
 
-- [ ] Define the above model fields and stable JSON serialization for local migration and network payloads.
-- [ ] Implement account-scoped preferences and task/log tables; encrypt secrets using a device-kept key and authenticated encryption. Keep private SSH keys and passwords outside profile JSON.
-- [ ] Implement migration/version markers and deterministic account switching so one account's hosts, logs, Jarvis settings, and pending sync mutations cannot appear in another account.
-- [ ] Build the HAP with the Task 1 command and verify the storage types compile; commit and push.
+- [x] Define the above model fields and stable JSON serialization for local migration and network payloads.
+- [x] Implement account-scoped preferences and task/log tables; encrypt secrets using a device-kept key and authenticated encryption. Keep private SSH keys and passwords outside profile JSON.
+- [x] Implement migration/version markers and deterministic account switching so one account's hosts, logs, Jarvis settings, and pending sync mutations cannot appear in another account.
+- [x] Build the HAP with the Task 1 command and verify the storage types compile; commit and push.
 
 ### Task 3: Sync client and offline mutation queue
 

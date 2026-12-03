@@ -4,6 +4,7 @@
 **/.kotlin/
 **/build/
 **/.hvigor/
+**/.test/
 **/oh_modules/
 *.hap
 local.properties
