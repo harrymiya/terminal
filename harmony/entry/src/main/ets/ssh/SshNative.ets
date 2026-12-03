@@ -62,7 +62,7 @@ export class SshNative {
       return await sshbridge.connect(nativeOptions);
     } catch (error) {
       const failure = error as SshNativeError;
-      if (failure.code !== 'HOST_KEY_APPROVAL_REQUIRED') throw error;
+      if (failure.code !== 'HOST_KEY_APPROVAL_REQUIRED') throw new Error(failure.message);
       const challenge = this.parseChallenge(failure.message, options);
       const approved = await onHostKey(challenge);
       if (!approved) throw new Error('SSH host key was not approved');

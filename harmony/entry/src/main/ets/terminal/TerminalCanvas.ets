@@ -245,8 +245,9 @@ export struct TerminalCanvas {
   }
 }
 
-function parseDimension(value: string | number): number {
+function parseDimension(value: Length): number {
   if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return 0;
   const parsed: number = Number.parseFloat(value);
   return Number.isFinite(parsed) ? parsed : 0;
 }

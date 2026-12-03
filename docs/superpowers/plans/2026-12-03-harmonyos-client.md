@@ -133,6 +133,8 @@
 
 **Files:**
 - Create: `harmony/entry/src/main/ets/session/SessionCoordinator.ets`
+- Create: `harmony/entry/src/main/ets/session/SessionCoordinatorRuntime.ets`
+- Create: `harmony/entry/src/main/ets/session/SessionPolicy.ets`
 - Create: `harmony/entry/src/main/ets/session/TerminalSessionState.ets`
 - Create: `harmony/entry/src/main/ets/pages/HomePage.ets`
 - Create: `harmony/entry/src/main/ets/pages/WorkspacePage.ets`
@@ -140,16 +142,24 @@
 - Create: `harmony/entry/src/main/ets/components/PadWorkspace.ets`
 - Create: `harmony/entry/src/main/ets/components/SessionTabs.ets`
 - Create: `harmony/entry/src/main/ets/components/TerminalTile.ets`
+- Create: `harmony/entry/src/main/ets/components/WorkspaceCallbacks.ets`
 - Modify: `harmony/entry/src/main/ets/pages/Index.ets`
+- Modify: `harmony/entry/src/main/ets/entryability/EntryAbility.ets`
+- Modify: `harmony/entry/src/main/ets/ssh/SshNative.ets`
+- Modify: `harmony/entry/src/main/ets/terminal/TerminalCanvas.ets`
+- Modify: `harmony/entry/src/main/module.json5`
+- Modify: `harmony/entry/src/test/List.test.ets`
+- Create: `harmony/entry/src/test/ets/test/SessionPolicy.test.ets`
+- Create: `harmony/entry/src/test/ets/test/SessionCoordinator.test.ets`
 
 **Interfaces:**
 - Consumes: Tasks 2–5.
 - Produces: `SessionCoordinator.openTask(host, directory, agent, initialCommand?): Promise<TerminalSessionState>`, `restoreTask(task): Promise<TerminalSessionState>`, `reconnect(id): Promise<void>`, `focus(id): void`, `rename(id, title): Promise<void>`, `close(id, terminateRemote): Promise<void>`, `send(id, data): Promise<void>`, `resize(id, cols, rows): Promise<void>`, and observable session list/active session state.
 
-- [ ] Create a session independently from its view; launch one tmux session per task, restore shared sessions, keep session title/source, mark unread/attention, reconnect on network recovery, and preserve Android close-versus-remote-terminate behavior.
-- [ ] Implement routes for Home, Manage, Terminal, Agents, Logs, Settings, and Sync Login; support multiple tabs, swipe on phone, and tile/multi-view on Pad.
-- [ ] Implement auto layout with Android's `smallest width >= 600 vp || width >= 840 vp` rule and persisted `auto`/`pad`/`phone` override. Adapt to rotation/window resizing without recreating active sessions.
-- [ ] Build the HAP and manually resize/rotate with several active sessions; verify phone single-column and Pad split/tile workflows and state preservation; commit and push.
+- [x] Create a session independently from its view; launch one tmux session per task, restore shared sessions, keep session title/source, mark unread/attention, reconnect on network recovery, and preserve Android close-versus-remote-terminate behavior.
+- [x] Implement routes for Home, Manage, Terminal, Agents, Logs, Settings, and Sync Login; support multiple tabs, swipe on phone, and tile/multi-view on Pad.
+- [x] Implement auto layout with Android's `smallest width >= 600 vp || width >= 840 vp` rule and persisted `auto`/`pad`/`phone` override. Adapt to rotation/window resizing without recreating active sessions.
+- [x] Pass 39 local ArkTS tests and build the unsigned debug HAP. Defer manual phone/Pad resize, rotation, host-key, and live SSH/tmux recovery checks to Task 11 because `hdc list targets` is empty; commit and push.
 
 ### Task 7: Host/agent/workspace management and remote file workflows
 
