@@ -12,6 +12,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from backend import web_terminal
 
 spec = importlib.util.spec_from_file_location("sync_server", Path(__file__).resolve().parents[1] / "backend/server.py")
 sync_server = importlib.util.module_from_spec(spec)
@@ -109,6 +110,51 @@ class SyncServerTest(unittest.TestCase):
             self.assertEqual(base64.b64decode(state["data"]), b"hello")
             self.assertEqual(self.request("POST", "/v1/web/detach", {"channels": [channel]})[0], 200)
             self.assertEqual(self.request("GET", output + ":0")[1]["channels"][channel], {"expired": True})
+
+    @unittest.skipUnless(os.name == "posix", "Web terminals require POSIX PTY")
+    def test_web_terminal_connection_cap_matches_twenty_sessions(self):
+        host_id = "web-cap-host"
+        profile = {"id": host_id, "name": "Web host", "lan_address": "127.0.0.1", "port": 2200, "username": "dev"}
+        self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}", profile)[0], 200)
+        session_ids = [f"{index:032x}" for index in range(1, web_terminal.MAX_CONNECTIONS_PER_ACCOUNT + 2)]
+        for index, session_id in enumerate(session_ids):
+            self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}/users/dev/sessions/{session_id}", {
+                "id": session_id,
+                "directory_path": f"/srv/work/{index}",
+                "directory_name": f"work-{index}",
+                "agent_name": "Shell",
+                "agent_command": "bash -l",
+                "display_name": f"Web shell {index}",
+            })[0], 200)
+
+        class FakeTerminal:
+            def __init__(self, argv, env, size, marker, owner, host, session_id, endpoint, notify):
+                self.owner = owner
+                self.host = host
+                self.session_id = session_id
+                self.code = None
+                self.expires = float("inf")
+
+            def close(self):
+                self.code = 0
+
+        with patch.object(web_terminal.WebTerminals, "run", return_value=(b"", ("127.0.0.1", 2200))), \
+                patch.object(web_terminal.WebTerminals, "ssh", return_value=([], os.environ.copy())), \
+                patch.object(web_terminal, "Terminal", FakeTerminal):
+            connect_statuses = []
+            for session_id in session_ids:
+                status, payload = self.request("POST", "/v1/web/connect", {
+                    "host_id": host_id,
+                    "session_id": session_id,
+                    "cols": 80,
+                    "rows": 24,
+                })
+                connect_statuses.append(status)
+                if status == 400:
+                    self.assertEqual(payload["error"], f"当前账号终端连接已达上限（最多 {web_terminal.MAX_CONNECTIONS_PER_ACCOUNT} 个）")
+
+        self.assertEqual(connect_statuses[:-1], [200] * web_terminal.MAX_CONNECTIONS_PER_ACCOUNT)
+        self.assertEqual(connect_statuses[-1], 400)
 
     def test_web_and_synced_host_ssh_passwords_persist_across_logins(self):
         host_id = "ssh-pass-host"

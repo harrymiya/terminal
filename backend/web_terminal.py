@@ -30,6 +30,8 @@ if os.name == "posix":
 IDLE_TIMEOUT = 15 * 60
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_FILE = 20 * 1024 * 1024
+MAX_CONNECTIONS_PER_ACCOUNT = core.MAX_SESSIONS
+MAX_CONNECTIONS_TOTAL = 128
 
 
 def string(data, key, maximum=4096):
@@ -369,8 +371,10 @@ class WebTerminals:
                     del self.channels[channel]
                     term.close()
             active = sum(term.owner[0] == owner[0] and term.code is None for term in self.channels.values())
-            if active + self.pending.get(owner[0], 0) >= 8 or len(self.channels) + sum(self.pending.values()) >= 128:
-                raise ValueError("当前终端连接已达上限")
+            if active + self.pending.get(owner[0], 0) >= MAX_CONNECTIONS_PER_ACCOUNT:
+                raise ValueError(f"当前账号终端连接已达上限（最多 {MAX_CONNECTIONS_PER_ACCOUNT} 个）")
+            if len(self.channels) + sum(self.pending.values()) >= MAX_CONNECTIONS_TOTAL:
+                raise ValueError("Web 终端连接服务繁忙，请稍后重试")
             self.pending[owner[0]] = self.pending.get(owner[0], 0) + 1
         try:
             _, endpoint = self.run(owner, host, "true")
