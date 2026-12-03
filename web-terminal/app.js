@@ -463,7 +463,7 @@
           let response;
           try {
             response = await fetch(endpoint, {method: 'POST', headers, credentials: 'omit', redirect: 'error',
-              cache: 'no-store', signal: AbortSignal.timeout(60000),
+              cache: 'no-store', signal: AbortSignal.timeout(90000),
               body: JSON.stringify({model: settings.model, messages: message.messages})});
           } catch {
             throw new Error('模型 API 连接失败。请确认服务可访问，且允许本站 Origin 的 CORS 请求。');

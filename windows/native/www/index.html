@@ -72,13 +72,17 @@
         <section id="jarvis-panel" class="jarvis-window" aria-labelledby="jarvis-title" hidden>
           <header id="jarvis-header" class="jarvis-header">
             <h1 id="jarvis-title">助理Jarvis</h1>
-            <button id="jarvis-close" class="icon-button" type="button" aria-label="关闭 Jarvis 对话框">×</button>
+            <div class="jarvis-header-actions">
+              <button id="jarvis-clear" class="button quiet" type="button" title="开始新对话">新对话</button>
+              <button id="jarvis-close" class="icon-button" type="button" aria-label="关闭 Jarvis 对话框">×</button>
+            </div>
           </header>
           <div class="jarvis-chat">
             <div id="jarvis-messages" role="log" aria-live="polite"></div>
             <div id="jarvis-status" class="muted" role="status"></div>
             <form id="jarvis-form">
-              <textarea id="jarvis-input" class="input" rows="2" maxlength="6000" aria-label="输入任务或询问进度" placeholder="输入任务或询问进度"></textarea>
+              <textarea id="jarvis-input" class="input" rows="2" maxlength="6000" aria-label="输入任务或查看、操作应用的指令" placeholder="告诉 Jarvis 你想查看或操作什么，例如：看看 A1 在干嘛 / 在开发机打开项目终端"></textarea>
+              <button id="jarvis-stop" class="button" type="button" hidden>停止</button>
               <button id="jarvis-send" class="button primary" type="submit">发送</button>
             </form>
           </div>

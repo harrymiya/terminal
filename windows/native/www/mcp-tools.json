@@ -248,6 +248,37 @@
     }
   },
   {
+    "name": "move_agent",
+    "description": "调整指定主机的开发者（Agent）排序（上移 offset=-1，下移 offset=1），界面同步更新。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent_index": {
+          "type": "integer"
+        },
+        "agent_name": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "-1 上移，1 下移"
+        },
+        "host_id": {
+          "type": "string"
+        },
+        "host_index": {
+          "type": "integer"
+        },
+        "host_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "offset"
+      ]
+    }
+  },
+  {
     "name": "add_workspace",
     "description": "为指定主机（默认当前主机）添加工作区目录（必须为远端绝对路径）。",
     "inputSchema": {
@@ -426,13 +457,17 @@
         "activate": {
           "type": "boolean",
           "description": "是否立即聚焦/切换到该终端，默认 true"
+        },
+        "force_new": {
+          "type": "boolean",
+          "description": "是否强制新建一个并行终端实例（即使同工作区和开发者已存在会话）"
         }
       }
     }
   },
   {
     "name": "focus_terminal",
-    "description": "聚焦指定终端（标签模式下切到对应标签，平铺模式下聚焦对应卡片）。",
+    "description": "聚焦指定终端（标签模式下切到对应标签，平铺模式下聚焦对应卡片），支持 session_id、session_index、instance_code（如 A1）或 query。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -441,6 +476,76 @@
         },
         "session_index": {
           "type": "integer"
+        },
+        "instance_code": {
+          "type": "string",
+          "description": "分组序号，如 A1、B2"
+        },
+        "group_index": {
+          "type": "integer",
+          "description": "开发者分组内 1-based 序号"
+        },
+        "agent_name": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string",
+          "description": "实例序号、标签、名称或工作区名"
+        }
+      }
+    }
+  },
+  {
+    "name": "rename_terminal",
+    "description": "重命名指定工作实例/终端会话的名称并同步保存。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "session_index": {
+          "type": "integer"
+        },
+        "instance_code": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string",
+          "description": "新的任务/实例名称"
+        }
+      },
+      "required": [
+        "title"
+      ]
+    }
+  },
+  {
+    "name": "set_terminal_window_state",
+    "description": "最小化、恢复或浮动/停靠指定终端窗口。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "session_index": {
+          "type": "integer"
+        },
+        "instance_code": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "minimized": {
+          "type": "boolean"
+        },
+        "floating": {
+          "type": "boolean"
         }
       }
     }
@@ -456,6 +561,16 @@
         },
         "session_index": {
           "type": "integer"
+        },
+        "instance_code": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "terminate_remote": {
+          "type": "boolean",
+          "description": "是否同时关闭远端 tmux 会话，默认 true"
         }
       }
     }
@@ -691,6 +806,10 @@
         },
         "sync_url": {
           "type": "string"
+        },
+        "theme": {
+          "type": "string",
+          "description": "界面主题 ID"
         }
       }
     }
@@ -702,6 +821,34 @@
       "type": "object",
       "properties": {},
       "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_operation_logs",
+    "description": "查看最近的操作历史日志（主机、工作区、开发者、任务名称与时间）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  {
+    "name": "wait",
+    "description": "短暂等待（0.2–10 秒），用于等待终端连接或命令产生输出后再读取屏幕。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "seconds": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 10
+        }
+      }
     }
   },
   {

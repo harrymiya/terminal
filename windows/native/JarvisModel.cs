@@ -13,7 +13,7 @@ internal static class JarvisModel
     private const string CredentialTarget = "RemoteDevTerminal:jarvis-model";
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
-        Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = 1024 * 1024
+        Timeout = TimeSpan.FromSeconds(90), MaxResponseContentBufferSize = 1024 * 1024
     };
 
     public static JsonObject Load(bool includeKey = false)

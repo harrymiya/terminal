@@ -42,6 +42,39 @@
   font-size: 1em;
 }
 
+.jarvis-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.jarvis-tool-trace {
+  align-self: stretch;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.88em;
+}
+
+.jarvis-tool-step {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.jarvis-tool-step.ok {
+  color: var(--text);
+}
+
+.jarvis-tool-step.error {
+  color: var(--danger);
+}
+
 .jarvis-chat {
   min-height: 0;
   flex: 1;

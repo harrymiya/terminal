@@ -127,6 +127,28 @@ def session_workspace_label(item, agent=None):
     return f"{base_name} · {workspace_name}" if base_name else workspace_name
 
 
+def developer_group_code(group_number):
+    if group_number < 0:
+        return ""
+    code = ""
+    value = int(group_number)
+    while True:
+        code = chr(65 + (value % 26)) + code
+        value = value // 26 - 1
+        if value < 0:
+            break
+    return code
+
+
+def format_developer_group_heading(developer_name, group_code=""):
+    name = str(developer_name or "开发者")
+    return f"{group_code}. {name}" if group_code else name
+
+
+def format_grouped_instance_label(item, agent=None, index=1, group_code=""):
+    return f"{group_code}{index}.{session_workspace_label(item, agent)}"
+
+
 def operation_log_session_name(entry):
     """Hide duplicate formatted suffixes left by older title sync behavior."""
     name = str(entry.get("session_name") or "").strip()
@@ -1492,20 +1514,21 @@ class App(Gtk.Window):
         self.configure_sync_polling()
         GLib.timeout_add(16, self._animate_running_headers)
         self.scale_layout(self)
+        self.mcp_deps = {
+            "platform": "omarchy",
+            "version": VERSION,
+            "max_image_bytes": MAX_IMAGE_BYTES,
+            "askpass_path": Path(__file__).with_name("askpass.py"),
+            "ssh_address": ssh_address,
+            "ssh_port": ssh_port,
+            "ssh_auth_environment": ssh_auth_environment,
+            "save_host_password": save_host_password,
+            "clear_host_password": clear_host_password,
+            "upload_image": upload_image,
+        }
         self.mcp_server = None
         if os.environ.get("RDT_MCP_DISABLED") != "1" and self.data.get("mcp_enabled", True):
-            self.mcp_server = EmbeddedMCPServer(self, {
-                "platform": "omarchy",
-                "version": VERSION,
-                "max_image_bytes": MAX_IMAGE_BYTES,
-                "askpass_path": Path(__file__).with_name("askpass.py"),
-                "ssh_address": ssh_address,
-                "ssh_port": ssh_port,
-                "ssh_auth_environment": ssh_auth_environment,
-                "save_host_password": save_host_password,
-                "clear_host_password": clear_host_password,
-                "upload_image": upload_image,
-            })
+            self.mcp_server = EmbeddedMCPServer(self, self.mcp_deps)
             self.mcp_server.start()
         def on_destroy(*_):
             if self.mcp_server is not None:
@@ -2460,6 +2483,13 @@ class App(Gtk.Window):
             agent_keys[id(session)] = key
             sessions_by_agent.setdefault(key, []).append(session)
         grouped_rows = {}
+        group_codes = {}
+        visible_group_order = 0
+        for session in docked:
+            key = agent_keys[id(session)]
+            if len(sessions_by_agent[key]) > 1 and key not in group_codes:
+                group_codes[key] = developer_group_code(visible_group_order)
+                visible_group_order += 1
 
         for session in docked:
             terminal = session["terminal"]
@@ -2469,6 +2499,7 @@ class App(Gtk.Window):
             developer_sessions = sessions_by_agent[key]
             grouped = len(developer_sessions) > 1
             if grouped:
+                group_code = group_codes[key]
                 target_rows = grouped_rows.get(key)
                 if target_rows is None:
                     group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -2481,14 +2512,15 @@ class App(Gtk.Window):
                     heading.pack_start(icon, False, False, 0)
                     developer_name = (agent.get("name") or item.get("agent_name") or
                                       agent.get("command") or item.get("agent_command") or "开发者")
-                    heading.pack_start(Gtk.Label(label=developer_name, xalign=0), True, True, 0)
+                    heading.pack_start(Gtk.Label(label=format_developer_group_heading(developer_name, group_code), xalign=0), True, True, 0)
                     target_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                     target_rows.get_style_context().add_class("instance-developer-children")
                     group.pack_start(heading, False, False, 0)
                     group.pack_start(target_rows, False, False, 0)
                     self.instances_list.pack_start(group, False, False, 0)
                     grouped_rows[key] = target_rows
-                display_name = session_display_name(item, agent)
+                group_index = developer_sessions.index(session) + 1
+                display_name = format_grouped_instance_label(item, agent, group_index, group_code)
             else:
                 target_rows = self.instances_list
                 display_name = session_display_name(item, agent)

@@ -375,7 +375,7 @@ class WebTerminals:
     def request(self, handler, action):
         try:
             length = int(handler.headers.get("Content-Length", "-1"))
-            maximum = 4 * ((MAX_FILE + 2) // 3) + 4096 if action == "upload" else 262144
+            maximum = 4 * ((MAX_FILE + 2) // 3) + 4096 if action == "upload" else (524288 if action == "jarvis-complete" else 262144)
             if not 0 <= length <= maximum:
                 raise ValueError("无效的请求大小")
             data = json.loads(handler.rfile.read(length))
@@ -482,11 +482,13 @@ class WebTerminals:
             command = None
         if not isinstance(command, list) or not command or any(not isinstance(arg, str) or not arg for arg in command):
             raise ValueError("服务管理员尚未配置 Jarvis CLI。可在系统设置中选择 API 驱动。")
-        if (not isinstance(messages, list) or not 1 <= len(messages) <= 12
+        if (not isinstance(messages, list) or not 1 <= len(messages) <= 64
                 or any(not isinstance(message, dict) or message.get("role") not in ("system", "user", "assistant")
                        or not isinstance(message.get("content"), str) for message in messages)):
             raise ValueError("无效的 Jarvis 对话请求。")
         prompt = json.dumps([{"role": message["role"], "content": message["content"]} for message in messages], ensure_ascii=False)
+        if len(prompt) > 512 * 1024:
+            raise ValueError("Jarvis 请求内容过长。")
         if not self.jarvis_slots.acquire(blocking=False):
             raise ValueError("Jarvis CLI 正忙，请稍后重试。")
         try:

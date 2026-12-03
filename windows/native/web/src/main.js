@@ -4,10 +4,14 @@ import { FitAddon } from '@xterm/addon-fit';
 import THEMES from './themes.json';
 import AGENT_ICONS from '../../../../assets/agent-icons/catalog.json';
 import { createAutoConfirmState, observeAutoConfirm, resetAutoConfirm } from './auto-confirm.js';
-import { agentAvailable, createJarvis } from './jarvis.js';
+import { agentAvailable, createJarvis, promptReady } from './jarvis.js';
 import {
+  annotateSessionGroups,
   buildSessionSyncItem,
+  developerGroupCode,
   findExistingSession,
+  formatDeveloperGroupHeading,
+  formatGroupedInstanceLabel,
   formatSessionTitle,
   groupSessionsByDeveloper,
   isValidSessionId,
@@ -942,7 +946,7 @@ function renderInstances() {
     : !session.floating));
   section.hidden = !items.length;
   if (section.hidden) return;
-  const renderInstanceRow = (session, container, grouped = false) => {
+  const renderInstanceRow = (session, container, grouped = false, groupIndex = 0, groupCode = '') => {
     const row = document.createElement('div');
     row.className = `flat-list-row instance-row${grouped ? ' instance-developer-row' : ''}`;
     const button = document.createElement('button');
@@ -967,7 +971,7 @@ function renderInstances() {
     }
     const name = document.createElement('span');
     name.className = 'flat-list-name';
-    name.textContent = grouped ? sessionWorkspaceLabel(session) : session.title;
+    name.textContent = grouped ? formatGroupedInstanceLabel(session, groupIndex, groupCode) : session.title;
     label.append(name);
     button.append(outline, label);
     session.instanceButton = button;
@@ -998,11 +1002,13 @@ function renderInstances() {
     row.append(button, actions);
     container.append(row);
   };
+  let visibleGroupOrder = 0;
   for (const group of groupSessionsByDeveloper(items)) {
     if (group.sessions.length < 2) {
       renderInstanceRow(group.sessions[0], root);
       continue;
     }
+    const groupCode = developerGroupCode(visibleGroupOrder++);
     const groupRoot = document.createElement('div');
     groupRoot.className = 'instance-developer-group';
     const heading = document.createElement('div');
@@ -1018,33 +1024,38 @@ function renderInstances() {
     }
     const developerName = document.createElement('span');
     developerName.className = 'flat-list-name';
-    developerName.textContent = group.sessions[0].agent?.name || group.sessions[0].agent?.command || '开发者';
+    developerName.textContent = formatDeveloperGroupHeading(group.sessions[0].agent?.name || group.sessions[0].agent?.command || '开发者', groupCode);
     heading.append(developerName);
     const children = document.createElement('div');
     children.className = 'instance-developer-children';
-    for (const session of group.sessions) renderInstanceRow(session, children, true);
+    group.sessions.forEach((session, idx) => renderInstanceRow(session, children, true, idx + 1, groupCode));
     groupRoot.append(heading, children);
     root.append(groupRoot);
   }
 }
 
+function setSessionTitle(session, rawTitle, titleSource = 'manual') {
+  const nextTitle = String(rawTitle || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 512);
+  if (!nextTitle) return false;
+  session.title = nextTitle;
+  session.titleSource = titleSource;
+  const syncId = session.remoteId || session.id;
+  if (!session.host.is_local) post({
+    action: 'session-sync',
+    method: 'PUT',
+    host: session.host,
+    id: syncId,
+    item: buildSessionSyncItem({ id: syncId, workspace: session.workspace, agent: session.agent, title: session.title, titleSource: session.titleSource }),
+  });
+  updateOperationLogTitles(session, session.title, titleSource);
+  if (session.host?.is_local) sendConfig();
+  renderSessions();
+  return true;
+}
+
 function renameSession(session){
   const name=prompt('终端会话名称',session.title);
-  if(name?.trim()){
-    session.title=name.trim();
-    session.titleSource='manual';
-    const syncId=session.remoteId||session.id;
-    if(!session.host.is_local)post({
-      action:'session-sync',
-      method:'PUT',
-      host:session.host,
-      id:syncId,
-      item:buildSessionSyncItem({id:syncId,workspace:session.workspace,agent:session.agent,title:session.title,titleSource:session.titleSource}),
-    });
-    updateOperationLogTitles(session,session.title,'manual');
-    if(session.host?.is_local)sendConfig();
-    renderSessions();
-  }
+  if(name?.trim()) setSessionTitle(session, name, 'manual');
 }
 
 function applyAgentSessionTitle(session, rawTitle) {
@@ -1680,10 +1691,184 @@ function resolveMcpHost(a){const list=allHosts();let index=-1;if(a.host_id)index
 function resolveMcpAgent(host,a){const list=agentsForHost(host);let index=a.agent_index!==undefined?Number(a.agent_index):a.agent_name?list.findIndex(x=>x.name===a.agent_name):Math.max(0,Number(host.selected_agent)||0);if(index<0||index>=list.length)throw new Error('未找到指定 Agent');return [index,list[index]];}
 function resolveMcpWorkspace(host,a){const list=host.directories||[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?list.findIndex(x=>x.path===a.workspace_path):a.workspace_name?list.findIndex(x=>x.name===a.workspace_name):0;if(index<0||index>=list.length)throw new Error('未找到指定工作区');return [index,list[index]];}
 function isWorkspacePathValid(host,value){return host.is_local?/^[a-z]:[\\/]/i.test(value):value.startsWith('/');}
-function resolveMcpSession(a){const list=[...sessions.values()];let index=a.session_id?list.findIndex(s=>s.id===a.session_id):a.session_index!==undefined?Number(a.session_index):list.findIndex(s=>s.id===activeSession);if(index<0||index>=list.length)throw new Error('未找到指定终端会话');return [index,list[index]];}
-function sessionState(s,index){return {index,session_id:s.id,display_name:s.title,host_id:s.host.id,host_name:s.host.name,directory_name:s.workspace.name,directory_path:s.workspace.path,agent_name:s.agent.name,agent_command:s.agent.command,connected:s.connected,view_mode:viewMode,minimized:Boolean(s.minimized),floating:Boolean(s.floating)};}
+function computeSessionAnnotations() {
+  const annotations = new Map();
+  const byHost = new Map();
+  for (const session of sessions.values()) {
+    const hostId = session.host?.id || '';
+    const list = byHost.get(hostId) ?? [];
+    list.push(session);
+    byHost.set(hostId, list);
+  }
+  const active = currentHost();
+  for (const [hostId, hostSessions] of byHost.entries()) {
+    const isCurrent = active && hostId === active.id;
+    const visible = hostSessions.filter((session) =>
+      isCurrent ? (viewMode === 'grid' ? session.minimized : !session.floating) : !session.floating,
+    );
+    for (const [key, value] of annotateSessionGroups(visible.length ? visible : hostSessions).entries()) {
+      annotations.set(key, value);
+    }
+  }
+  return annotations;
+}
+
+function resolveMcpSession(a) {
+  const list = [...sessions.values()];
+  if (!list.length) throw new Error('当前没有已打开的终端会话，请先调用 open_terminal');
+  if (a.session_id) {
+    const norm = normalizeSessionId(a.session_id);
+    const index = list.findIndex((s) => s.id === norm || s.remoteId === norm || s.id === a.session_id);
+    if (index >= 0) return [index, list[index]];
+    throw new Error('未找到指定终端会话');
+  }
+  if (a.session_index !== undefined && a.session_index !== null) {
+    const index = Number(a.session_index);
+    if (Number.isInteger(index) && index >= 0 && index < list.length) return [index, list[index]];
+    throw new Error('未找到指定终端会话');
+  }
+  const annotations = computeSessionAnnotations();
+  const targetCode = argText(a, 'instance_code').trim().toUpperCase();
+  const query = argText(a, 'query', argText(a, 'instance_label', argText(a, 'title', argText(a, 'workspace_name')))).trim();
+  if (targetCode || query) {
+    const hostFilter = a.host_id || a.host_name ? resolveMcpHost(a)[1] : null;
+    const matchesHost = (s) => !hostFilter || sessionMatchesHost(s, hostFilter);
+    const codeMatch = targetCode || (/^[A-Za-z]+\d+$/.test(query) ? query.toUpperCase() : '');
+    if (codeMatch) {
+      const idx = list.findIndex((s) => matchesHost(s) && annotations.get(s.id)?.instanceCode === codeMatch);
+      if (idx >= 0) return [idx, list[idx]];
+    }
+    if (query) {
+      const lower = query.toLowerCase();
+      const exact = list.findIndex((s) => {
+        if (!matchesHost(s)) return false;
+        const meta = annotations.get(s.id);
+        return [meta?.instanceLabel, s.title, s.workspace?.name, s.workspace?.path]
+          .some((val) => String(val || '').toLowerCase() === lower);
+      });
+      if (exact >= 0) return [exact, list[exact]];
+      const partial = list.reduce((acc, s, idx) => {
+        if (!matchesHost(s)) return acc;
+        const meta = annotations.get(s.id);
+        const hit = [meta?.instanceLabel, s.title, s.workspace?.name]
+          .some((val) => String(val || '').toLowerCase().includes(lower));
+        if (hit) acc.push(idx);
+        return acc;
+      }, []);
+      if (partial.length === 1) return [partial[0], list[partial[0]]];
+    }
+  }
+  if (a.group_index !== undefined && a.group_index !== null) {
+    const num = Number(a.group_index);
+    const hostFilter = a.host_id || a.host_name ? resolveMcpHost(a)[1] : currentHost();
+    const agentFilter = argText(a, 'agent_name').trim().toLowerCase();
+    const candidates = list.reduce((acc, s, idx) => {
+      if (hostFilter && !sessionMatchesHost(s, hostFilter)) return acc;
+      const meta = annotations.get(s.id);
+      const agentOk = !agentFilter || String(s.agent?.name || s.agent?.command || '').toLowerCase() === agentFilter;
+      if (agentOk && (meta?.groupIndex === num || meta?.developerIndex === num)) acc.push(idx);
+      return acc;
+    }, []);
+    if (candidates.length === 1) return [candidates[0], list[candidates[0]]];
+    if (candidates.length > 1) throw new Error('匹配到多个实例，请同时指定 developer/agent_name 或 session_id');
+    throw new Error('未找到指定编号的终端会话');
+  }
+  const activeIdx = list.findIndex((s) => s.id === activeSession);
+  if (activeIdx >= 0) return [activeIdx, list[activeIdx]];
+  if (list.length === 1) return [0, list[0]];
+  throw new Error('未找到指定终端会话');
+}
+
+function sessionState(s, index, annotations = computeSessionAnnotations()) {
+  const meta = annotations.get(s.id) || {};
+  const isRunning = s.lastOutputAt > 0 && performance.now() - s.lastOutputAt < 2500;
+  return {
+    index,
+    session_id: s.id,
+    display_name: s.title,
+    instance_label: meta.instanceLabel || s.title,
+    instance_code: meta.instanceCode || '',
+    grouped: Boolean(meta.grouped),
+    developer_group: meta.developerGroup || s.agent?.name || '',
+    developer_heading: meta.developerHeading || s.agent?.name || '',
+    group_code: meta.groupCode || '',
+    group_index: meta.groupIndex ?? null,
+    developer_index: meta.developerIndex ?? null,
+    host_id: s.host.id,
+    host_name: s.host.name,
+    directory_name: s.workspace.name,
+    directory_path: s.workspace.path,
+    agent_name: s.agent.name,
+    agent_command: s.agent.command,
+    connected: Boolean(s.connected),
+    connecting: Boolean(s.connecting),
+    is_focused: s.id === activeSession,
+    is_running: isRunning,
+    prompt_ready: Boolean(s.connected && agentAvailable(s.agent) && promptReady(s.term)),
+    view_mode: viewMode,
+    minimized: Boolean(s.minimized),
+    floating: Boolean(s.floating),
+  };
+}
+
+function buildAppStateSnapshot() {
+  const annotations = computeSessionAnnotations();
+  return {
+    platform: browserClient ? 'web' : 'windows',
+    version: '1.0.0',
+    theme: config.theme || 'cyberpunk',
+    themes: Object.keys(THEMES),
+    tiled: viewMode === 'grid',
+    tile_layout: tileLayout,
+    ui_scale: config.ui_scale,
+    sidebar_visible: !document.body.classList.contains('sidebar-hidden'),
+    sidebar_width: document.querySelector('.sidebar').getBoundingClientRect().width,
+    edit_mode: editing,
+    auto_enter: Boolean(config.auto_enter),
+    auto_enter_delay: Number(config.auto_enter_delay) || 1000,
+    auto_sync_enabled: Boolean(config.auto_sync_enabled),
+    sync_interval_seconds: Number(config.sync_interval_seconds) || 5,
+    sync_url: config.sync_url || '',
+    sync_username: config.sync_username || '',
+    current_host_index: allHosts().findIndex(h => h.id === activeHost),
+    current_agent_index: currentHost()?.selected_agent || 0,
+    hosts: allHosts().map((h, index) => {
+      const metrics = metricsByHost.get(h.id);
+      return {
+        index,
+        id: h.id,
+        name: h.name,
+        username: h.username,
+        is_local: Boolean(h.is_local),
+        hidden: Boolean(h.hidden),
+        lan_address: h.lan_address || '',
+        lan_port: h.lan_port,
+        external_address: h.external_address || '',
+        external_port: h.external_port,
+        port: h.port,
+        sync_id: h.sync_id || '',
+        has_credential: Boolean(h.credential_id),
+        selected_agent: h.selected_agent || 0,
+        metrics: metrics ? { cpu: metrics.cpu, memory: metrics.memory } : null,
+        directories: (h.directories || []).map((w, idx) => ({ index: idx, name: w.name, path: w.path })),
+        agents: agentsForHost(h).map((agent, idx) => {
+          const quota = quotaByAgent.get(quotaKey(h.id, agent.command));
+          return {
+            index: idx,
+            name: agent.name,
+            command: agent.command,
+            can_dispatch: agentAvailable(agent),
+            quota: quota ? { windows: quota.windows || [], error: quota.error || '' } : null,
+          };
+        }),
+      };
+    }),
+    sessions: [...sessions.values()].map((s, index) => sessionState(s, index, annotations)),
+  };
+}
+
 async function executeMcpTool(name,a){
-  if(name==='get_app_state')return {platform:'windows',version:'1.0.0',tiled:viewMode==='grid',tile_layout:tileLayout,ui_scale:config.ui_scale,sidebar_visible:!document.body.classList.contains('sidebar-hidden'),sidebar_width:document.querySelector('.sidebar').getBoundingClientRect().width,edit_mode:editing,auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||'',sync_username:config.sync_username||'',current_host_index:allHosts().findIndex(h=>h.id===activeHost),current_agent_index:currentHost()?.selected_agent||0,hosts:allHosts().map((h,index)=>({index,id:h.id,name:h.name,username:h.username,is_local:Boolean(h.is_local),hidden:Boolean(h.hidden),lan_address:h.lan_address||'',lan_port:h.lan_port,external_address:h.external_address||'',external_port:h.external_port,port:h.port,sync_id:h.sync_id||'',has_credential:Boolean(h.credential_id),selected_agent:h.selected_agent||0,directories:(h.directories||[]).map((w,index)=>({index,name:w.name,path:w.path})),agents:agentsForHost(h).map((agent,index)=>({index,name:agent.name,command:agent.command}))})),sessions:[...sessions.values()].map(sessionState)};
+  if(name==='get_app_state')return buildAppStateSnapshot();
   if(name==='select_host'){const [index,host]=resolveMcpHost(a);activeHost=host.id;sendConfig();render();return {selected_host_index:index,host:{id:host.id,name:host.name,username:host.username}};}
   if(['add_host','edit_host','delete_host'].includes(name)){
     if(name==='delete_host'){const [,host]=resolveMcpHost(a);if(host.is_local)throw new Error('本机主机不能删除，只能隐藏入口');if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(config.hosts.indexOf(host),1);if(config.default_host_id===host.id)config.default_host_id=allHosts()[0]?.id||'';activeHost=allHosts()[0]?.id||'';sendConfig();render();return {deleted_host_id:host.id,deleted_host_name:host.name};}
@@ -1710,46 +1895,75 @@ async function executeMcpTool(name,a){
     return {host:{id:host.id,name:host.name,username:host.username}};
   }
   if(name==='select_agent'){const [hostIndex,host]=resolveMcpHost(a);activeHost=host.id;const [index,agent]=resolveMcpAgent(host,a);host.selected_agent=index;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent};}
-  if(['add_agent','edit_agent','delete_agent'].includes(name)){const [hostIndex,host]=resolveMcpHost(a),list=mutableAgents(host);let index=a.agent_index!==undefined?Number(a.agent_index):a.agent_name?list.findIndex(x=>x.name===a.agent_name):-1;if(name==='add_agent'){const agent={name:argText(a,'name').trim(),command:argText(a,'command').trim()};if(!agent.name||!agent.command)throw new Error('Agent 名称和命令不能为空');list.push(agent);host.selected_agent=list.length-1;sendConfig();render();return {host_index:hostIndex,agent_index:list.length-1,agent};}if(index<0||index>=list.length)throw new Error('未找到指定 Agent');if(name==='delete_agent'){const [deleted]=list.splice(index,1);host.selected_agent=Math.min(index,Math.max(0,list.length-1));sendConfig();render();return {host_index:hostIndex,deleted_agent:deleted};}const updated={...list[index],name:argText(a,'name',list[index].name).trim(),command:argText(a,'command',list[index].command).trim()};if(!updated.name||!updated.command)throw new Error('Agent 名称和命令不能为空');list[index]=updated;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent:updated};}
+  if(['add_agent','edit_agent','delete_agent','move_agent'].includes(name)){const [hostIndex,host]=resolveMcpHost(a),list=mutableAgents(host);let index=a.agent_index!==undefined?Number(a.agent_index):a.agent_name?list.findIndex(x=>x.name===a.agent_name):-1;if(name==='add_agent'){const agent={name:argText(a,'name').trim(),command:argText(a,'command').trim()};if(!agent.name||!agent.command)throw new Error('Agent 名称和命令不能为空');list.push(agent);host.selected_agent=list.length-1;sendConfig();render();return {host_index:hostIndex,agent_index:list.length-1,agent};}if(index<0||index>=list.length)throw new Error('未找到指定 Agent');if(name==='delete_agent'){const [deleted]=list.splice(index,1);host.selected_agent=Math.min(index,Math.max(0,list.length-1));sendConfig();render();return {host_index:hostIndex,deleted_agent:deleted};}if(name==='move_agent'){const target=Math.max(0,Math.min(list.length-1,index+Number(a.offset||0)));[list[index],list[target]]=[list[target],list[index]];host.selected_agent=target;sendConfig();render();return {host_index:hostIndex,agents:list};}const updated={...list[index],name:argText(a,'name',list[index].name).trim(),command:argText(a,'command',list[index].command).trim()};if(!updated.name||!updated.command)throw new Error('Agent 名称和命令不能为空');list[index]=updated;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent:updated};}
   if(['add_workspace','edit_workspace','delete_workspace','move_workspace'].includes(name)){const [hostIndex,host]=resolveMcpHost(a);host.directories||=[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?host.directories.findIndex(w=>w.path===a.workspace_path):a.workspace_name?host.directories.findIndex(w=>w.name===a.workspace_name):-1;if(name==='add_workspace'){const workspace={name:argText(a,'name').trim(),path:argText(a,'path').trim()};if(!workspace.name||!isWorkspacePathValid(host,workspace.path))throw new Error('工作区需要名称和当前系统格式的绝对路径');host.directories.push(workspace);sendConfig();render();return {host_index:hostIndex,workspace_index:host.directories.length-1,workspace};}if(index<0||index>=host.directories.length)throw new Error('未找到指定工作区');if(name==='delete_workspace'){const [deleted]=host.directories.splice(index,1);sendConfig();render();return {host_index:hostIndex,deleted_workspace:deleted};}if(name==='move_workspace'){const target=Math.max(0,Math.min(host.directories.length-1,index+Number(a.offset||0)));[host.directories[index],host.directories[target]]=[host.directories[target],host.directories[index]];sendConfig();render();return {host_index:hostIndex,directories:host.directories};}const updated={...host.directories[index],name:argText(a,'name',host.directories[index].name).trim(),path:argText(a,'path',host.directories[index].path).trim()};if(!updated.name||!isWorkspacePathValid(host,updated.path))throw new Error('工作区名称和绝对路径无效');host.directories[index]=updated;sendConfig();render();return {host_index:hostIndex,workspace_index:index,workspace:updated};}
   if(name==='browse_remote_directory'){const [,host]=resolveMcpHost(a);if(host.is_local)throw new Error('本机工作区请在 Windows 文件选择器中添加');return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'browse-directories',request_id,host,path:argText(a,'path','~')});});}
-  if(name==='open_terminal'){const [,host]=resolveMcpHost(a);const [,agent]=resolveMcpAgent(host,a);const [,workspace]=resolveMcpWorkspace(host,a);activeHost=host.id;host.selected_agent=agentsForHost(host).indexOf(agent);sendConfig();render();const id=openSession(host.directories.indexOf(workspace));if(!id)throw new Error(`无法打开终端，可能已达到 ${MAX_SESSIONS} 个会话上限`);return {session:sessionState(sessions.get(id),[...sessions.keys()].indexOf(id))};}
-  if(name==='focus_terminal'){const [index,s]=resolveMcpSession(a);activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();return {session:sessionState(s,index)};}
-  if(name==='close_terminal'){const [index,s]=resolveMcpSession(a);closeSession(s.id);return {closed_session_id:s.id,closed_index:index,remaining_sessions:sessions.size};}
+  if(name==='open_terminal'){
+    const [,host]=resolveMcpHost(a);
+    const [,agent]=resolveMcpAgent(host,a);
+    const [,workspace]=resolveMcpWorkspace(host,a);
+    const activate=a.activate!==false;
+    activeHost=host.id;
+    host.selected_agent=agentsForHost(host).indexOf(agent);
+    sendConfig();
+    render();
+    let id='';
+    if(a.force_new){
+      if(sessions.size>=MAX_SESSIONS)throw new Error(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
+      id=startSession(host,workspace,agent,activate);
+    }else{
+      const existing=findExistingSession(sessions.values(),{hostId:host.id,directoryPath:workspace.path,agentCommand:agent.command});
+      if(existing&&(browserClient||a.reuse_existing===true)){
+        if(activate)restoreSession(existing.id);
+        id=existing.id;
+      }else{
+        if(sessions.size>=MAX_SESSIONS)throw new Error(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
+        id=startSession(host,workspace,agent,activate);
+      }
+    }
+    if(!id)throw new Error(`无法打开终端，可能已达到 ${MAX_SESSIONS} 个会话上限`);
+    return {session:sessionState(sessions.get(id),[...sessions.keys()].indexOf(id))};
+  }
+  if(name==='focus_terminal'){const [index,s]=resolveMcpSession(a);if(s.host?.id&&s.host.id!==activeHost){activeHost=s.host.id;render();}activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();return {session:sessionState(s,index)};}
+  if(name==='rename_terminal'){const [index,s]=resolveMcpSession(a);const next=argText(a,'title').trim();if(!next)throw new Error('title 不能为空');setSessionTitle(s,next,'manual');return {session:sessionState(s,index)};}
+  if(name==='set_terminal_window_state'){
+    const [index,s]=resolveMcpSession(a);
+    if(a.minimized!==undefined){
+      if(a.minimized)minimizeSession(s);
+      else restoreSession(s.id);
+    }
+    if(a.floating!==undefined&&Boolean(a.floating)!==Boolean(s.floating)){
+      if(a.floating)s.minimized=false;
+      toggleFloat(s);
+    }
+    return {session:sessionState(s,index)};
+  }
+  if(name==='close_terminal'){const [index,s]=resolveMcpSession(a);closeSession(s.id,{terminateRemote:a.terminate_remote!==false});return {closed_session_id:s.id,closed_index:index,remaining_sessions:sessions.size};}
   if(name==='reconnect_terminal'){const [index,s]=resolveMcpSession(a);return {reconnecting_session_id:s.id,session_index:index,reconnecting:connectSession(s)};}
-  if(name==='send_terminal_text'){const [index,s]=resolveMcpSession(a);if(a.focus!==false){activeSession=s.id;s.term.focus();}const text=String(a.text??'');const paste=a.use_paste??text.includes('\n');post({action:'input',id:s.id,data:paste?`\x1b[200~${text}\x1b[201~`:text});if(a.submit!==false)post({action:'input',id:s.id,data:'\r'});return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(text).length,submitted:a.submit!==false,index};}
-  if(name==='send_terminal_keys'){const [index,s]=resolveMcpSession(a),keys=Array.isArray(a.keys)?a.keys:[a.keys];const map={enter:'\r',return:'\r',tab:'\t','shift+tab':'\x1b[Z',escape:'\x1b',esc:'\x1b',backspace:'\x7f',delete:'\x1b[3~',space:' ',up:'\x1b[A',down:'\x1b[B',right:'\x1b[C',left:'\x1b[D',home:'\x1b[H',end:'\x1b[F',pageup:'\x1b[5~',page_up:'\x1b[5~',pagedown:'\x1b[6~',page_down:'\x1b[6~'};let payload='';for(const raw of keys){const key=String(raw).trim().toLowerCase();if(map[key])payload+=map[key];else if(/^ctrl\+[a-z]$/.test(key))payload+=String.fromCharCode(key.charCodeAt(5)-96);else throw new Error(`不支持的按键：${raw}`);}if(a.focus!==false){activeSession=s.id;s.term.focus();}post({action:'input',id:s.id,data:payload});return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(payload).length,index};}
-  if(name==='read_terminal_screen'){const [index,s]=resolveMcpSession(a),buffer=s.term.buffer.active,max=Math.max(1,Math.min(5000,Number(a.max_lines)||200)),end=buffer.length,start=a.include_scrollback?Math.max(0,end-max):Math.max(0,buffer.viewportY??buffer.baseY??0),lines=[];for(let row=start;row<Math.min(end,start+max);row++)lines.push(buffer.getLine(row)?.translateToString(true)||'');return {text:lines.join('\n'),cursor:{x:buffer.cursorX,y:buffer.cursorY},session:sessionState(s,index)};}
-  if(name==='send_image_to_terminal'){const [,s]=resolveMcpSession(a);return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'upload-image-path',request_id,id:s.id,image_path:a.image_path,prompt_prefix:argText(a,'prompt_prefix','请查看这张图片：')});});}
+  if(name==='send_terminal_text'){const [index,s]=resolveMcpSession(a);if(a.focus!==false){activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();}const text=String(a.text??'');const paste=a.use_paste??text.includes('\n');post({action:'input',id:s.id,data:paste?`\x1b[200~${text}\x1b[201~`:text});if(a.submit!==false)post({action:'input',id:s.id,data:'\r'});return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(text).length,submitted:a.submit!==false,index};}
+  if(name==='send_terminal_keys'){const [index,s]=resolveMcpSession(a),keys=Array.isArray(a.keys)?a.keys:[a.keys];const map={enter:'\r',return:'\r',tab:'\t','shift+tab':'\x1b[Z',escape:'\x1b',esc:'\x1b',backspace:'\x7f',delete:'\x1b[3~',space:' ',up:'\x1b[A',down:'\x1b[B',right:'\x1b[C',left:'\x1b[D',home:'\x1b[H',end:'\x1b[F',pageup:'\x1b[5~',page_up:'\x1b[5~',pagedown:'\x1b[6~',page_down:'\x1b[6~'};let payload='';for(const raw of keys){const key=String(raw).trim().toLowerCase();if(map[key])payload+=map[key];else if(/^ctrl\+[a-z]$/.test(key))payload+=String.fromCharCode(key.charCodeAt(5)-96);else throw new Error(`不支持的按键：${raw}`);}if(a.focus!==false){activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();}post({action:'input',id:s.id,data:payload});return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(payload).length,index};}
+  if(name==='read_terminal_screen'){const [index,s]=resolveMcpSession(a),buffer=s.term.buffer.active,max=Math.max(1,Math.min(5000,Number(a.max_lines)||200)),end=buffer.length,start=a.include_scrollback?Math.max(0,end-max):Math.max(0,buffer.viewportY??buffer.baseY??0),lines=[];for(let row=start;row<Math.min(end,start+max);row++)lines.push(buffer.getLine(row)?.translateToString(true)||'');while(lines.length&&!lines[lines.length-1])lines.pop();return {text:lines.join('\n'),cursor:{x:buffer.cursorX,y:buffer.cursorY},session:sessionState(s,index)};}
+  if(name==='send_image_to_terminal'){if(browserClient)throw new Error('网页端不支持直接读取本机图片路径。');const [,s]=resolveMcpSession(a);return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'upload-image-path',request_id,id:s.id,image_path:a.image_path,prompt_prefix:argText(a,'prompt_prefix','请查看这张图片：')});});}
   if(name==='set_view_mode'){viewMode=a.tiled?'grid':'tabs';config.tiled=Boolean(a.tiled);sendConfig();renderSessions();return {tiled:Boolean(a.tiled)};}
   if(name==='set_tile_layout'){if(!Object.hasOwn(tileLayouts,a.layout))throw new Error('layout 必须为 grid、columns 或 rows');tileLayout=a.layout;sendConfig();renderSessions();return {tile_layout:tileLayout};}
   if(name==='toggle_sidebar'){if(a.visible!==undefined){config.sidebar_hidden=!a.visible;document.body.classList.toggle('sidebar-hidden',!a.visible);fitSessions();sendConfig();}if(a.width!==undefined){config.sidebar_width=Math.max(sidebarMinimumWidth(),Math.min(2000,Number(a.width)));document.querySelector('.sidebar').style.width=`${config.sidebar_width}px`;fitSessions();sendConfig();}if(a.edit_mode!==undefined){editing=Boolean(a.edit_mode);updateEditing();}return {sidebar_visible:!document.body.classList.contains('sidebar-hidden'),sidebar_width:document.querySelector('.sidebar').getBoundingClientRect().width,edit_mode:editing};}
   if(name==='set_ui_scale'){const scale=Number(a.scale);if(!Number.isInteger(scale)||scale<uiScale.min||scale>uiScale.max)throw new Error('scale 必须在 50 到 200 之间');applyUiScale(scale);sendConfig();return {ui_scale:scale};}
-  if(name==='update_settings'){for(const key of ['auto_enter','auto_sync_enabled'])if(a[key]!==undefined)config[key]=Boolean(a[key]);for(const key of ['auto_enter_delay','sync_interval_seconds'])if(a[key]!==undefined)config[key]=Number(a[key]);if(a.sync_url!==undefined)setSyncUrl(a.sync_url);renderSyncAccount();renderSyncStatus();sendConfig();return {auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||''};}
+  if(name==='update_settings'){if(a.theme!==undefined){if(!Object.hasOwn(THEMES,a.theme))throw new Error(`未知主题：${a.theme}`);config.theme=a.theme;applyTheme();}for(const key of ['auto_enter','auto_sync_enabled'])if(a[key]!==undefined)config[key]=Boolean(a[key]);for(const key of ['auto_enter_delay','sync_interval_seconds'])if(a[key]!==undefined)config[key]=Number(a[key]);if(a.sync_url!==undefined)setSyncUrl(a.sync_url);renderSyncAccount();renderSyncStatus();sendConfig();return {theme:config.theme,auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||''};}
   if(name==='trigger_sync'){post({action:'sync-now'});return {triggered:true};}
-  if(name==='get_ssh_public_key'){return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'get-ssh-public-key',request_id,generate_if_missing:Boolean(a.generate_if_missing)});});}
+  if(name==='get_operation_logs'){const limit=Math.max(1,Math.min(100,Number(a.limit)||20));const logs=(Array.isArray(config.operation_logs)?config.operation_logs:[]).slice(0,limit);return {logs};}
+  if(name==='wait'){const ms=Math.max(200,Math.min(10000,Math.round((Number(a.seconds)||1)*1000)));await new Promise(resolve=>setTimeout(resolve,ms));return {waited_seconds:ms/1000};}
+  if(name==='get_ssh_public_key'){if(browserClient)throw new Error('网页端不支持读取本机 SSH 公钥。');return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'get-ssh-public-key',request_id,generate_if_missing:Boolean(a.generate_if_missing)});});}
   throw new Error(`未知 MCP 工具：${name}`);
 }
 
 const jarvis = createJarvis({
   $, post,
-  inventory: () => [
-    ...allHosts().filter(host => !host.hidden).flatMap(host => (host.directories || []).flatMap(workspace =>
-      agentsForHost(host).filter(agentAvailable).map(agent => ({ host: { ...host }, workspace: { ...workspace }, agent: { ...agent } })))),
-    ...[...sessions.values()].map(session => ({ host: session.host, workspace: session.workspace, agent: session.agent, session })),
-  ],
-  start(target) {
-    const host = allHosts().find(item => item.id === target.host.id && !item.hidden);
-    const workspace = host?.directories?.find(item => item.path === target.workspace.path && item.name === target.workspace.name);
-    const agent = host && agentsForHost(host).find(item => item.command === target.agent.command && item.name === target.agent.name);
-    if (!host || !workspace || !agent || !agentAvailable(agent)) throw new Error('目标配置已变更，请重新向 Jarvis 派发。');
-    if (sessions.size >= MAX_SESSIONS) throw new Error(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
-    return startSession(host, workspace, agent, false);
-  },
-  open: restoreSession,
+  getAppState: buildAppStateSnapshot,
+  executeTool: executeMcpTool,
   lookup: id => sessions.get(id),
+  open: restoreSession,
   copy: text => post({ action: 'write-clipboard-text', text }),
-  fit: fitSessions,
+  isBrowser: browserClient,
 });
 
 $('add-host').addEventListener('click',()=>editHost());

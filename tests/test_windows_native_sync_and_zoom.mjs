@@ -3,8 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  annotateSessionGroups,
   buildSessionSyncItem,
+  developerGroupCode,
   findExistingSession,
+  formatDeveloperGroupHeading,
+  formatGroupedInstanceLabel,
   formatSessionTitle,
   groupSessionsByDeveloper,
   isValidSessionId,
@@ -60,6 +64,25 @@ assert.deepEqual(groupSessionsByDeveloper(codexSessions).map(group => group.sess
 assert.equal(sessionWorkspaceLabel(codexSessions[0]), 'project');
 assert.equal(sessionWorkspaceLabel(codexSessions[1]), 'another');
 assert.equal(sessionWorkspaceLabel({ ...codexSessions[0], title: 'My custom session' }), 'My custom session');
+assert.equal(developerGroupCode(0), 'A');
+assert.equal(developerGroupCode(1), 'B');
+assert.equal(formatDeveloperGroupHeading('Harry', 'A'), 'A. Harry');
+assert.equal(formatGroupedInstanceLabel(codexSessions[0], 1, 'A'), 'A1.project');
+const annotatedGroups = annotateSessionGroups([
+  { id: 'h1', title: 'Harry · app', workspace: { name: 'app' }, agent: { name: 'Harry', command: 'harry' } },
+  { id: 'h2', title: '修bug', workspace: { name: 'api' }, agent: { name: 'Harry', command: 'harry' } },
+  { id: 's1', title: 'Shell · home', workspace: { name: 'home' }, agent: { name: 'Shell', command: 'bash' } },
+  { id: 'p1', title: 'Pro · web', workspace: { name: 'web' }, agent: { name: 'Pro', command: 'pro' } },
+  { id: 'p2', title: '优化样式', workspace: { name: 'ui' }, agent: { name: 'Pro', command: 'pro' } },
+]);
+assert.equal(annotatedGroups.get('h1').developerHeading, 'A. Harry');
+assert.equal(annotatedGroups.get('h1').instanceLabel, 'A1.app');
+assert.equal(annotatedGroups.get('h2').instanceLabel, 'A2.修bug');
+assert.equal(annotatedGroups.get('s1').grouped, false);
+assert.equal(annotatedGroups.get('s1').instanceLabel, 'Shell · home');
+assert.equal(annotatedGroups.get('p1').developerHeading, 'B. Pro');
+assert.equal(annotatedGroups.get('p1').instanceLabel, 'B1.web');
+assert.equal(annotatedGroups.get('p2').instanceLabel, 'B2.优化样式');
 
 // 2. Merge remote items with pending PUT/DELETE mutations and deduplicate by workspace
 const id1 = '1'.repeat(32);
@@ -251,7 +274,8 @@ assert.match(windowsUi, /card\.querySelector\('\.terminal-close\.minimize-sessio
 assert.match(windowsUi, /if \(viewMode === 'grid'\) actionItems\.push\(\['✎', '编辑实例名称'/);
 assert.match(windowsUi, /actionItems\.push\(\['×', '关闭终端'/);
 assert.match(windowsUi, /for \(const group of groupSessionsByDeveloper\(items\)\)/);
-assert.match(windowsUi, /name\.textContent = grouped \? sessionWorkspaceLabel\(session\) : session\.title/);
+assert.match(windowsUi, /name\.textContent = grouped \? formatGroupedInstanceLabel\(session, groupIndex, groupCode\) : session\.title/);
+assert.match(windowsUi, /developerName\.textContent = formatDeveloperGroupHeading/);
 assert.match(windowsUi, /term\.onTitleChange/);
 assert.match(windowsUi, /applyAgentSessionTitle\(session, title\)/);
 assert.match(windowsUi, /function sessionMatchesHost\(session, host\)/);
@@ -259,7 +283,7 @@ assert.match(windowsUi, /const all = \[\.\.\.sessions\.values\(\)\]\.filter\(s =
 assert.match(windowsUi, /sessionMatchesHost\(session, host\)/);
 assert.match(windowsUi, /function renderOperationLogs\(\)/);
 assert.match(windowsUi, /if \(existing\.host\?\.id && existing\.host\.id !== activeHost\)/);
-assert.match(windowsUi, /titleSource='manual'/);
+assert.match(windowsUi, /setSessionTitle\(session,\s*name,\s*'manual'\)/);
 assert.match(windowsUi, /function agentsForHost\(host\)[\s\S]*host\.agents\s*=\s*\(config\.agents\|\|\[\]\)\.map/);
 assert.match(windowsUi, /function allHosts\(\)\s*\{\s*return \[config\.local_host, \...\(config\.hosts \|\| \[\]\)\]/);
 assert.match(windowsUi, /if\(!host\.is_local\)post\(\{action:'session-sync'/);

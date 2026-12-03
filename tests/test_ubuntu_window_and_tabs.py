@@ -200,7 +200,7 @@ class UbuntuWindowAndTabsTest(unittest.TestCase):
         group_children = groups[0].get_children()
         self.assertEqual(len(group_children), 2)
         heading, instance_rows = group_children
-        self.assertEqual(heading.get_children()[-1].get_text(), "Codex")
+        self.assertEqual(heading.get_children()[-1].get_text(), "A. Codex")
         self.assertEqual(instance_rows.get_spacing(), 4)
         rows = instance_rows.get_children()
         self.assertEqual(len(rows), 2)
@@ -212,8 +212,8 @@ class UbuntuWindowAndTabsTest(unittest.TestCase):
         self.assertEqual(second_connector.get_text(), "└┄")
         first_button_children = first_button.get_child().get_children()
         second_button_children = second_button.get_child().get_children()
-        self.assertEqual(first_button_children[0].get_text(), "project-a")
-        self.assertEqual(second_button_children[0].get_text(), "Renamed docs")
+        self.assertEqual(first_button_children[0].get_text(), "A1.project-a")
+        self.assertEqual(second_button_children[0].get_text(), "A2.Renamed docs · project-b")
         self.assertFalse(any(isinstance(child, Gtk.Image) for child in first_button_children))
 
     def make_session(self, name):

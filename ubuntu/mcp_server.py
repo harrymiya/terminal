@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
@@ -174,6 +175,22 @@ TOOLS = [
         },
     },
     {
+        "name": "move_agent",
+        "description": "调整指定主机的开发者（Agent）排序（上移 offset=-1，下移 offset=1），界面同步更新。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_index": {"type": "integer"},
+                "agent_name": {"type": "string"},
+                "offset": {"type": "integer", "description": "-1 上移，1 下移"},
+                "host_id": {"type": "string"},
+                "host_index": {"type": "integer"},
+                "host_name": {"type": "string"},
+            },
+            "required": ["offset"],
+        },
+    },
+    {
         "name": "add_workspace",
         "description": "为指定主机（默认当前主机）添加工作区目录（必须为远端绝对路径）。",
         "inputSchema": {
@@ -265,17 +282,52 @@ TOOLS = [
                 "agent_index": {"type": "integer"},
                 "agent_name": {"type": "string"},
                 "activate": {"type": "boolean", "description": "是否立即聚焦/切换到该终端，默认 true"},
+                "reuse_existing": {"type": "boolean", "description": "若同一主机/工作区/开发者已有会话，是否直接复用而不新建"},
             },
         },
     },
     {
         "name": "focus_terminal",
-        "description": "聚焦指定终端（标签模式下切到对应标签，平铺模式下聚焦对应卡片）。",
+        "description": "聚焦指定终端（标签模式下切到对应标签，平铺模式下聚焦对应卡片），支持 session_id、session_index、instance_code（如 A1）或 query。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": {"type": "string"},
                 "session_index": {"type": "integer"},
+                "instance_code": {"type": "string", "description": "分组序号，如 A1、B2"},
+                "group_index": {"type": "integer", "description": "开发者分组内 1-based 序号"},
+                "agent_name": {"type": "string"},
+                "query": {"type": "string", "description": "实例序号、标签、名称或工作区名"},
+            },
+        },
+    },
+    {
+        "name": "rename_terminal",
+        "description": "重命名指定工作实例/终端会话的名称并同步保存。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "session_index": {"type": "integer"},
+                "instance_code": {"type": "string"},
+                "query": {"type": "string"},
+                "title": {"type": "string", "description": "新的任务/实例名称"},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "set_terminal_window_state",
+        "description": "最小化、恢复或浮动/停靠指定终端窗口。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "session_index": {"type": "integer"},
+                "instance_code": {"type": "string"},
+                "query": {"type": "string"},
+                "minimized": {"type": "boolean"},
+                "floating": {"type": "boolean"},
             },
         },
     },
@@ -287,6 +339,8 @@ TOOLS = [
             "properties": {
                 "session_id": {"type": "string"},
                 "session_index": {"type": "integer"},
+                "instance_code": {"type": "string"},
+                "query": {"type": "string"},
             },
         },
     },
@@ -416,6 +470,7 @@ TOOLS = [
                 "auto_sync_enabled": {"type": "boolean"},
                 "sync_interval_seconds": {"type": "integer", "minimum": 5, "maximum": 300},
                 "sync_url": {"type": "string"},
+                "theme": {"type": "string", "description": "界面主题 ID"},
             },
         },
     },
@@ -423,6 +478,26 @@ TOOLS = [
         "name": "trigger_sync",
         "description": "立即触发一次主机、Agent、工作区和共享会话同步。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "get_operation_logs",
+        "description": "查看最近的操作历史日志（主机、工作区、开发者、任务名称与时间）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+        },
+    },
+    {
+        "name": "wait",
+        "description": "短暂等待（0.2–10 秒），用于等待终端连接或命令产生输出后再读取屏幕。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "seconds": {"type": "number", "minimum": 0.2, "maximum": 10},
+            },
+        },
     },
     {
         "name": "get_ssh_public_key",
@@ -534,6 +609,119 @@ def _resolve_agent(app, host, args):
     return 0, agents[0]
 
 
+def _developer_group_code(group_number):
+    if group_number < 0:
+        return ""
+    code = ""
+    value = int(group_number)
+    while True:
+        code = chr(65 + (value % 26)) + code
+        value = value // 26 - 1
+        if value < 0:
+            break
+    return code
+
+
+def _session_workspace_label(item, agent=None):
+    item = item or {}
+    agent = agent or {}
+    workspace_name = item.get("directory_name") or item.get("directory_path") or "终端"
+    agent_name = agent.get("name") or item.get("agent_name") or item.get("agent_command")
+    current = item.get("display_name")
+    if not agent_name:
+        return current or workspace_name
+    if current in (None, "", f"{agent_name} · {workspace_name}", f"{workspace_name} · {agent_name}"):
+        return workspace_name
+    title_source = item.get("title_source", "default")
+    suffixes = [f" · {workspace_name} · {agent_name}", f" · {agent_name} · {workspace_name}"]
+    if title_source != "manual":
+        suffixes.extend((f" · {workspace_name}", f" · {agent_name}"))
+    base_name = current
+    while True:
+        suffix = next((value for value in suffixes if base_name.endswith(value)), None)
+        if not suffix:
+            break
+        base_name = base_name[:-len(suffix)].rstrip()
+    return f"{base_name} · {workspace_name}" if base_name else workspace_name
+
+
+def _compute_session_annotations(app):
+    annotations = {}
+    sessions = getattr(app, "sessions", []) or []
+    by_host = {}
+    for s in sessions:
+        host = s.get("host") or {}
+        by_host.setdefault(host.get("id", ""), []).append(s)
+    current_host = app.current_host() if hasattr(app, "current_host") else None
+    current_host_id = (current_host or {}).get("id", "")
+    tiled = bool(getattr(app, "tiled", False))
+    for host_id, host_sessions in by_host.items():
+        is_current = bool(current_host and host_id == current_host_id)
+        if is_current and tiled:
+            visible = [s for s in host_sessions if s.get("minimized_button") is not None]
+        else:
+            visible = [s for s in host_sessions if s.get("floating_window") is None and s.get("minimized_button") is None]
+        target_list = visible or host_sessions
+        by_agent = {}
+        agent_keys = {}
+        for s in target_list:
+            item = s.get("item") or {}
+            agent = s.get("agent") or {}
+            dev_name = str(agent.get("name") or item.get("agent_name") or "")
+            dev_cmd = str(agent.get("command") or item.get("agent_command") or "")
+            key = (dev_name, dev_cmd) if (dev_name or dev_cmd) else ("session", id(s))
+            agent_keys[id(s)] = key
+            by_agent.setdefault(key, []).append(s)
+        group_codes = {}
+        order = 0
+        for s in target_list:
+            key = agent_keys[id(s)]
+            if len(by_agent[key]) > 1 and key not in group_codes:
+                group_codes[key] = _developer_group_code(order)
+                order += 1
+        for s in target_list:
+            item = s.get("item") or {}
+            agent = s.get("agent") or {}
+            key = agent_keys[id(s)]
+            group = by_agent[key]
+            grouped = len(group) > 1
+            dev_idx = group.index(s) + 1
+            dev_name = str(agent.get("name") or item.get("agent_name") or agent.get("command") or item.get("agent_command") or "开发者")
+            code = group_codes.get(key, "")
+            inst_code = f"{code}{dev_idx}" if grouped else ""
+            inst_label = f"{inst_code}.{_session_workspace_label(item, agent)}" if grouped else (item.get("display_name") or _session_workspace_label(item, agent))
+            annotations[id(s)] = {
+                "grouped": grouped,
+                "developer_group": dev_name,
+                "developer_heading": f"{code}. {dev_name}" if grouped else dev_name,
+                "group_code": code,
+                "group_index": dev_idx if grouped else None,
+                "developer_index": dev_idx,
+                "instance_code": inst_code,
+                "instance_label": inst_label,
+            }
+    return annotations
+
+
+def _session_prompt_ready(session):
+    terminal = session.get("terminal")
+    if terminal is None:
+        return False
+    try:
+        col, row = terminal.get_cursor_position()
+        screen = _read_vte_text(terminal, include_scrollback=False, max_lines=50)
+        lines = screen["text"].splitlines()
+        line = lines[-1] if lines else ""
+        marker = re.fullmatch(
+            r"([ \t]*[›❯][ \t]*)(?:(?:Ask|Type|Send|Message|Use|输入|提问|Implement|Explain|Find|Write|Run|Refactor|Fix)\b.*)?",
+            line,
+            re.I,
+        )
+        return bool(marker and int(col) <= marker.end(1))
+    except Exception:
+        return False
+
+
 def _resolve_session(app, args):
     sessions = app.sessions
     if not sessions:
@@ -548,6 +736,60 @@ def _resolve_session(app, args):
         if 0 <= idx < len(sessions):
             return idx, sessions[idx]
         raise ValueError(f"session_index 超出范围: {idx} (共 {len(sessions)} 个会话)")
+    annotations = _compute_session_annotations(app)
+    target_code = str(args.get("instance_code") or "").strip().upper()
+    query = str(args.get("query") or args.get("instance_label") or args.get("title") or args.get("workspace_name") or "").strip()
+    if target_code or query:
+        host_filter = None
+        if args.get("host_id") or args.get("host_name") or args.get("host_index") is not None:
+            _, host_filter = _resolve_host(app, args)
+        def matches_host(s):
+            if not host_filter:
+                return True
+            if hasattr(app, "session_matches_host"):
+                return app.session_matches_host(s, host_filter)
+            return (s.get("host") or {}).get("id") == host_filter.get("id")
+        code_match = target_code or (query.upper() if re.fullmatch(r"[A-Za-z]+\d+", query) else "")
+        if code_match:
+            for idx, s in enumerate(sessions):
+                if matches_host(s) and annotations.get(id(s), {}).get("instance_code") == code_match:
+                    return idx, s
+        if query:
+            lower = query.lower()
+            for idx, s in enumerate(sessions):
+                if not matches_host(s):
+                    continue
+                meta = annotations.get(id(s), {})
+                item = s.get("item") or {}
+                candidates = [meta.get("instance_label"), item.get("display_name"), item.get("directory_name"), item.get("directory_path")]
+                if any(str(v or "").lower() == lower for v in candidates):
+                    return idx, s
+            partial = [
+                idx for idx, s in enumerate(sessions)
+                if matches_host(s) and any(
+                    lower in str(v or "").lower()
+                    for v in (annotations.get(id(s), {}).get("instance_label"), (s.get("item") or {}).get("display_name"), (s.get("item") or {}).get("directory_name"))
+                )
+            ]
+            if len(partial) == 1:
+                return partial[0], sessions[partial[0]]
+    if "group_index" in args and args["group_index"] is not None:
+        num = int(args["group_index"])
+        host_filter = _resolve_host(app, args)[1] if (args.get("host_id") or args.get("host_name") or args.get("host_index") is not None) else (app.current_host() if hasattr(app, "current_host") else None)
+        agent_filter = str(args.get("agent_name") or "").strip().lower()
+        candidates = []
+        for idx, s in enumerate(sessions):
+            if host_filter and hasattr(app, "session_matches_host") and not app.session_matches_host(s, host_filter):
+                continue
+            meta = annotations.get(id(s), {})
+            agent_name = str((s.get("agent") or {}).get("name") or (s.get("item") or {}).get("agent_name") or "").lower()
+            if (not agent_filter or agent_name == agent_filter) and (meta.get("group_index") == num or meta.get("developer_index") == num):
+                candidates.append(idx)
+        if len(candidates) == 1:
+            return candidates[0], sessions[candidates[0]]
+        if len(candidates) > 1:
+            raise ValueError("匹配到多个实例，请同时指定 agent_name 或 session_id")
+        raise ValueError("未找到指定编号的终端会话")
     for idx, s in enumerate(sessions):
         if s["terminal"].has_focus():
             return idx, s
@@ -566,6 +808,9 @@ def _resolve_session(app, args):
 
 def _focus_session(app, session):
     terminal = session["terminal"]
+    if session.get("minimized_button") is not None and hasattr(app, "restore_minimized_session"):
+        app.restore_minimized_session(session)
+        return
     if not app.tiled:
         page = app.tabs.page_num(terminal)
         if page >= 0:
@@ -573,11 +818,14 @@ def _focus_session(app, session):
     terminal.grab_focus()
 
 
-def _serialize_session(app, idx, s):
+def _serialize_session(app, idx, s, annotations=None):
     item = s.get("item", {})
     host = s.get("host", {})
     state = s.get("state", {})
     terminal = s["terminal"]
+    if annotations is None:
+        annotations = _compute_session_annotations(app)
+    meta = annotations.get(id(s), {})
     last_out = state.get("last_output_at", 0.0)
     is_running = bool(state.get("connected") and not state.get("closed") and last_out and (time.monotonic() - last_out) < 3.0)
     tab_page = None
@@ -588,6 +836,14 @@ def _serialize_session(app, idx, s):
         "index": idx,
         "session_id": s.get("id", ""),
         "display_name": item.get("display_name", ""),
+        "instance_label": meta.get("instance_label") or item.get("display_name", ""),
+        "instance_code": meta.get("instance_code", ""),
+        "grouped": bool(meta.get("grouped", False)),
+        "developer_group": meta.get("developer_group", item.get("agent_name", "")),
+        "developer_heading": meta.get("developer_heading", item.get("agent_name", "")),
+        "group_code": meta.get("group_code", ""),
+        "group_index": meta.get("group_index"),
+        "developer_index": meta.get("developer_index"),
         "host_id": host.get("id", ""),
         "host_name": host.get("name", ""),
         "directory_name": item.get("directory_name", ""),
@@ -598,6 +854,9 @@ def _serialize_session(app, idx, s):
         "closed": bool(state.get("closed", False)),
         "is_focused": bool(terminal.has_focus()),
         "is_running": is_running,
+        "prompt_ready": bool(state.get("connected", False) and _session_prompt_ready(s)),
+        "minimized": s.get("minimized_button") is not None,
+        "floating": s.get("floating_window") is not None,
         "tab_page": tab_page,
     }
 
@@ -706,9 +965,36 @@ def execute_app_tool_sync(app, name, args, deps):
 
     if name == "get_app_state":
         hosts = app.data.get("hosts", [])
+        annotations = _compute_session_annotations(app)
+        metrics_cache = getattr(app, "metrics_cache", {}) or {}
+        quota_cache = getattr(app, "quota_cache", {}) or {}
+        serialized_hosts = []
+        for i, h in enumerate(hosts):
+            entry = _sanitize_host(h, i)
+            m_key = (h.get("id") or "", h.get("username") or "")
+            m_val = None
+            for k, v in metrics_cache.items():
+                if (isinstance(k, tuple) and k[:1] == (h.get("id"),)) or k == h.get("id") or k == m_key:
+                    m_val = v
+                    break
+            if isinstance(m_val, (tuple, list)) and len(m_val) >= 2:
+                entry["metrics"] = {"memory": m_val[0], "cpu": m_val[1]}
+            elif isinstance(m_val, dict):
+                entry["metrics"] = m_val
+            else:
+                entry["metrics"] = None
+            for agent_entry in entry["agents"]:
+                q_val = None
+                for k, v in quota_cache.items():
+                    if isinstance(k, tuple) and h.get("id") in k and agent_entry["command"] in k:
+                        q_val = v[1] if isinstance(v, tuple) and len(v) > 1 else v
+                        break
+                agent_entry["quota"] = q_val
+            serialized_hosts.append(entry)
         return {
             "platform": deps["platform"],
             "version": deps["version"],
+            "theme": app.data.get("theme", "cyberpunk"),
             "window_size": list(app.get_size()),
             "tiled": bool(app.tiled),
             "tile_layout": app.tile_layout,
@@ -725,8 +1011,8 @@ def execute_app_tool_sync(app, name, args, deps):
             "current_host_index": app.hosts.get_active(),
             "current_agent_index": app.agents.get_active(),
             "current_directory_index": app.directories.get_active(),
-            "hosts": [_sanitize_host(h, i) for i, h in enumerate(hosts)],
-            "sessions": [_serialize_session(app, i, s) for i, s in enumerate(app.sessions)],
+            "hosts": serialized_hosts,
+            "sessions": [_serialize_session(app, i, s, annotations) for i, s in enumerate(app.sessions)],
         }
 
     if name == "select_host":
@@ -822,6 +1108,15 @@ def execute_app_tool_sync(app, name, args, deps):
         app.push_agent_list(host)
         return {"host_index": h_idx, "deleted_agent": old}
 
+    if name == "move_agent":
+        h_idx, host = _resolve_host(app, args)
+        if app.hosts.get_active() != h_idx:
+            app.hosts.set_active(h_idx)
+        a_idx, _ = _resolve_agent(app, host, args)
+        offset = int(args["offset"])
+        app.move_agent(None, a_idx, offset)
+        return {"host_index": h_idx, "agents": app.host_agents(host)}
+
     if name == "add_workspace":
         h_idx, host = _resolve_host(app, args)
         ws_name = str(args.get("name", "")).strip()
@@ -883,11 +1178,18 @@ def execute_app_tool_sync(app, name, args, deps):
         if app.directories.get_active() < 0 or app.agents.get_active() < 0:
             raise ValueError("请确保当前主机已配置至少一个工作区和 Agent")
         activate = bool(args.get("activate", True))
+        directory = host["directories"][app.directories.get_active()]
+        agent = app.host_agents(host)[app.agents.get_active()]
+        if args.get("reuse_existing"):
+            key_prefix = (host.get("id"), host.get("port"), host.get("username"), directory["path"], agent["command"])
+            existing = next((s for s in app.sessions if (s.get("key") or ())[:5] == key_prefix), None)
+            if existing is not None:
+                if activate:
+                    _focus_session(app, existing)
+                return {"session": _serialize_session(app, app.sessions.index(existing), existing)}
         before_ids = {s["id"] for s in app.sessions}
         app.open_terminal(None, activate=activate)
         # Find the newly opened or existing matching session
-        directory = host["directories"][app.directories.get_active()]
-        agent = app.host_agents(host)[app.agents.get_active()]
         target = next((s for s in app.sessions if s["id"] not in before_ids), None)
         if target is None:
             key = (host.get("id"), host["port"], host["username"], directory["path"], agent["command"])
@@ -900,6 +1202,28 @@ def execute_app_tool_sync(app, name, args, deps):
     if name == "focus_terminal":
         idx, session = _resolve_session(app, args)
         _focus_session(app, session)
+        return {"session": _serialize_session(app, idx, session)}
+
+    if name == "rename_terminal":
+        idx, session = _resolve_session(app, args)
+        title = str(args.get("title") or "").strip()
+        if not title:
+            raise ValueError("title 不能为空")
+        app.set_session_name(session, title, sync=True, title_source="manual")
+        return {"session": _serialize_session(app, idx, session)}
+
+    if name == "set_terminal_window_state":
+        idx, session = _resolve_session(app, args)
+        if "minimized" in args and args["minimized"] is not None:
+            if args["minimized"]:
+                app.minimize_session(session)
+            elif session.get("minimized_button") is not None:
+                app.restore_minimized_session(session)
+        if "floating" in args and args["floating"] is not None:
+            want_float = bool(args["floating"])
+            is_float = session.get("floating_window") is not None
+            if want_float != is_float:
+                app.toggle_floating_session(session)
         return {"session": _serialize_session(app, idx, session)}
 
     if name == "close_terminal":
@@ -992,6 +1316,10 @@ def execute_app_tool_sync(app, name, args, deps):
         return {"ui_scale": app.scale}
 
     if name == "update_settings":
+        if "theme" in args and args["theme"] is not None:
+            app.data["theme"] = str(args["theme"]).strip()
+            if hasattr(app, "apply_theme"):
+                app.apply_theme()
         if "auto_enter" in args and args["auto_enter"] is not None:
             app.auto_enter.set_active(bool(args["auto_enter"]))
         if "auto_enter_delay" in args and args["auto_enter_delay"] is not None:
@@ -1011,6 +1339,7 @@ def execute_app_tool_sync(app, name, args, deps):
         app.save_settings()
         app.configure_sync_polling()
         return {
+            "theme": app.data.get("theme", "cyberpunk"),
             "auto_enter": bool(app.auto_enter.get_active()),
             "auto_enter_delay": int(app.delay.get_value_as_int()),
             "auto_sync_enabled": bool(app.data.get("auto_sync_enabled", False)),
@@ -1021,6 +1350,11 @@ def execute_app_tool_sync(app, name, args, deps):
     if name == "trigger_sync":
         app.refresh_all_shared(prompt_for_login=False)
         return {"triggered": True}
+
+    if name == "get_operation_logs":
+        limit = max(1, min(100, int(args.get("limit", 20))))
+        logs = list(app.data.get("operation_logs", []) or [])[:limit]
+        return {"logs": logs}
 
     if name == "get_ssh_public_key":
         import subprocess
@@ -1061,6 +1395,11 @@ def list_remote_directories(host, requested, askpass_path, ssh_address_fn, ssh_p
 def execute_app_tool(app, name, args, deps, run_on_main):
     """Execute any MCP tool, running SSH/image I/O off the GTK main thread."""
     args = args or {}
+
+    if name == "wait":
+        seconds = max(0.2, min(10.0, float(args.get("seconds", 1.0))))
+        time.sleep(seconds)
+        return {"waited_seconds": seconds}
 
     if name == "browse_remote_directory":
         def prep():

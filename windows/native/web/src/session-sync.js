@@ -32,6 +32,26 @@ export function sessionWorkspaceLabel(session) {
   return title === `${agentName} · ${workspaceName}` ? workspaceName : title || workspaceName;
 }
 
+export function developerGroupCode(groupNumber) {
+  let value = Number(groupNumber);
+  if (!Number.isInteger(value) || value < 0) return '';
+  let code = '';
+  do {
+    code = String.fromCharCode(65 + (value % 26)) + code;
+    value = Math.floor(value / 26) - 1;
+  } while (value >= 0);
+  return code;
+}
+
+export function formatDeveloperGroupHeading(developerName, groupCode) {
+  const name = String(developerName || '开发者');
+  return groupCode ? `${groupCode}. ${name}` : name;
+}
+
+export function formatGroupedInstanceLabel(session, groupIndex, groupCode = '') {
+  return `${groupCode}${groupIndex}.${sessionWorkspaceLabel(session)}`;
+}
+
 export function groupSessionsByDeveloper(sessions) {
   const groups = new Map();
   for (const session of sessions) {
@@ -43,6 +63,41 @@ export function groupSessionsByDeveloper(sessions) {
     groups.set(key, group);
   }
   return [...groups].map(([key, groupedSessions]) => ({ key, sessions: groupedSessions }));
+}
+
+export function annotateSessionGroups(sessions) {
+  const annotations = new Map();
+  let visibleGroupOrder = 0;
+  for (const group of groupSessionsByDeveloper(sessions)) {
+    const grouped = group.sessions.length >= 2;
+    const developerGroup = String(group.sessions[0]?.agent?.name || group.sessions[0]?.agent?.command || '开发者');
+    const groupCode = grouped ? developerGroupCode(visibleGroupOrder++) : '';
+    const developerHeading = grouped ? formatDeveloperGroupHeading(developerGroup, groupCode) : developerGroup;
+    group.sessions.forEach((session, idx) => {
+      const developerIndex = idx + 1;
+      const groupIndex = grouped ? developerIndex : null;
+      const instanceCode = grouped ? `${groupCode}${developerIndex}` : '';
+      const instanceLabel = grouped
+        ? formatGroupedInstanceLabel(session, developerIndex, groupCode)
+        : formatSessionTitle({
+            workspace: session?.workspace,
+            agent: session?.agent,
+            title: session?.title,
+          });
+      const key = session?.id || session;
+      annotations.set(key, {
+        grouped,
+        developerGroup,
+        developerHeading,
+        groupCode,
+        developerIndex,
+        groupIndex,
+        instanceCode,
+        instanceLabel,
+      });
+    });
+  }
+  return annotations;
 }
 
 export function buildSessionSyncItem({ id, workspace, agent, title, titleSource = 'default' }) {
