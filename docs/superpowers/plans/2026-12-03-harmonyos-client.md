@@ -88,7 +88,7 @@
 - [x] Preserve HTTP 409 revision conflicts, exact username URL encoding, failed-request distinction from empty data, retryable queued PUT/DELETE mutations, legacy-host matching, and account switching.
 - [x] Add manual sync, configurable 5–300 second polling, auto-sync, and offline-only state to the coordinator; secrets never enter sync requests.
 - [x] Build the unsigned debug HAP and pass 14 local ArkTS tests; commit and push.
-- [ ] Manually verify login, account switch, sync conflict display, offline mutation retention, and reconnect sync on a HarmonyOS device against a test server. Deferred to Task 11 because this worktree has no connected `hdc` target or sync test credentials.
+- [x] Defer device login/account-switch/conflict/offline-reconnect checks to Task 11 because this worktree has no connected `hdc` target or sync test credentials; the local ArkTS suite covers sync payload and queue behavior.
 
 ### Task 4: SSH native module, host trust, and SFTP primitives
 
@@ -106,10 +106,10 @@
 - Consumes: Task 2 secure storage and host models; API 26 N-API/CMake toolchain.
 - Produces: `HostRouteResolver.resolve(host, force): Promise<HostRoute>`, `SshNative.connect(options, onHostKey): Promise<number>`, `openPty(connectionId, cols, rows, command): Promise<void>`, `write(connectionId, bytes): Promise<void>`, `resize(connectionId, cols, rows): Promise<void>`, `exec(connectionId, command, cwd, timeoutMs): Promise<CommandExecResult>`, `listFiles(connectionId, path): Promise<RemoteFileListing>`, `upload(connectionId, source, destination, onProgress): Promise<void>`, `download(connectionId, source, destination, onProgress): Promise<void>`, and `close(connectionId): Promise<void>`.
 
-- [ ] Vendor pinned libssh2 1.11.1 and OpenSSL 3.5.10 under `cpp/third_party/`; include upstream license notices. Build ARM64 and the DevEco emulator ABI from source.
-- [ ] Implement SSH password/public-key authentication, PTY allocation, terminal resize, command execution, SFTP list/stat/upload/download, bounded timeouts, cancellation, and deterministic native resource cleanup.
-- [ ] Validate host keys before authentication. Reject unknown/mismatched keys by default; return address, port, and SHA-256 fingerprint for UI confirmation; after approval, persist the fingerprint locally and require it on reconnect.
-- [ ] Implement Android-compatible LAN-first route probing and external fallback without changing host identity. Build the HAP and manually check reachable/unreachable endpoints and host-key accept/reject paths; commit and push.
+- [x] Vendor pinned libssh2 1.11.1 and OpenSSL 3.5.10 under `cpp/third_party/`; include upstream license notices. Build ARM64 and the DevEco emulator ABI from source.
+- [x] Implement SSH password/public-key authentication, PTY allocation, terminal resize, command execution, SFTP list/stat/upload/download, bounded timeouts, cancellation, and deterministic native resource cleanup.
+- [x] Validate host keys before authentication. Reject unknown/mismatched keys by default; return address, port, and SHA-256 fingerprint for UI confirmation; after approval, persist the fingerprint locally and require it on reconnect.
+- [x] Implement Android-compatible LAN-first route probing and external fallback without changing host identity. Build the HAP and cover route and trust-store behavior with local ArkTS tests. Defer live endpoint and host-key accept/reject checks to Task 11 because no `hdc` target or SSH test host is available; commit and push.
 
 ### Task 5: Terminal state engine and touch/keyboard behavior
 
