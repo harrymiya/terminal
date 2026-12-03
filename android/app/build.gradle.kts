@@ -14,8 +14,8 @@ android {
         applicationId = "dev.remote.terminal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 186
-        versionName = "1.2.54"
+        versionCode = 187
+        versionName = "1.2.55"
         val updateBaseUrl = providers.gradleProperty("appUpdateBaseUrl")
             .orElse("https://rxtest.shdmu-ch.com:18801")
             .get()
