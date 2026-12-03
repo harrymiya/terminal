@@ -148,6 +148,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Slider
@@ -683,6 +684,7 @@ private fun RemoteTerminalApp(
     MaterialTheme(colorScheme = darkColorScheme(
         primary = Mint, onPrimary = Ink, secondary = Blue, background = Ink, surface = Panel,
         onBackground = White, onSurface = White, error = Coral,
+        inverseSurface = PanelRaised, inverseOnSurface = White, inversePrimary = Mint,
     )) {
         LaunchedEffect(Unit) {
             dev.remote.terminal.update.AppUpdateController.check(appContext)
@@ -734,16 +736,6 @@ private fun RemoteTerminalApp(
             return true
         }
 
-        LaunchedEffect(Unit) {
-            WatchNotifications.alerts.collect { alert ->
-                launch {
-                    val result = snackbars.showSnackbar(alert.message, actionLabel = "查看终端")
-                    if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                        showWatchedSession(alert.sessionId)
-                    }
-                }
-            }
-        }
         LaunchedEffect(Unit) {
             requestedWatchSession.collectLatest { id ->
                 if (id != null) {
@@ -1643,19 +1635,17 @@ private fun RemoteTerminalApp(
             navigateToTerminal: Boolean = true,
             reuseExisting: Boolean = false,
         ) {
-            if (reuseExisting && restoredTask == null) {
-                val existingIndex = findOpenWorkspaceSessionIndex(sessions, host.id, directory)
-                if (existingIndex >= 0) {
-                    sessions[existingIndex].let {
-                        it.isMinimized = false
-                        it.unread = false
-                    }
-                    if (navigateToTerminal) {
-                        activePage = existingIndex
-                        route = AppRoute.TERMINAL
-                    }
-                    return
+            val existingIndex = findOpenWorkspaceSessionIndex(sessions, host.id, directory, agent)
+            if (existingIndex >= 0) {
+                sessions[existingIndex].let {
+                    it.isMinimized = false
+                    it.unread = false
                 }
+                if (navigateToTerminal) {
+                    activePage = existingIndex
+                    route = AppRoute.TERMINAL
+                }
+                return
             }
             runCatching { TerminalKeepAliveService.start(appContext) }
                 .onFailure { error -> scope.launch { snackbars.showSnackbar("后台 SSH 保活未能启动：${error.message ?: "系统拒绝启动服务"}") } }
@@ -1799,6 +1789,15 @@ private fun RemoteTerminalApp(
             if (updatedHost != currentHost) saveHosts(hosts.map { if (it.id == currentHost.id) updatedHost else it })
             val agent = agents.firstOrNull { it.command == command }
                 ?: AgentPreset(UUID.randomUUID().toString(), item.getString("agent_name"), command, "✳").also { agents.add(it); store.saveAgents(agents) }
+            val sameWorkspaceAgent = findOpenWorkspaceSessionIndex(sessions, updatedHost.id, directory, agent)
+            if (sameWorkspaceAgent >= 0) {
+                sessions[sameWorkspaceAgent].let {
+                    it.isMinimized = false
+                    it.unread = false
+                }
+                if (activate) { activePage = sameWorkspaceAgent; route = AppRoute.TERMINAL }
+                return
+            }
             val baseDisplayName = item.optString("display_name").ifBlank {
                 if (directory.name.isNotBlank()) "${directory.name} · ${agent.name}" else agent.name
             }
@@ -1807,7 +1806,6 @@ private fun RemoteTerminalApp(
             val task = TerminalTask(id, updatedHost, directory, agent, displayName, titleSource)
             sessionStore.save(task)
             openTask(updatedHost, directory, agent, task, navigateToTerminal = activate)
-            if (activate) { activePage = sessions.lastIndex; route = AppRoute.TERMINAL }
         }
 
         suspend fun syncSharedSessions(host: HostProfile) {
@@ -2243,10 +2241,15 @@ private fun RemoteTerminalApp(
                     } else if (targetAgent == null) {
                         dev.remote.terminal.jarvis.mcp.ToolOpResult(false, "No agent configured", "未配置可用开发者预设。")
                     } else {
-                        val existingMatches = if (reuseExisting) sessions.withIndex().filter { (_, s) ->
-                            s.task.host.id == targetHost.id && s.task.directory.path == targetDir.path &&
-                                (cmd == null && agentName == null || s.task.agent.id == targetAgent.id)
-                        } else emptyList()
+                        val sameAgentIdx = findOpenWorkspaceSessionIndex(sessions, targetHost.id, targetDir, targetAgent)
+                        val existingMatches = when {
+                            sameAgentIdx >= 0 -> listOf(IndexedValue(sameAgentIdx, sessions[sameAgentIdx]))
+                            reuseExisting && cmd == null && agentName == null -> sessions.withIndex().filter { (_, s) ->
+                                s.task.host.id == targetHost.id &&
+                                    normalizeWorkspacePath(s.task.directory.path) == normalizeWorkspacePath(targetDir.path)
+                            }
+                            else -> emptyList()
+                        }
                         val existingIdx = existingMatches.singleOrNull()?.index ?: -1
 
                         if (reuseExisting && existingMatches.size > 1) {
@@ -2254,10 +2257,12 @@ private fun RemoteTerminalApp(
                             dev.remote.terminal.jarvis.mcp.ToolOpResult(
                                 false,
                                 "Multiple matching sessions: $choices",
-                                "同一工作区有多个实例，请指定 session_id 或关闭复用后新建。"
+                                "同一工作区有多个实例，请指定 session_id 或开发者。"
                             )
                         } else if (existingIdx >= 0) {
                             val existing = sessions[existingIdx]
+                            existing.isMinimized = false
+                            existing.unread = false
                             if (focus) {
                                 activePage = existingIdx
                                 route = AppRoute.TERMINAL
@@ -2444,10 +2449,11 @@ private fun RemoteTerminalApp(
                     }
                     if (targetAgent == null) return@withContext failure("No developer configured for ${targetHost.name}", "目标主机没有配置可用开发者。")
 
+                    val hadExisting = findOpenWorkspaceSessionIndex(sessions, targetHost.id, effectiveDirectory, targetAgent) >= 0
                     openTask(targetHost, effectiveDirectory, targetAgent, navigateToTerminal = focus)
-                    val opened = sessions.lastOrNull { it.task.host.id == targetHost.id && it.task.directory.path.equals(effectiveDirectory.path, true) && it.task.agent.id == targetAgent.id }
+                    val opened = sessions.getOrNull(findOpenWorkspaceSessionIndex(sessions, targetHost.id, effectiveDirectory, targetAgent))
                     if (opened == null) failure("Could not open developer session", "无法在目标工作区启动开发者。")
-                    else Triple(opened, null, true)
+                    else Triple(opened, null, !hadExisting)
                 }
 
                 val target = resolution.first
@@ -2589,7 +2595,7 @@ private fun RemoteTerminalApp(
                             ?: agents.firstOrNull { it.id == selectedAgentId } ?: agents.firstOrNull()
                         if (targetHost != null && targetDir != null && targetAgent != null) {
                             openTask(targetHost, targetDir, targetAgent, navigateToTerminal = focus)
-                            sessions.lastOrNull() to null
+                            sessions.getOrNull(findOpenWorkspaceSessionIndex(sessions, targetHost.id, targetDir, targetAgent)) to null
                         } else {
                             null to openSessionsHint()
                         }
@@ -4361,7 +4367,19 @@ private fun RemoteTerminalApp(
                 }
             }
             dev.remote.terminal.jarvis.ui.JarvisVoiceprintOverlay(modifier = Modifier.align(Alignment.BottomCenter))
-            SnackbarHost(snackbars, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 8.dp))
+            SnackbarHost(
+                snackbars,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 8.dp),
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = PanelRaised,
+                    contentColor = White,
+                    actionColor = Mint,
+                    dismissActionContentColor = Muted,
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
         }
 
         contactToConfirm?.let { contact ->
@@ -5117,6 +5135,7 @@ private fun HomeScreen(
                                 } else {
                                     ProjectRow(
                                         directory = dir, selectedAgent = selectedAgent,
+                                        alreadyOpen = selectedAgent != null && findOpenWorkspaceSessionIndex(sessions, latestHost.id, dir, selectedAgent) >= 0,
                                         enabled = selectedAgent != null,
                                         onClick = { if (selectedAgent != null) onStartTask(latestHost, dir, selectedAgent) },
                                         modifier = dragModifier,
@@ -5295,7 +5314,14 @@ private fun SectionTitle(title: String, trailing: String) {
 }
 
 @Composable
-private fun ProjectRow(directory: ProjectDirectory, selectedAgent: AgentPreset?, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun ProjectRow(
+    directory: ProjectDirectory,
+    selectedAgent: AgentPreset?,
+    alreadyOpen: Boolean = false,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Surface(onClick = onClick, enabled = enabled, modifier = modifier, color = Panel, shape = RoundedCornerShape(15.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Edge)) {
         Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(PanelRaised), contentAlignment = Alignment.Center) { Text(directory.icon, fontSize = 20.sp) }
@@ -5310,7 +5336,11 @@ private fun ProjectRow(directory: ProjectDirectory, selectedAgent: AgentPreset?,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         AgentMark(selectedAgent.icon, 12.dp)
-                        Text("${selectedAgent.name} · 新建任务", color = Mint.copy(alpha = .88f), fontSize = 10.sp)
+                        Text(
+                            if (alreadyOpen) "${selectedAgent.name} · 已打开" else "${selectedAgent.name} · 新建任务",
+                            color = (if (alreadyOpen) Blue else Mint).copy(alpha = .88f),
+                            fontSize = 10.sp,
+                        )
                     }
                 }
             }
@@ -6870,7 +6900,7 @@ private fun PadSidebar(
                     if (!editMode) {
                         Surface(
                             onClick = {
-                                val runningIndex = findOpenWorkspaceSessionIndex(sessions, selectedHost?.id.orEmpty(), dir)
+                                val runningIndex = findOpenWorkspaceSessionIndex(sessions, selectedHost?.id.orEmpty(), dir, selectedAgent)
                                 if (runningIndex >= 0) {
                                     onSelectSession(runningIndex)
                                 } else if (selectedHost != null && selectedAgent != null) {
@@ -10615,10 +10645,19 @@ private fun normalizeWorkspacePath(path: String): String {
     return trimmed.trimEnd('/')
 }
 
+private fun isSameAgent(a: AgentPreset, b: AgentPreset): Boolean {
+    if (a.id.isNotBlank() && a.id == b.id) return true
+    val cmdA = a.command.trim()
+    val cmdB = b.command.trim()
+    if (cmdA.isNotBlank() && cmdB.isNotBlank() && cmdA == cmdB) return true
+    return a.id.isBlank() && b.id.isBlank() && a.name.trim() == b.name.trim()
+}
+
 private fun findOpenWorkspaceSessionIndex(
     sessions: List<TerminalSessionState>,
     hostId: String,
     directory: ProjectDirectory,
+    agent: AgentPreset? = null,
 ): Int {
     if (hostId.isBlank()) return -1
     val normalizedPath = normalizeWorkspacePath(directory.path)
@@ -10626,6 +10665,6 @@ private fun findOpenWorkspaceSessionIndex(
         session.task.host.id == hostId && (
             session.task.directory.id == directory.id ||
                 (normalizedPath.isNotBlank() && normalizeWorkspacePath(session.task.directory.path) == normalizedPath)
-            )
+            ) && (agent == null || isSameAgent(session.task.agent, agent))
     }
 }

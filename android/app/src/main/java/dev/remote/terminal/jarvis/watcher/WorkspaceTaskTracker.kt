@@ -50,7 +50,7 @@ internal class WorkspaceTaskTracker {
             return update(if (shellSession) WorkspaceTaskPhase.COMPLETED else WorkspaceTaskPhase.ENDED, connectionStatus)
         }
         if (!connected) {
-            if (connectionStatus == "等待连接") return status
+            if (connectionStatus == "等待连接" || connectionStatus.startsWith("正在连接")) return status
             return update(WorkspaceTaskPhase.DISCONNECTED, "")
         }
 

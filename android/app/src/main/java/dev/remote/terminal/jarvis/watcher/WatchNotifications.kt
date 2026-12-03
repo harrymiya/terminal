@@ -22,11 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-
-internal data class WatchAlert(val sessionId: String, val message: String)
 
 internal object WatchNotifications {
     const val SESSION_EXTRA = "dev.remote.terminal.WATCH_SESSION"
@@ -35,8 +31,6 @@ internal object WatchNotifications {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var appContext: Context? = null
     private val postedSessions = mutableSetOf<String>()
-    private val _alerts = MutableSharedFlow<WatchAlert>(extraBufferCapacity = 32)
-    val alerts = _alerts.asSharedFlow()
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -44,7 +38,6 @@ internal object WatchNotifications {
 
     fun report(sessionId: String, workspace: String, phase: WorkspaceTaskPhase) {
         val message = "$workspace ${phase.summary}。"
-        _alerts.tryEmit(WatchAlert(sessionId, message))
         val context = appContext ?: return
         postNotification(context, sessionId, workspace, phase.summary)
         scope.launch {

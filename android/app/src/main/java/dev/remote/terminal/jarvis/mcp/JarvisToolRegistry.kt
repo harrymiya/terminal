@@ -385,7 +385,7 @@ object JarvisToolRegistry {
                         put("workspace_name", JSONObject().put("type", "string"))
                         put("agent_command", JSONObject().put("type", "string"))
                         put("agent_name", JSONObject().put("type", "string"))
-                        put("reuse_existing", JSONObject().put("type", "boolean").put("description", "默认 false：每次新开独立实例；显式 true 才复用现有实例"))
+                        put("reuse_existing", JSONObject().put("type", "boolean").put("description", "可选：未指定开发者时是否复用同工作区已有会话；同一开发者在同一工作区始终直接复用现有会话"))
                         put("initial_command", JSONObject().put("type", "string").put("description", "可选：打开后立即发送执行的命令"))
                         put("focus", JSONObject().put("type", "boolean").put("description", "是否跳转到终端详情页，默认 true；设为 false 可后台静默打开不离开当前首页"))
                     })
@@ -453,7 +453,7 @@ object JarvisToolRegistry {
         register(object : JarvisMcpTool {
             override val definition = McpToolDefinition(
                 name = "dispatch_task",
-                description = "将任务立即分配给指定主机、工作区和开发者。默认总是创建独立实例以支持同工作区并行；提供 session_id 才会复用指定实例。返回 session_id 供 get_task_status 监工。",
+                description = "将任务立即分配给指定主机、工作区和开发者。不同开发者可在同一工作区并行；同一开发者在同一工作区只保留一个实例并自动复用（提供 session_id 也可精确指定）。返回 session_id 供 get_task_status 监工。",
                 inputSchema = JSONObject().apply {
                     put("type", "object")
                     put("properties", JSONObject().apply {
