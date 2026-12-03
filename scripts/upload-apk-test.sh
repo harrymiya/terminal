@@ -5,8 +5,6 @@ umask 077
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-# shellcheck disable=SC1091
-source "$SCRIPT_DIR/wish-apk-background.sh"
 source "$SCRIPT_DIR/apk-build-info.sh"
 apk_load_build "${1:-}"
 TOKEN_FILE="${APK_RELEASE_TOKEN_FILE:-$PROJECT_ROOT/config/app-release-upload.token}"
@@ -20,22 +18,14 @@ if [[ -z "$TOKEN" && -s "$TOKEN_FILE" ]]; then
 fi
 [[ -n "$TOKEN" ]] || fail "set APK_RELEASE_TOKEN or create $TOKEN_FILE"
 
-TOKEN_TMP="$(mktemp)"
-chmod 600 "$TOKEN_TMP"
-printf '%s' "$TOKEN" > "$TOKEN_TMP"
+JOB_DIR="$(mktemp -d)"
+trap 'rm -f -- "$JOB_DIR/upload.token" "$JOB_DIR/status.json" "$JOB_DIR/status.tmp"; rmdir -- "$JOB_DIR"' EXIT
+printf '%s' "$TOKEN" > "$JOB_DIR/upload.token"
 unset TOKEN
-cleanup() {
-  rm -f "$TOKEN_TMP"
-  wish_cleanup >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
 
-printf '[terminal-apk] Wish backend will upload %s to APP test management\n' "$APK_PATH"
-printf '[terminal-apk] Version %s (code %s); status will be draft\n' "$VERSION_NAME" "$VERSION_CODE"
-wish_prepare_worker
-REMOTE_APK="$WISH_JOB_DIR/RemoteDevTerminal.apk"
-REMOTE_TOKEN="$WISH_JOB_DIR/upload.token"
-wish_stage_file "$APK_PATH" "$REMOTE_APK"
-wish_stage_file "$TOKEN_TMP" "$REMOTE_TOKEN"
-wish_start_task management-upload --apk "$REMOTE_APK" --token-file "$REMOTE_TOKEN" \
-  --version-code "$VERSION_CODE" --update-log "$UPDATE_LOG"
+printf '[terminal-apk] Checking APP Test upload for %s (code %s)\n' "$VERSION_NAME" "$VERSION_CODE"
+python3 "$SCRIPT_DIR/wish-apk-background-task.py" --job-dir "$JOB_DIR" management-upload \
+  --apk "$APK_PATH" --token-file "$JOB_DIR/upload.token" \
+  --version-code "$VERSION_CODE" --sha256 "$APK_SHA256" --update-log "$UPDATE_LOG"
+cat "$JOB_DIR/status.json"
+printf '\n'

@@ -48,14 +48,17 @@ class AppUpdateReleaseTests(unittest.TestCase):
         activity = (ROOT / "android/app/src/main/java/dev/remote/terminal/MainActivity.kt").read_text()
         self.assertIn("LaunchedEffect(Unit) {\n            dev.remote.terminal.update.AppUpdateController.check(appContext)", activity)
 
-    def test_release_and_management_uploads_are_dispatched_to_wish_background(self):
+    def test_fixed_release_uses_wish_background_and_test_upload_uses_app_test_directly(self):
         release = (ROOT / "scripts/publish-apk-oss.sh").read_text()
         management = (ROOT / "scripts/upload-apk-test.sh").read_text()
         runner = (ROOT / "scripts/wish-apk-background.sh").read_text()
         worker = (ROOT / "scripts/wish-apk-background-task.py").read_text()
         self.assertIn("wish_start_task publish", release)
         self.assertIn("wish_start_task verify", release)
-        self.assertIn("wish_start_task management-upload", management)
+        self.assertIn('"$SCRIPT_DIR/wish-apk-background-task.py" --job-dir "$JOB_DIR" management-upload', management)
+        self.assertNotIn("wish-apk-background.sh", management)
+        self.assertIn("https://rxtest.shdmu-ch.com:18801/api/app/wish_adm/app-releases/uploads", worker)
+        self.assertIn('client.get(f"{endpoint}/status"', worker)
         self.assertIn("docker exec -d", runner)
         self.assertIn("wish-apk-launch.sh", runner)
         self.assertIn("nohup", (ROOT / "scripts/wish-apk-launch.sh").read_text())

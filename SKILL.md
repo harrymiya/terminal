@@ -46,9 +46,8 @@ APK_RELEASE_UPDATE_LOG="Remote Dev Terminal 更新说明" bash scripts/upload-ap
 
 ## 上传行为
 
-- APK 和 token 会通过 SSH 安全传到 Wish 部署容器的临时目录；大文件传输在本机后台进程运行。
-- `scripts/wish-apk-background.sh` 在 `dfp-wish-app1-ddd` 中启动并轮询 detached Wish 后台任务；OSS 发布通过 Wish 共享存储客户端执行，App 包校验从 Wish HTTPS 下载地址执行。
-- `scripts/upload-apk-test.sh` 也由 Wish 后台任务调用 APP 测试管理接口，使用 `force_update=false` 和 `min_supported_version_code=1` 创建草稿。
+- `scripts/upload-apk-test.sh` 使用本机 Python 的 `httpx` 直接请求 `https://rxtest.shdmu-ch.com:18801`。先按 APK SHA-256 查询已有上传记录，再按需创建草稿，使用 `force_update=false` 和 `min_supported_version_code=1`。
+- 固定 OSS 发布使用 Wish 共享存储客户端，下载验证走 Wish HTTPS。APP Test 上传流程独立执行。
 - 脚本不包含原始 OSS 请求或签名逻辑，不允许增加终端直连 OSS 的上传或下载。
 - 上传成功会在管理端创建草稿；如需正式发布，之后仍须在 Wish Admin 中发布该草稿。
 - 上传脚本会检查接口返回的 version code 是否与项目版本一致。

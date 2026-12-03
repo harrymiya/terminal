@@ -113,7 +113,7 @@ def verify(args: argparse.Namespace) -> dict[str, object]:
 
 
 def upload_management_draft(args: argparse.Namespace) -> dict[str, object]:
-    """Forward a release draft through Wish's management upload endpoint."""
+    """Create or confirm an APK draft directly on APP Test."""
     import httpx
 
     token_path = Path(args.token_file)
@@ -128,14 +128,25 @@ def upload_management_draft(args: argparse.Namespace) -> dict[str, object]:
         "force_update": "false",
         "min_supported_version_code": "1",
     }
-    with apk.open("rb") as source:
-        response = httpx.post(
-            "https://rxtest.shdmu-ch.com:18801/api/app/wish_adm/app-releases/uploads",
-            headers={"X-Upload-Token": token},
-            data=fields,
-            files={"file": (apk.name, source, "application/vnd.android.package-archive")},
-            timeout=httpx.Timeout(900.0, connect=20.0),
-        )
+    endpoint = "https://rxtest.shdmu-ch.com:18801/api/app/wish_adm/app-releases/uploads"
+    with httpx.Client(headers={"X-Upload-Token": token}, timeout=httpx.Timeout(900.0, connect=20.0)) as client:
+        status = client.get(f"{endpoint}/status", params={"sha256": args.sha256, "platform": "android"}, timeout=20.0)
+        if status.status_code != 200:
+            raise RuntimeError(f"APP Test upload status check returned HTTP {status.status_code}")
+        status_envelope = status.json()
+        if status_envelope.get("code") != 0:
+            raise RuntimeError("APP Test upload status check failed")
+        existing = status_envelope.get("data")
+        if existing is not None:
+            if existing.get("sha256") != args.sha256 or existing.get("version_code") != args.version_code:
+                raise RuntimeError("APP Test existing release does not match this APK")
+            return {"id": existing.get("id"), "version_code": args.version_code, "status": existing.get("status")}
+        with apk.open("rb") as source:
+            response = client.post(
+                endpoint,
+                data=fields,
+                files={"file": (apk.name, source, "application/vnd.android.package-archive")},
+            )
     if response.status_code != 200:
         raise RuntimeError(f"Wish management upload returned HTTP {response.status_code}")
     envelope = response.json()
@@ -171,6 +182,7 @@ def main() -> int:
     draft.add_argument("--apk", required=True)
     draft.add_argument("--token-file", required=True)
     draft.add_argument("--version-code", required=True, type=int)
+    draft.add_argument("--sha256", required=True)
     draft.add_argument("--update-log", required=True)
     args = parser.parse_args()
     job_dir = Path(args.job_dir)
