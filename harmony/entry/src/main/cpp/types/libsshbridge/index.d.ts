@@ -32,6 +32,11 @@ interface RemoteFileListing {
   entries: NativeRemoteFileEntry[];
 }
 
+interface SshKeyPair {
+  privateKey: string;
+  publicKey: string;
+}
+
 declare const sshbridge: {
   connect(options: SshConnectOptions): Promise<number>;
   openPty(connectionId: number, columns: number, rows: number, command: string): Promise<void>;
@@ -46,6 +51,7 @@ declare const sshbridge: {
     onProgress?: (transferred: number, total: number) => void): Promise<void>;
   close(connectionId: number): Promise<void>;
   cancel(connectionId: number): void;
+  generateSshKeyPair(): Promise<SshKeyPair>;
 };
 
 export default sshbridge;

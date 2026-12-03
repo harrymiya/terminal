@@ -5,6 +5,8 @@ import { TerminalSessionState } from '../session/TerminalSessionState';
 import { SessionCoordinator } from '../session/SessionCoordinator';
 import { TerminalSnapshot } from '../terminal/TerminalTypes';
 import { SystemShare } from '../files/SystemShare';
+import { QuotaWindow } from '../model/Models';
+import { localStore } from '../storage/LocalStore';
 
 @Component
 export struct TerminalTile {
@@ -13,6 +15,11 @@ export struct TerminalTile {
   @Prop compact: boolean = false;
   @State private selectionText: string = '';
   @State private shareError: string = '';
+  @State private statusText: string = '';
+  @State private autoConfirmSeconds: number = 0;
+  @State private quotaWindows: QuotaWindow[] = [];
+  @State private terminalFontSize: number = 13;
+  @State private imeEnterSends: boolean = true;
   @State private snapshot: TerminalSnapshot = {
     columns: 80, rows: 24, screen: [], scrollback: [], scrollbackBase: 0,
     cursor: { column: 0, row: 0, visible: true }, alternateScreen: false
@@ -34,7 +41,13 @@ export struct TerminalTile {
     this.inputCallbacks.onCopied = (_text: string): void => { this.selectionText = ''; };
     this.inputCallbacks.onSelectionClear = (): void => { this.selectionText = ''; };
     this.inputCallbacks.onPageScroll = (up: boolean): void => { void this.send(up ? '\u001b[5~' : '\u001b[6~'); };
-    this.unsubscribe = this.session.subscribe((): void => { this.snapshot = this.session.snapshot; });
+    this.unsubscribe = this.session.subscribe((): void => {
+      this.snapshot = this.session.snapshot;
+      this.statusText = this.session.status;
+      this.autoConfirmSeconds = this.session.autoConfirmRemainingSeconds;
+      this.quotaWindows = this.session.quotaWindows.slice();
+    });
+    void this.loadTerminalSettings();
   }
 
   aboutToDisappear(): void {
@@ -52,7 +65,7 @@ export struct TerminalTile {
             .fontColor('#E9EFF8')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-          Text(this.session.status)
+          Text(this.autoConfirmSeconds > 0 ? `自动确认倒计时 ${this.autoConfirmSeconds}s` : this.statusText)
             .fontSize(10)
             .fontColor(this.session.connectionState === 'connected' ? '#52C8A0' : '#E4B36A')
             .maxLines(1)
@@ -86,13 +99,18 @@ export struct TerminalTile {
         snapshot: this.snapshot,
         selectedText: this.selectionText,
         callbacks: this.canvasCallbacks,
-        fontSize: this.compact ? 11 : 13
+        fontSize: this.compact ? Math.max(9, this.terminalFontSize - 2) : this.terminalFontSize
       })
         .width('100%')
         .layoutWeight(1)
         .border({ width: 1, color: '#293952', radius: 8 });
 
-      TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText, callbacks: this.inputCallbacks });
+      if (this.quotaWindows.length > 0) {
+        Text(this.quotaSummary()).fontSize(9).fontColor('#91A4C0').maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
+      }
+      TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText,
+        imeEnterSends: this.imeEnterSends, callbacks: this.inputCallbacks });
       if (this.shareError.length > 0) Text(this.shareError).fontSize(10).fontColor('#F1A2A2');
     }
     .width('100%')
@@ -108,6 +126,24 @@ export struct TerminalTile {
     } catch (error) {
       this.session.setStatus(`未发送 · ${errorText(error)}`, 'disconnected');
     }
+  }
+
+  private async loadTerminalSettings(): Promise<void> {
+    try {
+      const settings = await localStore.loadAccountSettings(localStore.activeAccountName());
+      this.terminalFontSize = Math.min(28, Math.max(9, settings.terminalFontSize));
+      this.imeEnterSends = settings.imeEnterSends;
+    } catch (error) {
+      console.warn(`Terminal preferences unavailable: ${errorText(error)}`);
+    }
+  }
+
+  private quotaSummary(): string {
+    return this.quotaWindows.map((window: QuotaWindow): string => {
+      const name: string = window.minutes >= 10000 ? '周' : `${Math.round(window.minutes / 60)}h`;
+      const reset: string = window.resetsAt === undefined ? '' : ` · 重置 ${formatReset(window.resetsAt)}`;
+      return `${name} 剩余 ${window.remainingPercent}%${reset}`;
+    }).join('　');
   }
 
   private async shareSelection(): Promise<void> {
@@ -145,4 +181,10 @@ export struct TerminalTile {
 
 function errorText(error: Object): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function formatReset(value: number): string {
+  const date: Date = new Date(value < 1000000000000 ? value * 1000 : value);
+  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ` +
+    `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }

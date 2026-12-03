@@ -9,6 +9,10 @@ import sessionCoordinatorTest from './ets/test/SessionCoordinator.test';
 import managementPolicyTest from './ets/test/ManagementPolicy.test';
 import remoteFilePolicyTest from './ets/test/RemoteFilePolicy.test';
 import managementQueueTest from './ets/test/ManagementMutationQueue.test';
+import autoConfirmPolicyTest from './ets/test/AutoConfirmPolicy.test';
+import quotaPolicyTest from './ets/test/QuotaPolicy.test';
+import operationLogPolicyTest from './ets/test/OperationLogPolicy.test';
+import updatePolicyTest from './ets/test/UpdatePolicy.test';
 
 export default function testsuite() {
   modelsTest();
@@ -22,4 +26,8 @@ export default function testsuite() {
   managementPolicyTest();
   remoteFilePolicyTest();
   managementQueueTest();
+  autoConfirmPolicyTest();
+  quotaPolicyTest();
+  operationLogPolicyTest();
+  updatePolicyTest();
 }

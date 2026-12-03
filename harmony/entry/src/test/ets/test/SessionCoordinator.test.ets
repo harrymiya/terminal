@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@ohos/hypium';
-import { AgentPreset, HostProfile, ProjectDirectory, TerminalTask } from '../../../main/ets/model/Models';
+import { AgentPreset, HostProfile, OperationLogEntry, ProjectDirectory, TerminalTask } from '../../../main/ets/model/Models';
 import { HostRouteResolver } from '../../../main/ets/ssh/HostRouteResolver';
 import {
   SessionConnectOptions,
@@ -36,6 +36,9 @@ class FakeSessionPersistence implements SessionPersistence {
   saved: TerminalTask[] = [];
   removed: string[] = [];
   mutations: SessionMutationMethod[] = [];
+  operationLogs: OperationLogEntry[] = [];
+  activeAccountName(): string { return 'alice'; }
+  saveOperationLog(entry: OperationLogEntry): Promise<void> { this.operationLogs.push(entry); return Promise.resolve(); }
 
   loadHosts(): Promise<HostProfile[]> { return Promise.resolve([testHost]); }
   loadAgents(): Promise<AgentPreset[]> { return Promise.resolve([testAgent]); }
@@ -96,6 +99,9 @@ export default function sessionCoordinatorTest(): void {
       expect(coordinator.sessions.length).assertEqual(1);
       expect(storage.saved.length).assertEqual(1);
       expect(storage.mutations[0]).assertEqual('PUT');
+      expect(storage.operationLogs.length).assertEqual(1);
+      expect(storage.operationLogs[0].action).assertEqual('open');
+      expect(storage.operationLogs[0].client).assertEqual('harmony');
       expect(ssh.commands[0].indexOf('tmux new-session -d') >= 0).assertTrue();
       expect(ssh.lastOptions?.password).assertEqual('local-only');
       expect(state.task.id).assertEqual(coordinator.activeSessionId);

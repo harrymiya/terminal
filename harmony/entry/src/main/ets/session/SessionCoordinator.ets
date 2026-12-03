@@ -1,12 +1,13 @@
 import { BusinessError } from '@ohos.base';
 import connection from '@ohos.net.connection';
 import util from '@ohos.util';
-import { AgentPreset, HostProfile, HostRoute, ProjectDirectory, TerminalTask } from '../model/Models';
+import { AgentPreset, HostProfile, HostRoute, OperationLogEntry, ProjectDirectory, TerminalTask } from '../model/Models';
 import { HostRouteResolver } from '../ssh/HostRouteResolver';
 import { SyncSessionItem, SessionMutationMethod } from '../sync/SyncConflict';
 import { SyncSnapshot } from '../sync/SyncCoordinator';
 import { buildRemoteTerminationCommand, buildSessionAttachCommand, shouldMarkSessionUnread } from './SessionPolicy';
 import { TerminalSessionState } from './TerminalSessionState';
+import { autoConfirmEngine } from '../settings/AutoConfirmEngine';
 
 export interface SessionTransport {
   connect(options: SessionConnectOptions, onHostKey: SessionHostKeyApproval): Promise<number>;
@@ -49,6 +50,8 @@ export interface SessionPersistence {
   loadAgents(): Promise<AgentPreset[]>;
   loadTasks(hosts: HostProfile[], agents: AgentPreset[]): Promise<TerminalTask[]>;
   loadHostCredentials(host: HostProfile): Promise<SessionHostCredentials>;
+  activeAccountName(): string;
+  saveOperationLog(entry: OperationLogEntry): Promise<void>;
   saveTask(task: TerminalTask): Promise<void>;
   removeTask(id: string): Promise<void>;
   enqueueSessionMutation(task: TerminalTask, method: SessionMutationMethod, item?: SyncSessionItem): Promise<void>;
@@ -141,6 +144,7 @@ export class SessionCoordinator {
     this.focus(id);
     await this.persistence.saveTask(task);
     await this.queueSessionMutation(task, 'PUT');
+    await this.recordOperationLog(task, 'open');
     await this.connectState(state, false, initialCommand);
     return state;
   }
@@ -222,6 +226,8 @@ export class SessionCoordinator {
   async rename(id: string, title: string): Promise<void> {
     const state: TerminalSessionState | undefined = this.sessionsById.get(id);
     if (state === undefined) return;
+
+    autoConfirmEngine.cancel(id);
     const normalized: string = title.trim().replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 512);
     if (normalized.length === 0) throw new Error('会话名称不能为空');
     const task: TerminalTask = copyTaskWithTitle(state.task, normalized, 'manual');
@@ -235,6 +241,7 @@ export class SessionCoordinator {
     const state: TerminalSessionState | undefined = this.sessionsById.get(id);
     if (state === undefined) return;
 
+    autoConfirmEngine.cancel(id);
     if (terminateRemote) await this.terminateRemote(state);
     const connectionId: number = state.markClosed();
     this.sessionsById.delete(id);
@@ -253,7 +260,16 @@ export class SessionCoordinator {
     if (state === undefined || state.currentConnectionId() <= 0 || state.connectionState !== 'connected') {
       throw new Error('SSH 会话当前未连接，输入未发送');
     }
+    if (data.length > 0) autoConfirmEngine.cancel(id);
     await this.ssh.write(state.currentConnectionId(), data);
+  }
+
+  async execInSession(id: string, command: string, timeoutMs: number = 30000): Promise<SessionExecResult> {
+    const state: TerminalSessionState | undefined = this.sessionsById.get(id);
+    if (state === undefined || state.currentConnectionId() <= 0 || state.connectionState !== 'connected') {
+      throw new Error('SSH 会话当前未连接，命令未执行');
+    }
+    return await this.ssh.exec(state.currentConnectionId(), command, state.task.directory.path, timeoutMs);
   }
 
   async resize(id: string, columns: number, rows: number): Promise<void> {
@@ -412,6 +428,36 @@ export class SessionCoordinator {
       await this.persistence.enqueueSessionMutation(task, method);
     } catch (error) {
       console.error(`Session sync mutation could not be queued: ${errorText(error)}`);
+    }
+  }
+
+  private async recordOperationLog(task: TerminalTask, action: string): Promise<void> {
+    const now: number = Date.now();
+    const entry: OperationLogEntry = {
+      id: makeTaskId().replace(/-/g, ''),
+      createdAt: now,
+      updatedAt: now,
+      hostId: task.host.id,
+      hostName: task.host.name,
+      sshUsername: task.host.username,
+      directoryId: task.directory.id,
+      directoryName: task.directory.name,
+      directoryPath: task.directory.path,
+      agentId: task.agent.id,
+      agentName: task.agent.name,
+      agentCommand: task.agent.command,
+      sessionId: task.id,
+      sessionName: task.displayName,
+      client: 'harmony',
+      action,
+      account: this.persistence.activeAccountName().trim().toLowerCase() || 'local',
+      agentIcon: task.agent.icon,
+      titleSource: task.titleSource
+    };
+    try {
+      await this.persistence.saveOperationLog(entry);
+    } catch (error) {
+      console.warn(`Operation log could not be saved: ${errorText(error)}`);
     }
   }
 

@@ -1,4 +1,4 @@
-import { AgentPreset, HostProfile, ProjectDirectory, defaultAccountSettings } from '../model/Models';
+import { AccountSettings, AgentPreset, HostProfile, ProjectDirectory, defaultAccountSettings } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { syncCoordinator } from '../sync/SyncCoordinator';
 import { sessionCoordinator } from '../session/SessionCoordinatorRuntime';
@@ -10,6 +10,11 @@ import { WorkspacePage } from './WorkspacePage';
 import { WorkspacePageCallbacks } from '../components/WorkspaceCallbacks';
 import { ManagePage, ManagePageCallbacks } from './ManagePage';
 import { AgentsPage, AgentsPageCallbacks } from './AgentsPage';
+import { OperationLogsPage, OperationLogsPageCallbacks } from './OperationLogsPage';
+import { SettingsPage, SettingsPageCallbacks } from './SettingsPage';
+import { AutoConfirmAdapter, autoConfirmEngine } from '../settings/AutoConfirmEngine';
+import { quotaReader } from '../settings/QuotaReader';
+import { TerminalRow } from '../terminal/TerminalTypes';
 
 interface AppRouteItem {
   id: string;
@@ -26,6 +31,40 @@ const APP_ROUTES: AppRouteItem[] = [
   { id: 'login', title: '同步登录' }
 ];
 
+class HarmonyAutoConfirmAdapter implements AutoConfirmAdapter {
+  async loadSettings(): Promise<AccountSettings> { return await localStore.loadAccountSettings(localStore.activeAccountName()); }
+  async saveSettings(settings: AccountSettings): Promise<void> {
+    await syncCoordinator.updateSettings(settings);
+  }
+  async sendInput(sessionId: string, text: string): Promise<void> { await sessionCoordinator.send(sessionId, text); }
+  taskName(sessionId: string): string {
+    return sessionCoordinator.sessions.find((item): boolean => item.task.id === sessionId)?.task.displayName ?? sessionId;
+  }
+  onPending(sessionId: string, deadline: number, signature: string, remainingSeconds: number): void {
+    const state: TerminalSessionState | undefined = sessionCoordinator.sessions.find((item): boolean => item.task.id === sessionId);
+    if (state === undefined) return;
+    state.autoConfirmDeadline = deadline;
+    state.autoConfirmPrompt = signature;
+    state.autoConfirmRemainingSeconds = remainingSeconds;
+    state.notifyChanged();
+  }
+  onCancelled(sessionId: string): void {
+    const state: TerminalSessionState | undefined = sessionCoordinator.sessions.find((item): boolean => item.task.id === sessionId);
+    if (state === undefined) return;
+    state.autoConfirmDeadline = 0;
+    state.autoConfirmPrompt = '';
+    state.autoConfirmRemainingSeconds = 0;
+    state.notifyChanged();
+  }
+  onTriggered(sessionId: string, _signature: string): void {
+    const state: TerminalSessionState | undefined = sessionCoordinator.sessions.find((item): boolean => item.task.id === sessionId);
+    if (state !== undefined) {
+      state.status = '已自动发送默认确认';
+      state.notifyChanged();
+    }
+  }
+}
+
 @Entry
 @Component
 struct Index {
@@ -38,17 +77,27 @@ struct Index {
   @State private activeCount: number = 0;
   @State private widthVp: number = 0;
   @State private heightVp: number = 0;
+  private quotaIntervalSeconds: number = 60;
   private unsubscribe: (() => void) | undefined = undefined;
+  private quotaTimer: number = -1;
+  private autoConfirmTimer: number = -1;
   private readonly homeCallbacks: HomePageCallbacks = new HomePageCallbacks();
   private readonly workspaceCallbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
   private readonly manageCallbacks: ManagePageCallbacks = new ManagePageCallbacks();
   private readonly agentsCallbacks: AgentsPageCallbacks = new AgentsPageCallbacks();
+  private readonly logsCallbacks: OperationLogsPageCallbacks = new OperationLogsPageCallbacks();
+  private readonly settingsCallbacks: SettingsPageCallbacks = new SettingsPageCallbacks();
 
   aboutToAppear(): void {
     this.unsubscribe = sessionCoordinator.subscribe((sessions: TerminalSessionState[]): void => {
       this.sessions = sessions.slice();
       this.activeCount = sessions.length;
     });
+    this.configureAutoConfirm();
+    this.quotaTimer = setInterval((): void => { void this.pollQuotas(); }, 10000);
+    this.autoConfirmTimer = setInterval((): void => {
+      this.observeAutoConfirm(this.sessions);
+    }, 1000);
     sessionCoordinator.setHostKeyApprovalHandler((challenge: HostKeyChallenge): Promise<boolean> =>
       this.confirmHostKey(challenge));
     this.homeCallbacks.onOpenWorkspace = (): void => { this.currentRoute = 'terminal'; };
@@ -67,12 +116,22 @@ struct Index {
       this.confirmHostKey(challenge);
     this.agentsCallbacks.onAgentsChanged = (agents: AgentPreset[]): void => { this.agents = agents.slice(); };
     this.agentsCallbacks.onHostsChanged = (hosts: HostProfile[]): void => { this.hosts = hosts.slice(); };
+    this.logsCallbacks.onBack = (): void => { this.currentRoute = 'home'; };
+    this.logsCallbacks.onOpenTerminal = (): void => { this.currentRoute = 'terminal'; };
+    this.settingsCallbacks.onLayoutModeChanged = (mode: string): void => {
+      this.layoutMode = mode === 'pad' || mode === 'phone' ? mode as LayoutOverride : 'auto';
+    };
+    this.settingsCallbacks.onQuotaIntervalChanged = (seconds: number): void => { this.quotaIntervalSeconds = seconds; };
     void this.loadSavedData();
   }
 
   aboutToDisappear(): void {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    if (this.quotaTimer >= 0) clearInterval(this.quotaTimer);
+    this.quotaTimer = -1;
+    if (this.autoConfirmTimer >= 0) clearInterval(this.autoConfirmTimer);
+    this.autoConfirmTimer = -1;
   }
 
   build() {
@@ -167,6 +226,11 @@ struct Index {
         ManagePage({ hosts: this.hosts, agents: this.agents, callbacks: this.manageCallbacks }).layoutWeight(1);
       } else if (this.currentRoute === 'agents') {
         AgentsPage({ agents: this.agents, callbacks: this.agentsCallbacks }).layoutWeight(1);
+      } else if (this.currentRoute === 'logs') {
+        OperationLogsPage({ hosts: this.hosts, agents: this.agents, coordinator: sessionCoordinator,
+          callbacks: this.logsCallbacks }).layoutWeight(1);
+      } else if (this.currentRoute === 'settings') {
+        SettingsPage({ hosts: this.hosts, agents: this.agents, callbacks: this.settingsCallbacks }).layoutWeight(1);
       } else {
         this.placeholderPage();
       }
@@ -194,6 +258,7 @@ struct Index {
       const account: string = localStore.activeAccountName();
       const settings = await localStore.loadAccountSettings(account);
       const mode: string = settings.deviceLayoutMode;
+      this.quotaIntervalSeconds = settings.quotaIntervalSeconds;
       this.layoutMode = mode === 'pad' || mode === 'phone' ? mode : 'auto';
       this.tiledMode = settings.tiledMode;
     } catch (error) {
@@ -217,6 +282,30 @@ struct Index {
     settings.tiledMode = !this.tiledMode;
     await syncCoordinator.updateSettings(settings);
     this.tiledMode = settings.tiledMode;
+  }
+
+  private configureAutoConfirm(): void {
+    autoConfirmEngine.configure(new HarmonyAutoConfirmAdapter());
+  }
+
+  private observeAutoConfirm(sessions: TerminalSessionState[]): void {
+    for (const state of sessions) {
+      if (state.connectionState !== 'connected') {
+        autoConfirmEngine.cancel(state.task.id);
+        continue;
+      }
+      const screen: TerminalRow[] = state.snapshot.screen;
+      const text: string = screen.map((row: TerminalRow): string => row.map((cell): string => cell.text).join('')).join('\n');
+      autoConfirmEngine.observe(state.task.id, text);
+    }
+  }
+
+  private async pollQuotas(): Promise<void> {
+    try {
+      await quotaReader.poll(this.sessions, this.quotaIntervalSeconds);
+    } catch (error) {
+      console.warn(`Agent quota polling failed: ${errorText(error)}`);
+    }
   }
 
   private async openTask(host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): Promise<void> {

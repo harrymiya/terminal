@@ -136,6 +136,12 @@ export interface AccountSettings {
   jarvisCloudAsrModel: string;
   jarvisWatchSpeakEnabled: boolean;
   jarvisStallRingtoneUri: string;
+  terminalFontSize: number;
+  imeEnterSends: boolean;
+  monitorAlertsEnabled: boolean;
+  meetingContinueInBackground: boolean;
+  updateManifestUrl: string;
+  appGalleryUrl: string;
 }
 
 interface DirectoryWire {
@@ -228,6 +234,12 @@ interface SettingsWire {
   jarvis_cloud_asr_model?: string;
   jarvis_watch_speak_enabled?: boolean;
   jarvis_stall_ringtone_uri?: string;
+  terminal_font_size?: number;
+  ime_enter_sends?: boolean;
+  monitor_alerts_enabled?: boolean;
+  meeting_continue_in_background?: boolean;
+  harmony_update_manifest_url?: string;
+  app_gallery_url?: string;
 }
 
 function safeString(value: string | undefined, fallback: string): string {
@@ -434,7 +446,13 @@ export function defaultAccountSettings(): AccountSettings {
     jarvisCloudAsrUrl: 'https://api.siliconflow.cn',
     jarvisCloudAsrModel: 'FunAudioLLM/SenseVoiceSmall',
     jarvisWatchSpeakEnabled: true,
-    jarvisStallRingtoneUri: ''
+    jarvisStallRingtoneUri: '',
+    terminalFontSize: 13,
+    imeEnterSends: true,
+    monitorAlertsEnabled: true,
+    meetingContinueInBackground: true,
+    updateManifestUrl: 'https://rxtest.shdmu-ch.com:18801/api/app/wish/remote-dev-terminal/version/latest',
+    appGalleryUrl: ''
   };
 }
 
@@ -466,7 +484,13 @@ function settingsToWire(settings: AccountSettings): SettingsWire {
     jarvis_cloud_asr_url: settings.jarvisCloudAsrUrl,
     jarvis_cloud_asr_model: settings.jarvisCloudAsrModel,
     jarvis_watch_speak_enabled: settings.jarvisWatchSpeakEnabled,
-    jarvis_stall_ringtone_uri: settings.jarvisStallRingtoneUri
+    jarvis_stall_ringtone_uri: settings.jarvisStallRingtoneUri,
+    terminal_font_size: Math.min(28, Math.max(9, Math.round(settings.terminalFontSize))),
+    ime_enter_sends: settings.imeEnterSends,
+    monitor_alerts_enabled: settings.monitorAlertsEnabled,
+    meeting_continue_in_background: settings.meetingContinueInBackground,
+    harmony_update_manifest_url: settings.updateManifestUrl.trim(),
+    app_gallery_url: settings.appGalleryUrl.trim()
   };
 }
 
@@ -507,6 +531,12 @@ export function deserializeAccountSettings(serialized: string): AccountSettings 
     settings.jarvisCloudAsrModel = safeString(wire.jarvis_cloud_asr_model, settings.jarvisCloudAsrModel);
     settings.jarvisWatchSpeakEnabled = safeBoolean(wire.jarvis_watch_speak_enabled, settings.jarvisWatchSpeakEnabled);
     settings.jarvisStallRingtoneUri = safeString(wire.jarvis_stall_ringtone_uri, settings.jarvisStallRingtoneUri);
+    settings.terminalFontSize = Math.min(28, Math.max(9, safeNumber(wire.terminal_font_size, settings.terminalFontSize)));
+    settings.imeEnterSends = safeBoolean(wire.ime_enter_sends, settings.imeEnterSends);
+    settings.monitorAlertsEnabled = safeBoolean(wire.monitor_alerts_enabled, settings.monitorAlertsEnabled);
+    settings.meetingContinueInBackground = safeBoolean(wire.meeting_continue_in_background, settings.meetingContinueInBackground);
+    settings.updateManifestUrl = safeString(wire.harmony_update_manifest_url, settings.updateManifestUrl);
+    settings.appGalleryUrl = safeString(wire.app_gallery_url, settings.appGalleryUrl);
     return settings;
   } catch (_) {
     return settings;

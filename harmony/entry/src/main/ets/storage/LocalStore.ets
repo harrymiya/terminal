@@ -23,6 +23,8 @@ import {
 import { SecretVault } from './SecretVault';
 import { SessionStore } from './SessionStore';
 import { PendingSessionMutation, SessionMutationMethod, SyncSessionItem } from '../sync/SyncConflict';
+import { AutoConfirmRecord, mergeAutoConfirmRecords } from '../settings/AutoConfirmPolicy';
+import { mergeOperationLogs as mergeOperationLogEntries } from '../history/OperationLogPolicy';
 import { sha256Hex } from '../util/Utf8';
 import {
   PendingManagementSync,
@@ -265,6 +267,12 @@ export class LocalStore {
     await this.sessionStore.saveOperationLogs(entries);
   }
 
+  async mergeOperationLogs(local: OperationLogEntry[], remote: OperationLogEntry[], account: string = this.activeAccount): Promise<OperationLogEntry[]> {
+    const merged = mergeOperationLogEntries(local, remote, account);
+    await this.sessionStore.saveOperationLogs(merged);
+    return merged;
+  }
+
   async loadOperationLogs(account: string = this.activeAccount, limit: number = 200): Promise<OperationLogEntry[]> {
     return this.sessionStore.loadOperationLogs(await this.accountId(account), limit);
   }
@@ -283,6 +291,22 @@ export class LocalStore {
 
   async saveWechatMappings(mappings: WechatFriendOpenIdMapping[]): Promise<void> {
     await this.saveSecret(this.activeAccount, 'wechat.friendOpenIdMappings', JSON.stringify(mappings));
+  }
+
+  async loadAutoConfirmRecords(): Promise<AutoConfirmRecord[]> {
+    const serialized = await this.loadSecret(this.activeAccount, 'autoConfirm.records');
+    if (serialized === undefined || serialized.length === 0) return [];
+    try {
+      const records = JSON.parse(serialized) as AutoConfirmRecord[];
+      return Array.isArray(records) ? mergeAutoConfirmRecords([], records) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async saveAutoConfirmRecords(records: AutoConfirmRecord[]): Promise<void> {
+    const merged = mergeAutoConfirmRecords([], records);
+    await this.saveSecret(this.activeAccount, 'autoConfirm.records', JSON.stringify(merged));
   }
 
   async loadWechatMappings(): Promise<WechatFriendOpenIdMapping[]> {

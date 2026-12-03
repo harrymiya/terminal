@@ -41,6 +41,7 @@ const QUICK_ROWS: QuickKey[][] = [
 export struct TerminalInputBar {
   @Prop buffer: TerminalBuffer;
   @Prop selectionText: string = '';
+  @Prop imeEnterSends: boolean = true;
   @Prop callbacks: TerminalInputCallbacks = new TerminalInputCallbacks();
   @State private inputValue: string = '';
   @State private imeVisible: boolean = false;
@@ -161,7 +162,7 @@ export struct TerminalInputBar {
   }
 
   private submitInput(): void {
-    this.callbacks.onSend('\r');
+    if (this.imeEnterSends) this.callbacks.onSend('\r');
     this.resetInput();
     this.clearModifiers();
   }

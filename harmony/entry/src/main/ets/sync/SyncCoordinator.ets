@@ -92,31 +92,13 @@ function copySettings(settings: AccountSettings, offlineMode?: boolean): Account
     jarvisCloudAsrUrl: settings.jarvisCloudAsrUrl,
     jarvisCloudAsrModel: settings.jarvisCloudAsrModel,
     jarvisWatchSpeakEnabled: settings.jarvisWatchSpeakEnabled,
-    jarvisStallRingtoneUri: settings.jarvisStallRingtoneUri
-  };
-}
-
-function operationLogForAccount(entry: OperationLogEntry, account: string): OperationLogEntry {
-  return {
-    id: entry.id,
-    createdAt: entry.createdAt,
-    updatedAt: entry.updatedAt,
-    hostId: entry.hostId,
-    hostName: entry.hostName,
-    sshUsername: entry.sshUsername,
-    directoryId: entry.directoryId,
-    directoryName: entry.directoryName,
-    directoryPath: entry.directoryPath,
-    agentId: entry.agentId,
-    agentName: entry.agentName,
-    agentCommand: entry.agentCommand,
-    sessionId: entry.sessionId,
-    sessionName: entry.sessionName,
-    client: entry.client,
-    action: entry.action,
-    account,
-    agentIcon: entry.agentIcon,
-    titleSource: entry.titleSource
+    jarvisStallRingtoneUri: settings.jarvisStallRingtoneUri,
+    terminalFontSize: settings.terminalFontSize,
+    imeEnterSends: settings.imeEnterSends,
+    monitorAlertsEnabled: settings.monitorAlertsEnabled,
+    meetingContinueInBackground: settings.meetingContinueInBackground,
+    updateManifestUrl: settings.updateManifestUrl,
+    appGalleryUrl: settings.appGalleryUrl
   };
 }
 
@@ -472,11 +454,7 @@ export class SyncCoordinator {
       remoteLogs = await this.client.fetchOperationLogs(200);
     }
     this.ensureCurrent(runGeneration, runAccount);
-    const byId: Map<string, OperationLogEntry> = new Map<string, OperationLogEntry>();
-    for (const entry of remoteLogs) byId.set(entry.id, operationLogForAccount(entry, runAccount));
-    for (const entry of localLogs) if (!byId.has(entry.id)) byId.set(entry.id, entry);
-    const operationLogs = Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt).slice(0, 200);
-    await localStore.saveOperationLogs(operationLogs);
+    const operationLogs = await localStore.mergeOperationLogs(localLogs, remoteLogs, runAccount);
 
     const snapshot: SyncSnapshot = { account: runAccount, hosts, agents, hostStates, sessions, operationLogs };
     this.publishState({

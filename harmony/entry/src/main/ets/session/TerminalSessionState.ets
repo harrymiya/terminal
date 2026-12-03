@@ -1,5 +1,5 @@
 import util from '@ohos.util';
-import { TerminalTask } from '../model/Models';
+import { QuotaWindow, TerminalTask } from '../model/Models';
 import { TerminalBuffer } from '../terminal/TerminalBuffer';
 import { TerminalSnapshot } from '../terminal/TerminalTypes';
 
@@ -16,6 +16,10 @@ export class TerminalSessionState {
   unread: boolean = false;
   needsAction: boolean = false;
   lastOutputAt: number = 0;
+  quotaWindows: QuotaWindow[] = [];
+  autoConfirmDeadline: number = 0;
+  autoConfirmPrompt: string = '';
+  autoConfirmRemainingSeconds: number = 0;
   private connectionId: number = 0;
   private generation: number = 0;
   private readonly decoder: util.TextDecoder = util.TextDecoder.create('utf-8');

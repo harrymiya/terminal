@@ -2,12 +2,24 @@
 
 #include <node_api.h>
 
+#include <openssl/bio.h>
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+
 #include <algorithm>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
+
+#include <openssl/buffer.h>
 
 namespace {
 
@@ -37,7 +49,104 @@ struct AsyncJob {
   std::vector<uint8_t> bytes;
   std::vector<RemoteFileEntry> entries;
   std::string path;
+  std::string privateKey;
+  std::string publicKey;
+
+  ~AsyncJob() {
+    if (!privateKey.empty()) OPENSSL_cleanse(privateKey.data(), privateKey.size());
+  }
 };
+
+void AppendUInt32(std::vector<uint8_t>& target, uint32_t value) {
+  target.push_back(static_cast<uint8_t>((value >> 24) & 0xff));
+  target.push_back(static_cast<uint8_t>((value >> 16) & 0xff));
+  target.push_back(static_cast<uint8_t>((value >> 8) & 0xff));
+  target.push_back(static_cast<uint8_t>(value & 0xff));
+}
+
+void AppendSshString(std::vector<uint8_t>& target, const uint8_t* bytes, size_t size) {
+  AppendUInt32(target, static_cast<uint32_t>(size));
+  target.insert(target.end(), bytes, bytes + size);
+}
+
+void AppendMpint(std::vector<uint8_t>& target, const BIGNUM* value) {
+  if (value == nullptr || BN_is_zero(value)) {
+    AppendUInt32(target, 0);
+    return;
+  }
+  const size_t size = static_cast<size_t>(BN_num_bytes(value));
+  std::vector<uint8_t> encoded(size + (BN_is_bit_set(value, static_cast<int>(size * 8 - 1)) ? 1 : 0), 0);
+  const size_t offset = encoded.size() - size;
+  if (BN_bn2bin(value, encoded.data() + offset) != static_cast<int>(size)) {
+    throw std::runtime_error("Could not encode the SSH public-key integer");
+  }
+  AppendUInt32(target, static_cast<uint32_t>(encoded.size()));
+  target.insert(target.end(), encoded.begin(), encoded.end());
+}
+
+std::string Base64(const std::vector<uint8_t>& bytes) {
+  if (bytes.empty()) return {};
+  std::string encoded(4 * ((bytes.size() + 2) / 3), '\0');
+  const int size = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()), bytes.data(),
+                                   static_cast<int>(bytes.size()));
+  if (size < 0) throw std::runtime_error("Could not encode the SSH public key");
+  encoded.resize(static_cast<size_t>(size));
+  return encoded;
+}
+
+void GenerateRsaSshKeyPair(AsyncJob& job) {
+  EVP_PKEY_CTX* generator = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+  EVP_PKEY* key = nullptr;
+  BIO* privateBio = nullptr;
+  BIGNUM* exponent = nullptr;
+  BIGNUM* modulus = nullptr;
+  try {
+    if (generator == nullptr || EVP_PKEY_keygen_init(generator) <= 0 ||
+        EVP_PKEY_CTX_set_rsa_keygen_bits(generator, 3072) <= 0 || EVP_PKEY_keygen(generator, &key) <= 0) {
+      throw std::runtime_error("OpenSSL could not generate an RSA-3072 SSH key");
+    }
+    if (EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_E, &exponent) != 1 ||
+        EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_N, &modulus) != 1) {
+      throw std::runtime_error("OpenSSL could not read the generated RSA public key");
+    }
+    privateBio = BIO_new(BIO_s_mem());
+    if (privateBio == nullptr || PEM_write_bio_PrivateKey(privateBio, key, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
+      throw std::runtime_error("OpenSSL could not encode the generated SSH private key");
+    }
+    BUF_MEM* privateBuffer = nullptr;
+    BIO_get_mem_ptr(privateBio, &privateBuffer);
+    if (privateBuffer == nullptr || privateBuffer->data == nullptr || privateBuffer->length == 0) {
+      throw std::runtime_error("OpenSSL returned an empty SSH private key");
+    }
+    job.privateKey.assign(privateBuffer->data, privateBuffer->length);
+
+    const std::string algorithm = "ssh-rsa";
+    std::vector<uint8_t> wire;
+    AppendSshString(wire, reinterpret_cast<const uint8_t*>(algorithm.data()), algorithm.size());
+    AppendMpint(wire, exponent);
+    AppendMpint(wire, modulus);
+    job.publicKey = algorithm + " " + Base64(wire) + " remote-dev-terminal";
+    if (privateBuffer->data != nullptr) OPENSSL_cleanse(privateBuffer->data, privateBuffer->length);
+    BIO_free(privateBio);
+    privateBio = nullptr;
+    BN_clear_free(exponent);
+    BN_clear_free(modulus);
+    EVP_PKEY_free(key);
+    EVP_PKEY_CTX_free(generator);
+  } catch (...) {
+    if (privateBio != nullptr) {
+      BUF_MEM* privateBuffer = nullptr;
+      BIO_get_mem_ptr(privateBio, &privateBuffer);
+      if (privateBuffer != nullptr && privateBuffer->data != nullptr) OPENSSL_cleanse(privateBuffer->data, privateBuffer->length);
+      BIO_free(privateBio);
+    }
+    BN_clear_free(exponent);
+    BN_clear_free(modulus);
+    EVP_PKEY_free(key);
+    EVP_PKEY_CTX_free(generator);
+    throw;
+  }
+}
 
 void CallProgressOnJsThread(napi_env env, napi_value callback, void*, void* data) {
   std::unique_ptr<ProgressUpdate> update(static_cast<ProgressUpdate*>(data));
@@ -445,6 +554,22 @@ napi_value Cancel(napi_env env, napi_callback_info info) {
   return value;
 }
 
+napi_value GenerateSshKeyPair(napi_env env, napi_callback_info) {
+  return QueueAsync(env, "ssh.generateKeyPair",
+      [](AsyncJob& job) { GenerateRsaSshKeyPair(job); },
+      [](napi_env resultEnv, AsyncJob& job) {
+        napi_value result;
+        napi_value privateKey;
+        napi_value publicKey;
+        napi_create_object(resultEnv, &result);
+        napi_create_string_utf8(resultEnv, job.privateKey.data(), job.privateKey.size(), &privateKey);
+        napi_create_string_utf8(resultEnv, job.publicKey.data(), job.publicKey.size(), &publicKey);
+        napi_set_named_property(resultEnv, result, "privateKey", privateKey);
+        napi_set_named_property(resultEnv, result, "publicKey", publicKey);
+        return result;
+      });
+}
+
 napi_value Initialize(napi_env env, napi_value exports) {
   const napi_property_descriptor functions[] = {
       {"connect", nullptr, Connect, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -458,6 +583,7 @@ napi_value Initialize(napi_env env, napi_value exports) {
       {"download", nullptr, Download, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"cancel", nullptr, Cancel, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"generateSshKeyPair", nullptr, GenerateSshKeyPair, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(functions) / sizeof(functions[0]), functions);
   return exports;

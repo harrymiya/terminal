@@ -17,7 +17,8 @@ export function hostPrivateKeyPassphraseSecret(hostId: string): string {
 
 export async function loadHostSshCredentials(store: LocalStore, host: HostProfile): Promise<HostSshCredentials> {
   const account: string = store.activeAccountName();
-  const privateKey: string | undefined = await store.loadSecret(account, hostPrivateKeySecret(host.id));
+  const hostKey: string | undefined = await store.loadSecret(account, hostPrivateKeySecret(host.id));
+  const privateKey: string | undefined = hostKey ?? await store.loadSecret(account, 'ssh.identity.privateKey');
   const privateKeyPassphrase: string | undefined = await store.loadSecret(account, hostPrivateKeyPassphraseSecret(host.id));
   return {
     password: host.password,

@@ -1,6 +1,7 @@
 import {
   AgentPreset,
   HostProfile,
+  OperationLogEntry,
   ProjectDirectory,
   TerminalTask
 } from '../model/Models';
@@ -36,6 +37,8 @@ class LocalStoreSessionPersistence implements SessionPersistence {
     const credentials: HostSshCredentials = await loadHostSshCredentials(this.store, host);
     return credentials;
   }
+  activeAccountName(): string { return this.store.activeAccountName(); }
+  saveOperationLog(entry: OperationLogEntry): Promise<void> { return this.store.saveOperationLog(entry); }
   saveTask(task: TerminalTask): Promise<void> { return this.store.saveTask(task); }
   removeTask(id: string): Promise<void> { return this.store.removeTask(id); }
   enqueueSessionMutation(task: TerminalTask, method: SessionMutationMethod, item?: SyncSessionItem): Promise<void> {

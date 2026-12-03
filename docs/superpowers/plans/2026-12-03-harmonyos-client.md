@@ -207,11 +207,11 @@
 - Consumes: Tasks 2–7 and the Android setting/model definitions.
 - Produces: `AutoConfirmEngine.observe(sessionId, visibleScreen): void`, `cancel(sessionId): void`, `setEnabled(enabled, delaySeconds): Promise<void>`, `QuotaReader.read(session): Promise<QuotaWindow[] | undefined>`, and update controller operations `check()`, `download()`, `stop()`, and `status()`.
 
-- [ ] Port operation log merge/sync and restore-from-history; quota parsing for Codex, Claude, and Antigravity; polling period and visible quota windows/reset times.
-- [ ] Port auto-confirm prompt signatures, per-session countdown, cancel-on-user-input, account-scoped enable/delay, and a 200-entry decision history.
-- [ ] Port settings for sync/offline, local SSH key generation/public-key copy onboarding, layout/IME, auto-confirm, quota interval, Jarvis and audio, monitor alert, meeting, WeChat mapping, and app update.
-- [ ] Implement HAP update check/download/progress/stop against a Harmony-specific manifest/artifact path and a platform-supported user-confirmed install handoff; never offer or install an APK.
-- [ ] Build the HAP and manually inspect operation-history restore, quota state, auto-confirm cancellation, and updater states; commit and push.
+- [x] Port operation log merge/sync and restore-from-history; quota parsing for Codex, Claude, and Antigravity; polling period and visible quota windows/reset times.
+- [x] Port auto-confirm prompt signatures, per-session countdown, cancel-on-user-input, account-scoped enable/delay, and a 200-entry decision history.
+- [x] Port settings for sync/offline, local SSH key generation/public-key copy onboarding, layout/IME, auto-confirm, quota interval, Jarvis and audio, monitor alert, meeting, WeChat mapping, and app update.
+- [x] Implement HAP update check/download/progress/stop against a Harmony-specific manifest/artifact path; published updates use the official AppGallery check and user-confirmed update dialog. Reject APK artifacts.
+- [x] Run 67 local ArkTS tests and build the unsigned debug HAP; commit and push. Manual phone/Pad inspection of history restore, live quota, auto-confirm cancellation, and AppGallery dialogs is deferred to Task 11 because `hdc list targets` is empty.
 
 ### Task 9: Jarvis model client, conversation, memory, and MCP tools
 

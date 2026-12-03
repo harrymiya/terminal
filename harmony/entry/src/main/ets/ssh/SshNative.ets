@@ -43,6 +43,11 @@ export interface RemoteFileListing {
   entries: RemoteFileEntry[];
 }
 
+export interface SshKeyPair {
+  privateKey: string;
+  publicKey: string;
+}
+
 interface SshNativeError extends Error {
   code?: string;
 }
@@ -112,6 +117,14 @@ export class SshNative {
 
   cancel(connectionId: number): void {
     sshbridge.cancel(connectionId);
+  }
+
+  async generateSshKeyPair(): Promise<SshKeyPair> {
+    const pair: SshKeyPair = await sshbridge.generateSshKeyPair();
+    if (!pair.privateKey.startsWith('-----BEGIN PRIVATE KEY-----') || !pair.publicKey.startsWith('ssh-rsa ')) {
+      throw new Error('原生 SSH 密钥生成结果格式无效');
+    }
+    return pair;
   }
 
   private toNativeOptions(options: SshConnectOptions, trustedFingerprints: string[]): NativeConnectOptions {
