@@ -40,11 +40,20 @@
   gap: 4px;
 }
 
+.brand-slot {
+  display: flex;
+  align-items: center;
+}
+
 .sidebar-brand .brand {
+  display: inline-block;
   max-width: 100%;
+  height: calc(26px * var(--ui-scale));
+  line-height: calc(26px * var(--ui-scale));
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: clamp(11px, 15cqi, max(21px, calc(24px * var(--ui-scale))));
+  letter-spacing: .01em;
+  font-size: clamp(calc(11px * var(--ui-scale)), 14.5cqi, calc(24px * var(--ui-scale)));
 }
 
 .sidebar-brand-actions {
@@ -52,14 +61,14 @@
 }
 
 .sidebar-brand-actions .button {
-  min-height: 26px;
-  padding-inline: 4px;
+  min-height: calc(26px * var(--ui-scale));
+  padding-inline: calc(4px * var(--ui-scale));
   font-size: calc(12px * var(--ui-scale));
 }
 
 .sidebar-brand-actions .icon-button {
-  width: 24px;
-  height: 26px;
+  width: calc(24px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
 }
 
 .sidebar::-webkit-scrollbar {
