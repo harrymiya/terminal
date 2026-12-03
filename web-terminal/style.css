@@ -76,6 +76,51 @@
   background: transparent;
 }
 
+.terminal-grid {
+  padding: 0;
+}
+
+.terminal-grid .tile-cell > .terminal-card {
+  border: 0;
+  border-radius: 0;
+}
+
+.terminal-grid .tile-splitter {
+  flex-basis: 1px;
+}
+
+.terminal-grid .tile-splitter::before {
+  border-radius: 0;
+  opacity: 1;
+}
+
+.terminal-grid .tile-splitter::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  background: transparent;
+}
+
+.terminal-grid .tile-splitter-x::before {
+  width: 1px;
+}
+
+.terminal-grid .tile-splitter-x::after {
+  inset-block: 0;
+  left: -4px;
+  width: 9px;
+}
+
+.terminal-grid .tile-splitter-y::before {
+  height: 1px;
+}
+
+.terminal-grid .tile-splitter-y::after {
+  inset-inline: 0;
+  top: -4px;
+  height: 9px;
+}
+
 #scale-value {
   width: 4.5em;
   min-width: 0;
