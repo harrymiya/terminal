@@ -12,8 +12,8 @@ android {
         applicationId = "dev.remote.terminal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 184
-        versionName = "1.2.52"
+        versionCode = 185
+        versionName = "1.2.53"
         val updateDownloadHost = providers.gradleProperty("appUpdateDownloadHost")
             .orElse("rxapp.ruixinjiankang.com.cn")
             .get()
