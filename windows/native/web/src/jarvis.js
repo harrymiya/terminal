@@ -42,9 +42,9 @@ const SYSTEM_PROMPT = `你是 Remote Dev Terminal 的调度助理 Jarvis（定�
 【重要：执行机制（必读）】
 你当前运行在 Remote Dev Terminal 宿主应用的 JSON 调度循环中，只负责输出 JSON 决策：
 1. **严禁直接调用**你自身运行环境里的任何内置工具、Shell 命令、文件读写工具或外部 MCP 工具（包括 \`mcp__*\`、\`shell\`、\`exec_command\` 等）——它们在当前沙盒/只读审批策略下会被拦截，也不属于本对话通道。
-2. 当你需要查看或操作 Remote Dev Terminal 应用时，**唯一正确的方式**是在你的文本回复中直接输出如下 JSON 对象（严禁输出 \`<｜DSML｜calls>\`、XML 或多余标签），由 Remote Dev Terminal 宿主应用立即代你执行（无审批拦截）并在下一轮通过 \`[TOOL_RESULTS]\` 返回真实结果：
+2. 当你需要查看或操作 Remote Dev Terminal 应用时，**唯一正确的方式**是在你的文本回复中直接输出如下单个合法 JSON 对象（严禁输出 \`<｜DSML｜calls>\`、XML、markdown 代码块或多余解释文字），由 Remote Dev Terminal 宿主应用立即代你执行（无审批拦截）并在下一轮通过 \`[TOOL_RESULTS]\` 返回真实结果：
    {"thought":"简短说明当前操作目的","tool_calls":[{"name":"工具名","arguments":{...}}]}
-3. 当你已经拿到结果、不需要再调用工具时，输出最终回复 JSON：
+3. 当你已经拿到结果、不需要再调用工具时，只输出单个最终回复 JSON 对象：
    {"reply":"给用户的最终回复","actions":[{"kind":"focus","target":"可选 session_id"}]}
 示例：当用户问“B1 是什么状况”时，你直接输出文本：
 {"thought":"读取 B1 终端屏幕查看当前进展","tool_calls":[{"name":"read_terminal_screen","arguments":{"instance_code":"B1","max_lines":120}}]}
@@ -88,12 +88,12 @@ function decodeXmlEntities(text) {
 
 function extractDsmlToolCalls(raw) {
   const stripped = raw.trim().replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  const invokeRe = /<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>/gi;
+  const invokeRe = /<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name=["']([^"']+)["'][^>]*(?:\/>|>([\s\S]*?)<\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>)/gi;
   const paramRe = /<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s+name=["']([^"']+)["'](?:\s+string=["'](true|false)["'])?[^>]*>([\s\S]*?)<\/\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>/gi;
   const toolCalls = [];
   for (const match of stripped.matchAll(invokeRe)) {
     const name = match[1].trim();
-    const body = match[2];
+    const body = match[2] || '';
     const args = {};
     for (const param of body.matchAll(paramRe)) {
       const paramName = param[1].trim();
@@ -109,24 +109,131 @@ function extractDsmlToolCalls(raw) {
     toolCalls.push({ name, arguments: args });
   }
   if (!toolCalls.length) return null;
-  const marker = stripped.search(/<\s*[|｜]\s*DSML\s*[|｜]\s*(?:calls|invoke)\b/i);
+  const marker = stripped.search(/<\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_calls|calls|invoke)\b/i);
   const thought = marker > 0 ? stripped.slice(0, marker).trim() : '';
   return { thought, tool_calls: toolCalls };
+}
+
+const JARVIS_JSON_KEYS = new Set([
+  'tool_calls', 'calls', 'reply', 'actions', 'thought',
+  'text', 'answer', 'response', 'message', 'content', 'output', 'name', 'tool',
+]);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function scanJsonObjects(text) {
+  const objects = [];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    if (text[i] !== '{') {
+      i += 1;
+      continue;
+    }
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = i; j < n; j += 1) {
+      const ch = text[j];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\' && inString) {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (!inString) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            end = j;
+            break;
+          }
+        }
+      }
+    }
+    if (end < 0) break;
+    try {
+      const obj = JSON.parse(text.slice(i, end + 1));
+      if (isPlainObject(obj)) objects.push(obj);
+      i = end + 1;
+    } catch {
+      i += 1;
+    }
+  }
+  return objects;
+}
+
+function mergeJarvisObjects(objects) {
+  const merged = {};
+  const toolCalls = [];
+  const actions = [];
+  let hasToolCalls = false;
+  let hasActions = false;
+  for (const obj of objects) {
+    const calls = 'tool_calls' in obj ? obj.tool_calls : obj.calls;
+    if (Array.isArray(calls)) {
+      toolCalls.push(...calls);
+      hasToolCalls = true;
+    } else if (calls !== undefined && !('tool_calls' in merged)) {
+      merged.tool_calls = calls;
+    }
+    if (Array.isArray(obj.actions)) {
+      actions.push(...obj.actions);
+      hasActions = true;
+    } else if (obj.actions !== undefined && !('actions' in merged)) {
+      merged.actions = obj.actions;
+    }
+    for (const [key, value] of Object.entries(obj)) {
+      if (key === 'tool_calls' || key === 'calls' || key === 'actions') continue;
+      if (typeof value === 'string' && !value.trim() && typeof merged[key] === 'string' && merged[key].trim()) {
+        continue;
+      }
+      merged[key] = value;
+    }
+  }
+  if (hasToolCalls) merged.tool_calls = toolCalls;
+  if (hasActions) merged.actions = actions;
+  return merged;
 }
 
 function extractJsonObject(text) {
   const withoutThink = text.trim().replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const cleaned = withoutThink.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
   try {
-    return JSON.parse(cleaned);
-  } catch {
-    const first = cleaned.indexOf('{');
-    const last = cleaned.lastIndexOf('}');
-    if (first >= 0 && last > first) {
-      return JSON.parse(cleaned.slice(first, last + 1));
-    }
+    const parsed = JSON.parse(cleaned);
+    if (!isPlainObject(parsed)) throw new Error('NOT_OBJECT');
+    return parsed;
+  } catch (err) {
+    if (err.message === 'NOT_OBJECT') throw err;
+    const objects = scanJsonObjects(withoutThink);
+    const jarvisObjects = objects.filter((obj) => Object.keys(obj).some((key) => JARVIS_JSON_KEYS.has(key)));
+    if (jarvisObjects.length) return mergeJarvisObjects(jarvisObjects);
+    if (objects.length && cleaned.trimStart().startsWith('{')) return objects[0];
     throw new Error('INVALID_JSON');
   }
+}
+
+function extractReplyText(result) {
+  for (const key of ['reply', 'text', 'answer', 'response', 'message', 'content', 'output']) {
+    const value = result[key];
+    if (typeof value === 'string') return value.trim();
+    if (isPlainObject(value)) {
+      for (const nested of ['reply', 'text', 'content', 'summary', 'message']) {
+        if (typeof value[nested] === 'string') return value[nested].trim();
+      }
+    }
+  }
+  return null;
 }
 
 export function parseJarvisReply(raw) {
@@ -137,34 +244,63 @@ export function parseJarvisReply(raw) {
   if (!result) {
     try {
       result = extractJsonObject(trimmed);
-    } catch {
-      if (!trimmed.includes('{') && !trimmed.includes('"tool_calls"') && !trimmed.includes('DSML')) {
-        return { reply: trimmed, thought: '', toolCalls: [], actions: [] };
+    } catch (err) {
+      if (err.message === 'NOT_OBJECT') throw new Error('模型没有返回有效的 Jarvis JSON 对象。');
+      const withoutThink = trimmed.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      const cleaned = withoutThink.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+      const looksLikeJsonOrDsml = cleaned.trimStart().startsWith('{')
+        || /```json\s*\{/i.test(withoutThink)
+        || withoutThink.includes('"tool_calls"')
+        || withoutThink.includes('DSML');
+      if (!looksLikeJsonOrDsml) {
+        return { reply: withoutThink || trimmed, thought: '', toolCalls: [], actions: [] };
       }
       throw new Error('模型没有返回有效的 Jarvis JSON 回复。');
     }
   }
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+  if (!isPlainObject(result)) {
     throw new Error('模型没有返回有效的 Jarvis JSON 对象。');
   }
-  const rawCalls = Array.isArray(result.tool_calls) ? result.tool_calls : [];
-  if (rawCalls.length > 12) throw new Error('模型单轮调用的工具超过 12 项。');
+
+  let rawCalls = [];
+  if ('tool_calls' in result) rawCalls = result.tool_calls;
+  else if ('calls' in result) rawCalls = result.calls;
+  else {
+    const singleName = result.name || result.tool;
+    if (typeof singleName === 'string' && singleName.trim() && !('reply' in result) && !('text' in result)) {
+      rawCalls = [result];
+    }
+  }
+  if (rawCalls == null) rawCalls = [];
+  if (!Array.isArray(rawCalls) || rawCalls.length > 12) throw new Error('模型返回的工具调用列表无效或超过 12 项。');
+
   const toolCalls = rawCalls.map((call) => {
-    if (!call || typeof call.name !== 'string' || !call.name.trim()) {
+    if (!isPlainObject(call)) throw new Error('模型返回了无效的工具调用名称。');
+    const fn = isPlainObject(call.function) ? call.function : call;
+    const rawName = 'name' in fn ? fn.name : fn.tool;
+    if (typeof rawName !== 'string' || !rawName.trim()) {
       throw new Error('模型返回了无效的工具调用名称。');
     }
-    let args = call.arguments ?? {};
+    const name = rawName.trim();
+    let args;
+    for (const argKey of ['arguments', 'args', 'parameters', 'input']) {
+      if (argKey in fn) {
+        args = fn[argKey];
+        break;
+      }
+    }
+    if (args == null) args = {};
     if (typeof args === 'string') {
       try { args = args.trim() ? JSON.parse(args) : {}; }
-      catch { throw new Error(`工具 ${call.name} 的参数不是有效 JSON。`); }
+      catch { throw new Error(`工具 ${name} 的参数不是有效 JSON。`); }
     }
-    if (!args || typeof args !== 'object' || Array.isArray(args)) {
-      throw new Error(`工具 ${call.name} 的参数必须为 JSON 对象。`);
+    if (!isPlainObject(args)) {
+      throw new Error(`工具 ${name} 的参数必须为 JSON 对象。`);
     }
-    return { name: call.name.trim(), arguments: args };
+    return { name, arguments: args };
   });
 
-  const actions = result.actions === undefined ? [] : result.actions;
+  const actions = result.actions == null ? [] : result.actions;
   if (!Array.isArray(actions) || actions.length > 12) throw new Error('模型返回的操作建议列表无效。');
   for (const action of actions) {
     if (!action || !['dispatch', 'status', 'focus'].includes(action.kind) || typeof action.target !== 'string') {
@@ -176,10 +312,16 @@ export function parseJarvisReply(raw) {
     }
   }
 
-  const reply = typeof result.reply === 'string' ? result.reply.trim() : '';
   const thought = typeof result.thought === 'string' ? result.thought.trim() : '';
-  if (!toolCalls.length && typeof result.reply !== 'string') {
-    throw new Error('模型回复缺少 reply 或 tool_calls 字段。');
+  let reply = extractReplyText(result);
+  if (reply === null) {
+    if (!toolCalls.length) {
+      if (thought) reply = thought;
+      else if (actions.length) reply = '已完成操作。';
+      else throw new Error('模型回复缺少 reply 或 tool_calls 字段。');
+    } else {
+      reply = '';
+    }
   }
   return { reply, thought, toolCalls, actions };
 }
@@ -423,6 +565,7 @@ export function createJarvis({ $, post, getAppState, executeTool, lookup, open, 
     try {
       let finalReply = '';
       let finalActions = [];
+      let exhausted = true;
 
       for (let step = 0; step < MAX_TOOL_STEPS; step++) {
         if (current !== conversation || controller.signal.aborted) return;
@@ -437,8 +580,9 @@ export function createJarvis({ $, post, getAppState, executeTool, lookup, open, 
         const parsed = parseJarvisReply(raw);
 
         if (!parsed.toolCalls.length) {
-          finalReply = parsed.reply;
+          finalReply = parsed.reply || parsed.thought || ((parsed.actions.length || executedSummary.length) ? '已完成上述操作。' : '');
           finalActions = parsed.actions;
+          exhausted = false;
           break;
         }
 
@@ -480,7 +624,7 @@ export function createJarvis({ $, post, getAppState, executeTool, lookup, open, 
         });
       }
 
-      if (!finalReply && current === conversation && !controller.signal.aborted) {
+      if (exhausted && !finalReply && current === conversation && !controller.signal.aborted) {
         status.textContent = 'Jarvis 正在总结结果…';
         scratchpad.push({
           role: 'user',
@@ -491,7 +635,7 @@ export function createJarvis({ $, post, getAppState, executeTool, lookup, open, 
         });
         if (current !== conversation || controller.signal.aborted) return;
         const parsedFinal = parseJarvisReply(rawFinal);
-        finalReply = parsedFinal.reply || '已完成上述操作。';
+        finalReply = parsedFinal.reply || parsedFinal.thought || '已完成上述操作。';
         finalActions = parsedFinal.actions;
       }
 
@@ -529,6 +673,7 @@ export function createJarvis({ $, post, getAppState, executeTool, lookup, open, 
       if (fieldInput) fieldInput.disabled = field.hidden;
     }
   }
+  const defaultKeyPlaceholder = $('jarvis-key').getAttribute('placeholder') || '';
   modeButton.addEventListener('click', async () => {
     settingsError.textContent = '';
     settingsSave.disabled = true;
@@ -536,6 +681,7 @@ export function createJarvis({ $, post, getAppState, executeTool, lookup, open, 
     try {
       const settings = await request('jarvis-load-settings');
       for (const field of fields) $(`jarvis-${field}`).value = settings[field] || '';
+      $('jarvis-key').placeholder = settings.has_key ? '当前网页会话已保存密钥，留空保持不变' : defaultKeyPlaceholder;
       showFields();
       settingsSave.disabled = false;
     } catch (error) { settingsError.textContent = error.message; }

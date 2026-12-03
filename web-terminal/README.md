@@ -6,7 +6,7 @@
 
 登录后点击主机上方的 **助理Jarvis** 按钮打开悬浮对话框。拖动标题栏可调整位置。用户气泡靠右，Jarvis 回复靠左。在 **系统设置 → Jarvis 模型设置** 选择驱动。
 
-- **API** 使用兼容 Chat Completions 的完整地址和模型 ID。浏览器直接请求该地址，API 服务需允许 Web 终端页面的 Origin 发起带 `Content-Type` 和 `Authorization` 请求头的 CORS 请求。API Key 仅保留在当前页面内存中。
+- **API** 支持填写 Base URL（如 `https://api.deepseek.com`）或完整 `/chat/completions` 地址与模型 ID。默认由浏览器直接请求；若因浏览器 CORS 策略无法直连公网 HTTPS 接口，会自动通过当前登录会话由服务端代为转发该次公网 HTTPS 请求。API Key 仅保存在当前浏览器标签页会话（`sessionStorage`）中，服务端不持久化或记录密钥。
 - **CLI** 由同步服务管理员在服务进程环境中设置 `RDT_WEB_JARVIS_CLI`。值为 JSON 参数数组，首项为已安装的可执行文件路径，其余为固定参数。选用专门用于模型推理的命令，服务将 JSON 消息数组提供给它的标准输入并从标准输出读取 `{"reply":"…","actions":[]}`。登录用户可使用该模型，命令按同步服务的操作系统身份启动。
 
 ## 启动与连接

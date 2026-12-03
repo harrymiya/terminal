@@ -36,9 +36,39 @@ internal static class JarvisModel
             throw new InvalidDataException("请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。");
         var builder = new UriBuilder(endpoint);
         var path = builder.Path.TrimEnd('/');
-        if (path.Length == 0) builder.Path = "/v1/chat/completions";
-        else if (Regex.IsMatch(path, @"/v\d+$", RegexOptions.IgnoreCase)) builder.Path = path + "/chat/completions";
+        if (!Regex.IsMatch(path, @"/chat/completions$", RegexOptions.IgnoreCase))
+        {
+            if (path.Length == 0)
+                builder.Path = endpoint.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase)
+                    ? "/chat/completions"
+                    : "/v1/chat/completions";
+            else
+                builder.Path = path + "/chat/completions";
+        }
         return builder.Uri.AbsoluteUri;
+    }
+
+    private static bool EndpointsEquivalent(string first, string second)
+    {
+        if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second)) return false;
+        try
+        {
+            var a = new Uri(NormalizeApiEndpoint(first));
+            var b = new Uri(NormalizeApiEndpoint(second));
+            if (string.Equals(a.AbsoluteUri, b.AbsoluteUri, StringComparison.Ordinal)) return true;
+            if (a.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
+                && a.Port == b.Port
+                && string.Equals(a.Query, b.Query, StringComparison.Ordinal))
+            {
+                var ap = a.AbsolutePath.TrimEnd('/');
+                var bp = b.AbsolutePath.TrimEnd('/');
+                return (ap == "/chat/completions" || ap == "/v1/chat/completions")
+                    && (bp == "/chat/completions" || bp == "/v1/chat/completions");
+            }
+        }
+        catch { }
+        return false;
     }
 
     public static void Save(JsonElement input)
@@ -50,11 +80,7 @@ internal static class JarvisModel
         Validate(settings);
         var previous = Load(includeKey: true);
         var prevEndpoint = Text(previous, "endpoint");
-        if (Text(settings, "mode") == "api" && prevEndpoint.Length > 0)
-        {
-            try { prevEndpoint = NormalizeApiEndpoint(prevEndpoint); } catch { }
-        }
-        if (Text(settings, "key").Length == 0 && Text(settings, "endpoint") == prevEndpoint)
+        if (Text(settings, "key").Length == 0 && EndpointsEquivalent(Text(settings, "endpoint"), prevEndpoint))
             settings["key"] = Text(previous, "key");
         CredentialStore.Write(CredentialTarget, Environment.UserName, settings.ToJsonString());
     }
@@ -76,7 +102,7 @@ internal static class JarvisModel
                 catch (JsonException) { }
                 throw new InvalidDataException("CLI 参数应为 JSON 字符串数组。");
             case "api":
-                settings["endpoint"] = NormalizeApiEndpoint(Text(settings, "endpoint"));
+                NormalizeApiEndpoint(Text(settings, "endpoint"));
                 if (Text(settings, "model").Length == 0) throw new InvalidDataException("请填写 API 模型名称。");
                 return Array.Empty<string>();
             default:
@@ -101,6 +127,68 @@ internal static class JarvisModel
         return "";
     }
 
+    private static string BuildApiPayload(string resolvedEndpoint, string model, JsonElement messages, bool includeCompat)
+    {
+        var payload = new JsonObject
+        {
+            ["model"] = model,
+            ["messages"] = JsonNode.Parse(messages.GetRawText()),
+            ["stream"] = false,
+        };
+        if (includeCompat)
+        {
+            payload["response_format"] = new JsonObject { ["type"] = "json_object" };
+            var host = Uri.TryCreate(resolvedEndpoint, UriKind.Absolute, out var uri) ? uri.Host : "";
+            if (host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase))
+                payload["thinking"] = new JsonObject { ["type"] = "disabled" };
+            else if (host.Contains("siliconflow", StringComparison.OrdinalIgnoreCase))
+                payload["enable_thinking"] = false;
+        }
+        return payload.ToJsonString();
+    }
+
+    private static bool ShouldRetryWithoutCompat(int statusCode, string detail)
+    {
+        if (statusCode is not (400 or 422)) return false;
+        var lowered = detail.ToLowerInvariant();
+        return lowered.Contains("response_format") || lowered.Contains("json_object")
+            || lowered.Contains("thinking") || lowered.Contains("enable_thinking")
+            || lowered.Contains("unsupported") || lowered.Contains("not support")
+            || lowered.Contains("unrecognized") || lowered.Contains("unknown")
+            || lowered.Contains("extra") || lowered.Contains("additional");
+    }
+
+    private static string ExtractApiContent(JsonElement root)
+    {
+        var message = root.GetProperty("choices")[0].GetProperty("message");
+        if (message.TryGetProperty("content", out var content))
+        {
+            if (content.ValueKind == JsonValueKind.String)
+            {
+                var text = content.GetString();
+                if (!string.IsNullOrWhiteSpace(text)) return text;
+            }
+            else if (content.ValueKind == JsonValueKind.Array)
+            {
+                var builder = new StringBuilder();
+                foreach (var part in content.EnumerateArray())
+                {
+                    if (part.ValueKind == JsonValueKind.Object
+                        && part.TryGetProperty("text", out var partText)
+                        && partText.ValueKind == JsonValueKind.String)
+                        builder.Append(partText.GetString());
+                }
+                if (builder.Length > 0) return builder.ToString();
+            }
+        }
+        if (message.TryGetProperty("tool_calls", out var toolCalls)
+            && toolCalls.ValueKind == JsonValueKind.Array && toolCalls.GetArrayLength() > 0)
+        {
+            return JsonSerializer.Serialize(new { tool_calls = toolCalls });
+        }
+        throw new InvalidDataException("模型 API 回复为空。");
+    }
+
     public static async Task<string> CompleteAsync(string messagesJson)
     {
         var settings = Load(includeKey: true);
@@ -108,29 +196,42 @@ internal static class JarvisModel
         if (messagesJson.Length > 512 * 1024) throw new InvalidDataException("Jarvis 请求内容过长。");
         if (Text(settings, "mode") == "cli") return await RunCliAsync(Text(settings, "executable"), args, messagesJson);
 
+        var resolvedEndpoint = NormalizeApiEndpoint(Text(settings, "endpoint"));
         using var messages = JsonDocument.Parse(messagesJson);
-        using var request = new HttpRequestMessage(HttpMethod.Post, Text(settings, "endpoint"));
-        request.Content = new StringContent(JsonSerializer.Serialize(new { model = Text(settings, "model"), messages = messages.RootElement }), Encoding.UTF8, "application/json");
         var key = Environment.GetEnvironmentVariable("RDT_JARVIS_API_KEY") ?? Text(settings, "key");
-        if (!string.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        try
+        foreach (var includeCompat in new[] { true, false })
         {
-            using var response = await Http.SendAsync(request);
-            var body = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidDataException($"模型 API 返回 HTTP {(int)response.StatusCode}{ReadApiErrorDetail(body)}。");
-            using var result = JsonDocument.Parse(body);
-            return result.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()
-                ?? throw new InvalidDataException("模型 API 回复为空。");
+            using var request = new HttpRequestMessage(HttpMethod.Post, resolvedEndpoint);
+            request.Content = new StringContent(
+                BuildApiPayload(resolvedEndpoint, Text(settings, "model"), messages.RootElement, includeCompat),
+                Encoding.UTF8,
+                "application/json"
+            );
+            if (!string.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            try
+            {
+                using var response = await Http.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode)
+                {
+                    var detail = ReadApiErrorDetail(body);
+                    if (includeCompat && ShouldRetryWithoutCompat((int)response.StatusCode, detail))
+                        continue;
+                    throw new InvalidDataException($"模型 API 返回 HTTP {(int)response.StatusCode}{detail}。");
+                }
+                using var result = JsonDocument.Parse(body);
+                return ExtractApiContent(result.RootElement);
+            }
+            catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+            {
+                throw new InvalidDataException("模型 API 连接失败或响应超时。");
+            }
+            catch (Exception error) when (error is JsonException or KeyNotFoundException or IndexOutOfRangeException or InvalidOperationException)
+            {
+                throw new InvalidDataException("模型 API 响应格式无效。");
+            }
         }
-        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
-        {
-            throw new InvalidDataException("模型 API 连接失败或响应超时。");
-        }
-        catch (Exception error) when (error is JsonException or KeyNotFoundException or IndexOutOfRangeException or InvalidOperationException)
-        {
-            throw new InvalidDataException("模型 API 响应格式无效。");
-        }
+        throw new InvalidDataException("模型 API 请求失败。");
     }
 
     private static string[] EffectiveCliArguments(string executable, string[] arguments)

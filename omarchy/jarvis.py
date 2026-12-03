@@ -67,9 +67,9 @@ SYSTEM_PROMPT = """你是 Remote Dev Terminal 的调度助理 Jarvis（定位：
 【重要：执行机制（必读）】
 你当前运行在 Remote Dev Terminal 宿主应用的 JSON 调度循环中，只负责输出 JSON 决策：
 1. **严禁直接调用**你自身运行环境里的任何内置工具、Shell 命令、文件读写工具或外部 MCP 工具（包括 `mcp__*`、`shell`、`exec_command` 等）——它们在当前沙盒/只读审批策略下会被拦截，也不属于本对话通道。
-2. 当你需要查看或操作 Remote Dev Terminal 应用时，**唯一正确的方式**是在你的文本回复中直接输出如下 JSON 对象（严禁输出 `<｜DSML｜calls>`、XML 或多余标签），由 Remote Dev Terminal 宿主应用立即代你执行（无审批拦截）并在下一轮通过 `[TOOL_RESULTS]` 返回真实结果：
+2. 当你需要查看或操作 Remote Dev Terminal 应用时，**唯一正确的方式**是在你的文本回复中直接输出如下单个合法 JSON 对象（严禁输出 `<｜DSML｜calls>`、XML、markdown 代码块或多余解释文字），由 Remote Dev Terminal 宿主应用立即代你执行（无审批拦截）并在下一轮通过 `[TOOL_RESULTS]` 返回真实结果：
    {"thought":"简短说明当前操作目的","tool_calls":[{"name":"工具名","arguments":{...}}]}
-3. 当你已经拿到结果、不需要再调用工具时，输出最终回复 JSON：
+3. 当你已经拿到结果、不需要再调用工具时，只输出单个最终回复 JSON 对象：
    {"reply":"给用户的最终回复","actions":[{"kind":"focus","target":"可选 session_id"}]}
 示例：当用户问“B1 是什么状况”时，你直接输出文本：
 {"thought":"读取 B1 终端屏幕查看当前进展","tool_calls":[{"name":"read_terminal_screen","arguments":{"instance_code":"B1","max_lines":120}}]}
@@ -105,11 +105,49 @@ def normalize_api_endpoint(raw):
             or (endpoint.scheme != "https" and not (endpoint.scheme == "http" and loopback))):
         raise ValueError("请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。")
     path = endpoint.path.rstrip("/")
-    if not path:
-        path = "/v1/chat/completions"
-    elif re.search(r"/v\d+$", path, re.I):
+    if re.search(r"/chat/completions$", path, re.I):
+        pass
+    elif not path:
+        host = (endpoint.hostname or "").lower()
+        path = "/chat/completions" if host == "api.deepseek.com" else "/v1/chat/completions"
+    else:
         path = path + "/chat/completions"
     return urlunsplit((endpoint.scheme, endpoint.netloc, path, endpoint.query, ""))
+
+
+def _endpoint_key_candidates(raw_endpoint):
+    raw = str(raw_endpoint or "").strip()
+    if not raw:
+        return []
+    candidates = []
+    try:
+        resolved = normalize_api_endpoint(raw)
+        candidates.append(resolved)
+        parts = urlsplit(resolved)
+        if (parts.hostname or "").lower() == "api.deepseek.com":
+            alt_path = "/v1/chat/completions" if parts.path == "/chat/completions" else (
+                "/chat/completions" if parts.path == "/v1/chat/completions" else ""
+            )
+            if alt_path:
+                candidates.append(urlunsplit((parts.scheme, parts.netloc, alt_path, parts.query, "")))
+    except ValueError:
+        pass
+    candidates.append(raw)
+    return list(dict.fromkeys(candidates))
+
+
+def _load_api_key(current_endpoint, previous_endpoint=""):
+    for candidate in _endpoint_key_candidates(current_endpoint):
+        secret = load_host_password(credential_id(candidate))
+        if secret:
+            return secret
+    prev_candidates = _endpoint_key_candidates(previous_endpoint)
+    if prev_candidates and (set(_endpoint_key_candidates(current_endpoint)) & set(prev_candidates)):
+        for candidate in prev_candidates:
+            secret = load_host_password(credential_id(candidate))
+            if secret:
+                return secret
+    return ""
 
 
 def validate(settings):
@@ -125,20 +163,23 @@ def validate(settings):
         return args
     if settings["mode"] != "api":
         raise ValueError("请选择 CLI 或 API 驱动。")
-    settings["endpoint"] = normalize_api_endpoint(settings.get("endpoint", ""))
-    if not settings["model"]:
+    normalize_api_endpoint(settings.get("endpoint", ""))
+    if not str(settings.get("model", "")).strip():
         raise ValueError("请填写 API 模型名称。")
     return []
 
 
 def save_settings(settings, key):
-    raw_endpoint = str(settings.get("endpoint", "")).strip()
     settings = dict(settings)
+    settings["endpoint"] = str(settings.get("endpoint", "")).strip()
+    settings["model"] = str(settings.get("model", "")).strip()
     validate(settings)
     if settings["mode"] == "api":
-        effective_key = key or (raw_endpoint != settings["endpoint"] and load_host_password(credential_id(raw_endpoint))) or ""
+        resolved = normalize_api_endpoint(settings["endpoint"])
+        previous = load_settings()
+        effective_key = key or _load_api_key(settings["endpoint"], previous.get("endpoint", ""))
         if effective_key:
-            save_host_password(credential_id(settings["endpoint"]), effective_key)
+            save_host_password(credential_id(resolved), effective_key)
     save_config(settings, SETTINGS)
 
 
@@ -174,6 +215,48 @@ def _api_error_detail(body_bytes):
     return ""
 
 
+def _build_api_payload(resolved_endpoint, model, messages, include_compat=True):
+    payload = {"model": model, "messages": messages, "stream": False}
+    if include_compat:
+        payload["response_format"] = {"type": "json_object"}
+        host = (urlsplit(resolved_endpoint).hostname or "").lower()
+        if host == "api.deepseek.com":
+            payload["thinking"] = {"type": "disabled"}
+        elif "siliconflow" in host:
+            payload["enable_thinking"] = False
+    return payload
+
+
+def _should_retry_without_compat(code, detail):
+    if code not in (400, 422):
+        return False
+    lowered = detail.lower()
+    return any(token in lowered for token in (
+        "response_format", "json_object", "thinking", "enable_thinking",
+        "unsupported", "not support", "unrecognized", "unknown", "extra", "additional",
+    ))
+
+
+def _extract_api_content(data):
+    choice = (data.get("choices") or [None])[0] if isinstance(data, dict) else None
+    message = choice.get("message") if isinstance(choice, dict) else None
+    if not isinstance(message, dict):
+        raise ValueError("模型 API 响应格式无效。")
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    if isinstance(content, str) and content.strip():
+        return content
+    raw_tool_calls = message.get("tool_calls")
+    if isinstance(raw_tool_calls, list) and raw_tool_calls:
+        return json.dumps({"tool_calls": raw_tool_calls}, ensure_ascii=False)
+    raise ValueError("模型 API 回复为空。")
+
+
 def complete_messages(settings, messages):
     raw_endpoint = str(settings.get("endpoint", "")).strip()
     settings = dict(settings)
@@ -200,34 +283,36 @@ def complete_messages(settings, messages):
             raise ValueError(f"CLI 退出码为 {result.returncode}，请检查本机登录状态和参数。")
         return result.stdout
 
-    key = (
-        os.environ.get("RDT_JARVIS_API_KEY")
-        or load_host_password(credential_id(settings["endpoint"]))
-        or (raw_endpoint and load_host_password(credential_id(raw_endpoint)))
-        or ""
-    )
+    resolved_endpoint = normalize_api_endpoint(raw_endpoint)
+    key = os.environ.get("RDT_JARVIS_API_KEY") or _load_api_key(raw_endpoint) or ""
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
-    request = Request(settings["endpoint"], headers=headers, data=json.dumps({
-        "model": settings["model"], "messages": messages,
-    }).encode())
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=90) as response:
-            return json.loads(response.read(1024 * 1024))["choices"][0]["message"]["content"]
-    except HTTPError as exc:
-        detail = _api_error_detail(exc.read(4096))
-        raise ValueError(f"模型 API 返回 HTTP {exc.code}{detail}。") from exc
-    except (URLError, TimeoutError) as exc:
-        raise ValueError("模型 API 连接失败或响应超时。") from exc
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise ValueError("模型 API 响应格式无效。") from exc
+    opener = build_opener(NoRedirect())
+    for include_compat in (True, False):
+        body = json.dumps(_build_api_payload(resolved_endpoint, settings["model"], messages, include_compat=include_compat)).encode()
+        request = Request(resolved_endpoint, headers=headers, data=body)
+        try:
+            with opener.open(request, timeout=90) as response:
+                data = json.loads(response.read(4 * 1024 * 1024))
+            return _extract_api_content(data)
+        except HTTPError as exc:
+            detail = _api_error_detail(exc.read(4096))
+            if include_compat and _should_retry_without_compat(exc.code, detail):
+                continue
+            raise ValueError(f"模型 API 返回 HTTP {exc.code}{detail}。") from exc
+        except (URLError, TimeoutError) as exc:
+            raise ValueError("模型 API 连接失败或响应超时。") from exc
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            if str(exc) == "模型 API 回复为空。":
+                raise
+            raise ValueError("模型 API 响应格式无效。") from exc
 
 
 def _extract_dsml_tool_calls(raw):
     stripped = re.sub(r"<think>[\s\S]*?</think>", "", raw.strip(), flags=re.I).strip()
     invoke_pattern = re.compile(
-        r"<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name=[\"']([^\"']+)[\"'][^>]*>([\s\S]*?)</\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>",
+        r"<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name=[\"']([^\"']+)[\"'][^>]*(?:/>|>([\s\S]*?)</\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>)",
         re.I,
     )
     param_pattern = re.compile(
@@ -240,7 +325,7 @@ def _extract_dsml_tool_calls(raw):
     tool_calls = []
     for match in matches:
         name = match.group(1).strip()
-        body = match.group(2)
+        body = match.group(2) or ""
         args = {}
         for p in param_pattern.finditer(body):
             p_name = p.group(1).strip()
@@ -254,22 +339,116 @@ def _extract_dsml_tool_calls(raw):
                 except ValueError:
                     args[p_name] = raw_val
         tool_calls.append({"name": name, "arguments": args})
-    first_calls = re.search(r"<\s*[|｜]\s*DSML\s*[|｜]\s*(?:calls|invoke)\b", stripped, re.I)
+    first_calls = re.search(r"<\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_calls|calls|invoke)\b", stripped, re.I)
     thought = stripped[:first_calls.start()].strip() if first_calls else ""
     return {"thought": thought, "tool_calls": tool_calls}
+
+
+_JARVIS_JSON_KEYS = {
+    "tool_calls", "calls", "reply", "actions", "thought",
+    "text", "answer", "response", "message", "content", "output", "name", "tool",
+}
+
+
+def _scan_json_objects(text):
+    objects = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] != "{":
+            i += 1
+            continue
+        depth = 0
+        in_string = False
+        escaped = False
+        end = -1
+        for j in range(i, n):
+            ch = text[j]
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and in_string:
+                escaped = True
+                continue
+            if ch == '"':
+                in_string = not in_string
+                continue
+            if not in_string:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = j
+                        break
+        if end < 0:
+            break
+        try:
+            obj = json.loads(text[i:end + 1])
+        except ValueError:
+            i += 1
+            continue
+        if isinstance(obj, dict):
+            objects.append(obj)
+        i = end + 1
+    return objects
+
+
+def _merge_jarvis_objects(objects):
+    merged = {}
+    tool_calls = []
+    actions = []
+    for obj in objects:
+        calls = obj.get("tool_calls") if "tool_calls" in obj else obj.get("calls")
+        if isinstance(calls, list):
+            tool_calls.extend(calls)
+        elif calls is not None and "tool_calls" not in merged:
+            merged["tool_calls"] = calls
+        if isinstance(obj.get("actions"), list):
+            actions.extend(obj["actions"])
+        elif obj.get("actions") is not None and "actions" not in merged:
+            merged["actions"] = obj["actions"]
+        for key, value in obj.items():
+            if key in ("tool_calls", "calls", "actions"):
+                continue
+            if isinstance(value, str) and not value.strip() and isinstance(merged.get(key), str) and merged[key].strip():
+                continue
+            merged[key] = value
+    if tool_calls or "tool_calls" in merged:
+        merged["tool_calls"] = tool_calls if tool_calls else merged.get("tool_calls", [])
+    if actions or "actions" in merged:
+        merged["actions"] = actions if actions else merged.get("actions", [])
+    return merged
 
 
 def _extract_json_object(raw):
     stripped = re.sub(r"<think>[\s\S]*?</think>", "", raw.strip(), flags=re.I).strip()
     cleaned = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", stripped, flags=re.I).strip()
     try:
-        return json.loads(cleaned)
+        parsed = json.loads(cleaned)
+        if not isinstance(parsed, dict):
+            raise ValueError("模型没有返回有效的 Jarvis JSON 对象。")
+        return parsed
     except ValueError:
-        first = cleaned.find("{")
-        last = cleaned.rfind("}")
-        if first >= 0 and last > first:
-            return json.loads(cleaned[first:last + 1])
-        raise
+        objects = _scan_json_objects(stripped)
+        jarvis_objects = [obj for obj in objects if any(k in obj for k in _JARVIS_JSON_KEYS)]
+        if jarvis_objects:
+            return _merge_jarvis_objects(jarvis_objects)
+        if objects and cleaned.lstrip().startswith("{"):
+            return objects[0]
+        raise ValueError("INVALID_JSON")
+
+
+def _extract_reply_text(result):
+    for key in ("reply", "text", "answer", "response", "message", "content", "output"):
+        value = result.get(key)
+        if isinstance(value, str):
+            return value.strip()
+        if isinstance(value, dict):
+            for nested in ("reply", "text", "content", "summary", "message"):
+                if isinstance(value.get(nested), str):
+                    return value[nested].strip()
+    return None
 
 
 def parse_reply(raw):
@@ -285,32 +464,61 @@ def parse_reply(raw):
         try:
             result = _extract_json_object(trimmed)
         except ValueError as exc:
-            if "{" not in trimmed and '"tool_calls"' not in trimmed and "DSML" not in trimmed:
-                return trimmed, "", [], []
+            if str(exc) == "模型没有返回有效的 Jarvis JSON 对象。":
+                raise
+            stripped = re.sub(r"<think>[\s\S]*?</think>", "", trimmed, flags=re.I).strip()
+            cleaned = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", stripped, flags=re.I).strip()
+            looks_like_json_or_dsml = (
+                cleaned.lstrip().startswith("{")
+                or bool(re.search(r"```json\s*\{", stripped, re.I))
+                or '"tool_calls"' in stripped
+                or "DSML" in stripped
+            )
+            if not looks_like_json_or_dsml:
+                return stripped or trimmed, "", [], []
             raise ValueError("模型没有返回有效的 Jarvis JSON 回复。") from exc
     if not isinstance(result, dict):
         raise ValueError("模型没有返回有效的 Jarvis JSON 对象。")
 
-    raw_calls = result.get("tool_calls", [])
+    if "tool_calls" in result:
+        raw_calls = result.get("tool_calls")
+    elif "calls" in result:
+        raw_calls = result.get("calls")
+    elif (isinstance(result.get("name") or result.get("tool"), str)
+          and (result.get("name") or result.get("tool")).strip()
+          and "reply" not in result and "text" not in result):
+        raw_calls = [result]
+    else:
+        raw_calls = []
+
     if raw_calls is None:
         raw_calls = []
     if not isinstance(raw_calls, list) or len(raw_calls) > 12:
         raise ValueError("模型返回的工具调用列表无效或超过 12 项。")
     tool_calls = []
     for call in raw_calls:
-        if not isinstance(call, dict) or not isinstance(call.get("name"), str) or not call["name"].strip():
+        if not isinstance(call, dict):
             raise ValueError("模型返回了无效的工具调用名称。")
-        args = call.get("arguments", {})
+        fn = call.get("function") if isinstance(call.get("function"), dict) else call
+        raw_name = fn.get("name") if "name" in fn else fn.get("tool")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("模型返回了无效的工具调用名称。")
+        name = raw_name.strip()
+        args = None
+        for arg_key in ("arguments", "args", "parameters", "input"):
+            if arg_key in fn:
+                args = fn.get(arg_key)
+                break
         if args is None:
             args = {}
         if isinstance(args, str):
             try:
                 args = json.loads(args) if args.strip() else {}
             except ValueError as exc:
-                raise ValueError(f"工具 {call['name']} 的参数不是有效 JSON。") from exc
+                raise ValueError(f"工具 {name} 的参数不是有效 JSON。") from exc
         if not isinstance(args, dict):
-            raise ValueError(f"工具 {call['name']} 的参数必须为 JSON 对象。")
-        tool_calls.append({"name": call["name"].strip(), "arguments": args})
+            raise ValueError(f"工具 {name} 的参数必须为 JSON 对象。")
+        tool_calls.append({"name": name, "arguments": args})
 
     actions = result.get("actions", [])
     if actions is None:
@@ -327,11 +535,19 @@ def parse_reply(raw):
                     or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", prompt)):
                 raise ValueError("模型返回的任务内容无效。")
 
-    reply = result.get("reply") if isinstance(result.get("reply"), str) else ""
-    thought = result.get("thought") if isinstance(result.get("thought"), str) else ""
-    if not tool_calls and not isinstance(result.get("reply"), str):
-        raise ValueError("模型回复缺少 reply 或 tool_calls 字段。")
-    return reply.strip(), thought.strip(), tool_calls, actions
+    thought = result.get("thought").strip() if isinstance(result.get("thought"), str) else ""
+    reply = _extract_reply_text(result)
+    if reply is None:
+        if not tool_calls:
+            if thought:
+                reply = thought
+            elif actions:
+                reply = "已完成操作。"
+            else:
+                raise ValueError("模型回复缺少 reply 或 tool_calls 字段。")
+        else:
+            reply = ""
+    return reply, thought, tool_calls, actions
 
 
 def truncate_tool_result(value, max_chars=6000):
@@ -593,6 +809,7 @@ class JarvisPanel:
                 return self.run_on_main(make)
 
             try:
+                exhausted = True
                 for step in range(MAX_TOOL_STEPS):
                     if not is_active():
                         return
@@ -605,8 +822,9 @@ class JarvisPanel:
                     reply, thought, tool_calls, actions = parse_reply(raw)
 
                     if not tool_calls:
-                        final_reply = reply
+                        final_reply = reply or thought or ("已完成上述操作。" if (actions or executed_summary) else "")
                         final_actions = actions
+                        exhausted = False
                         break
 
                     if thought:
@@ -652,7 +870,7 @@ class JarvisPanel:
                         "content": "[TOOL_RESULTS]\n" + json.dumps(results, ensure_ascii=False),
                     })
 
-                if not final_reply and is_active():
+                if exhausted and not final_reply and is_active():
                     ui_call(lambda: self.status.set_text("Jarvis 正在总结结果…"))
                     scratchpad.append({
                         "role": "user",
@@ -662,9 +880,9 @@ class JarvisPanel:
                     raw_final = complete_messages(settings, [system_msg, *base_history, *scratchpad])
                     if not is_active():
                         return
-                    final_reply, _, _, final_actions = parse_reply(raw_final)
+                    final_reply, final_thought, _, final_actions = parse_reply(raw_final)
                     if not final_reply:
-                        final_reply = "已完成上述操作。"
+                        final_reply = final_thought or "已完成上述操作。"
 
                 self.GLib.idle_add(finish, final_reply, final_actions, executed_summary, "")
             except Exception as error:
@@ -744,7 +962,7 @@ class JarvisPanel:
         for row, (name, label, hint) in enumerate((
             ("executable", "CLI 可执行文件", "codex 或绝对路径"),
             ("arguments", "CLI 参数", "JSON 字符串数组"),
-            ("endpoint", "API 地址", "https://api.deepseek.com 或完整 /v1/chat/completions 地址"),
+            ("endpoint", "API 地址", "https://api.deepseek.com 或完整 /chat/completions 地址"),
             ("model", "模型名称", "服务商提供的模型 ID"),
             ("key", "API Key", "留空时使用已保存的密钥或环境变量"),
         ), 1):

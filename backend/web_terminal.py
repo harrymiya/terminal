@@ -2,6 +2,8 @@
 
 import base64
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
@@ -9,14 +11,16 @@ import secrets
 import select
 import shlex
 import signal
+import socket
 import sqlite3
+import ssl
 import struct
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from omarchy import core, host_metrics
 from backend.credentials import load_host_credential, save_host_credential
@@ -178,6 +182,7 @@ class WebTerminals:
         self.pending = {}
         self.temp = None
         self.jarvis_slots = threading.BoundedSemaphore(2)
+        self.jarvis_api_slots = threading.BoundedSemaphore(8)
         threading.Thread(target=self._maintain, daemon=True).start()
 
     def _maintain(self):
@@ -397,7 +402,7 @@ class WebTerminals:
     def request(self, handler, action):
         try:
             length = int(handler.headers.get("Content-Length", "-1"))
-            maximum = 4 * ((MAX_FILE + 2) // 3) + 4096 if action == "upload" else (524288 if action == "jarvis-complete" else 262144)
+            maximum = 4 * ((MAX_FILE + 2) // 3) + 4096 if action == "upload" else (524288 if action in {"jarvis-complete", "jarvis-api-complete"} else 262144)
             if not 0 <= length <= maximum:
                 raise ValueError("无效的请求大小")
             data = json.loads(handler.rfile.read(length))
@@ -411,6 +416,8 @@ class WebTerminals:
     def action(self, owner, action, data):
         if action == "jarvis-complete":
             return self.jarvis_complete(data.get("messages"))
+        if action == "jarvis-api-complete":
+            return self.jarvis_api_complete(data)
         if action == "detach":
             channels = data.get("channels")
             if not isinstance(channels, list) or len(channels) > 8 or any(
@@ -539,6 +546,158 @@ class WebTerminals:
         if process.returncode or len(process.stdout) > 65536:
             raise ValueError("服务端 Jarvis CLI 返回失败或响应过长。")
         return {"result": process.stdout}
+
+    @staticmethod
+    def _normalize_public_jarvis_endpoint(raw):
+        value = str(raw or "").strip()
+        parsed = urlsplit(value)
+        if (parsed.scheme != "https" or not parsed.hostname
+                or parsed.username or parsed.password or parsed.fragment):
+            raise ValueError("仅支持公网 HTTPS 模型 API 地址。")
+        try:
+            port = parsed.port or 443
+        except ValueError as exc:
+            raise ValueError("模型 API 端口无效。") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError("模型 API 端口无效。")
+        path = parsed.path.rstrip("/")
+        if re.search(r"/chat/completions$", path, re.I):
+            pass
+        elif not path:
+            path = "/chat/completions" if parsed.hostname.lower() == "api.deepseek.com" else "/v1/chat/completions"
+        else:
+            path = path + "/chat/completions"
+        return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, "")), parsed.hostname, port
+
+    @staticmethod
+    def _resolve_public_ips(hostname, port):
+        try:
+            infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ValueError("无法解析模型 API 域名。") from exc
+        ips = []
+        for family, _, _, _, sockaddr in infos:
+            if family not in (socket.AF_INET, socket.AF_INET6):
+                continue
+            raw_ip = sockaddr[0].split("%", 1)[0]
+            addr = ipaddress.ip_address(raw_ip)
+            if (not addr.is_global or addr.is_private or addr.is_loopback
+                    or addr.is_link_local or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
+                raise ValueError("服务端仅允许代理公网 HTTPS 模型接口。")
+            if raw_ip not in ips:
+                ips.append(raw_ip)
+        if not ips:
+            raise ValueError("无法解析模型 API 地址。")
+        return ips
+
+    @staticmethod
+    def _extract_api_content(data):
+        choice = (data.get("choices") or [None])[0] if isinstance(data, dict) else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(message, dict):
+            raise ValueError("模型 API 响应格式无效。")
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                part.get("text", "")
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            )
+        if isinstance(content, str) and content.strip():
+            return content
+        raw_tool_calls = message.get("tool_calls")
+        if isinstance(raw_tool_calls, list) and raw_tool_calls:
+            return json.dumps({"tool_calls": raw_tool_calls}, ensure_ascii=False)
+        raise ValueError("模型 API 回复为空。")
+
+    def _post_public_https_json(self, endpoint_url, hostname, port, target_ip, headers, payload):
+        parts = urlsplit(endpoint_url)
+        request_target = parts.path or "/chat/completions"
+        if parts.query:
+            request_target += "?" + parts.query
+        context = ssl.create_default_context()
+
+        class PinnedHTTPSConnection(http.client.HTTPSConnection):
+            def connect(self_conn):
+                sock = socket.create_connection((target_ip, port), self_conn.timeout)
+                self_conn.sock = context.wrap_socket(sock, server_hostname=hostname)
+
+        conn = PinnedHTTPSConnection(hostname, port=port, timeout=90)
+        try:
+            conn.request("POST", request_target, body=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers=headers)
+            response = conn.getresponse()
+            raw_body = response.read(4 * 1024 * 1024)
+            return response.status, raw_body
+        finally:
+            conn.close()
+
+    def jarvis_api_complete(self, data):
+        endpoint_url, hostname, port = self._normalize_public_jarvis_endpoint(data.get("endpoint"))
+        model = str(data.get("model") or "").strip()
+        if not model or len(model) > 256 or re.search(r"[\r\n\0]", model):
+            raise ValueError("请填写 API 模型名称。")
+        key = data.get("key") or ""
+        if not isinstance(key, str) or len(key) > 4096 or re.search(r"[\r\n\0]", key):
+            raise ValueError("无效的 API Key。")
+        key = key.strip()
+        messages = data.get("messages")
+        if (not isinstance(messages, list) or not 1 <= len(messages) <= 64
+                or any(not isinstance(m, dict) or m.get("role") not in ("system", "user", "assistant")
+                       or not isinstance(m.get("content"), str) for m in messages)):
+            raise ValueError("无效的 Jarvis 对话请求。")
+        clean_messages = [{"role": m["role"], "content": m["content"]} for m in messages]
+        if len(json.dumps(clean_messages, ensure_ascii=False)) > 480 * 1024:
+            raise ValueError("Jarvis 请求内容过长。")
+
+        ips = self._resolve_public_ips(hostname, port)
+        headers = {
+            "Host": urlsplit(endpoint_url).netloc,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if key:
+            headers["Authorization"] = "Bearer " + key
+
+        if not self.jarvis_api_slots.acquire(blocking=False):
+            raise ValueError("模型 API 请求正忙，请稍后重试。")
+        try:
+            for include_compat in (True, False):
+                payload = {"model": model, "messages": clean_messages, "stream": False}
+                if include_compat:
+                    payload["response_format"] = {"type": "json_object"}
+                    if hostname.lower() == "api.deepseek.com":
+                        payload["thinking"] = {"type": "disabled"}
+                    elif "siliconflow" in hostname.lower():
+                        payload["enable_thinking"] = False
+                try:
+                    status, raw_body = self._post_public_https_json(endpoint_url, hostname, port, ips[0], headers, payload)
+                except OSError as exc:
+                    raise ValueError("模型 API 连接失败或响应超时。") from exc
+                if not 200 <= status < 300:
+                    detail = ""
+                    try:
+                        err = (json.loads(raw_body.decode("utf-8", errors="replace")).get("error") or {}).get("message")
+                        if isinstance(err, str) and err.strip():
+                            detail = "：" + " ".join(err.split())[:160]
+                    except Exception:
+                        pass
+                    if include_compat and status in (400, 422) and any(
+                        tok in detail.lower() for tok in (
+                            "response_format", "json_object", "thinking", "enable_thinking",
+                            "unsupported", "not support", "unrecognized", "unknown", "extra", "additional",
+                        )
+                    ):
+                        continue
+                    hint = "（当前网页会话未设置 API Key，请在 Jarvis 模型设置中填写）" if status == 401 and not key else ""
+                    raise ValueError(f"模型 API 返回 HTTP {status}{detail}。{hint}")
+                try:
+                    parsed = json.loads(raw_body)
+                except ValueError as exc:
+                    raise ValueError("模型 API 响应格式无效。") from exc
+                return {"result": self._extract_api_content(parsed)}
+            raise ValueError("模型 API 请求失败。")
+        finally:
+            self.jarvis_api_slots.release()
 
     def quota(self, owner, host, data):
         kind, executable = core.quota_agent(string(data, "command"))

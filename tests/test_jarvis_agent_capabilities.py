@@ -64,9 +64,11 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
         self.assertIn("apps", eff)
         self.assertEqual(jarvis.effective_cli_arguments("claude", ["--print"]), ["--print"])
 
-        self.assertEqual(jarvis.normalize_api_endpoint("https://api.deepseek.com"), "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(jarvis.normalize_api_endpoint("https://api.deepseek.com"), "https://api.deepseek.com/chat/completions")
         self.assertEqual(jarvis.normalize_api_endpoint("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1/chat/completions")
         self.assertEqual(jarvis.normalize_api_endpoint("https://api.deepseek.com/chat/completions"), "https://api.deepseek.com/chat/completions")
+        self.assertEqual(jarvis.normalize_api_endpoint("https://generativelanguage.googleapis.com/v1beta/openai"), "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        self.assertEqual(jarvis.normalize_api_endpoint("http://127.0.0.1:11434"), "http://127.0.0.1:11434/v1/chat/completions")
         self.assertEqual(jarvis.normalize_api_endpoint("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1/chat/completions")
 
         think_reply, _, think_calls, _ = jarvis.parse_reply(
@@ -75,22 +77,98 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
         self.assertEqual(think_reply, "")
         self.assertEqual(think_calls, [{"name": "read_terminal_screen", "arguments": {"instance_code": "B1"}}])
 
+        mixed_reply, mixed_thought, mixed_calls, _ = jarvis.parse_reply(
+            "说明：参数如 {instance_code} 所示。\n"
+            "```json\n{\"thought\":\"先看 A1\"}\n```\n"
+            "{\"tool_calls\":[{\"function\":{\"name\":\"read_terminal_screen\",\"arguments\":\"{\\\"instance_code\\\":\\\"A1\\\"}\"}}]}\n"
+            "结尾注释 {done}"
+        )
+        self.assertEqual(mixed_reply, "")
+        self.assertEqual(mixed_thought, "先看 A1")
+        self.assertEqual(mixed_calls, [{"name": "read_terminal_screen", "arguments": {"instance_code": "A1"}}])
+
+        plain_with_braces, _, plain_calls, _ = jarvis.parse_reply("终端输出包含 ${HOME} 和 {A1}，当前运行正常。")
+        self.assertEqual(plain_with_braces, "终端输出包含 ${HOME} 和 {A1}，当前运行正常。")
+        self.assertEqual(plain_calls, [])
+
+        alt_reply, _, alt_calls, _ = jarvis.parse_reply('{"answer":"服务运行正常"}')
+        self.assertEqual(alt_reply, "服务运行正常")
+        self.assertEqual(alt_calls, [])
+
         dsml_reply, dsml_thought, dsml_calls, _ = jarvis.parse_reply(
             '先看一下进度。\n'
             '<｜DSML｜calls><｜DSML｜invoke name="read_terminal_screen">'
             '<｜DSML｜parameter name="instance_code" string="true">C1</｜DSML｜parameter>'
             '<｜DSML｜parameter name="tail_lines" string="false">40</｜DSML｜parameter>'
-            '</｜DSML｜invoke></｜DSML｜calls>'
+            '</｜DSML｜invoke>'
+            '<｜DSML｜invoke name="get_app_state" /></｜DSML｜calls>'
         )
         self.assertEqual(dsml_reply, "")
         self.assertEqual(dsml_thought, "先看一下进度。")
         self.assertEqual(
             dsml_calls,
-            [{"name": "read_terminal_screen", "arguments": {"instance_code": "C1", "tail_lines": 40}}],
+            [
+                {"name": "read_terminal_screen", "arguments": {"instance_code": "C1", "tail_lines": 40}},
+                {"name": "get_app_state", "arguments": {}},
+            ],
         )
 
         with self.assertRaises(ValueError):
             jarvis.parse_reply("<｜DSML｜calls><｜DSML｜invoke name=\"broken\">")
+
+    def test_jarvis_save_settings_preserves_url_and_complete_sends_json_mode(self):
+        jarvis = load_module("omarchy", "jarvis.py", "omarchy_jarvis_api_test")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings_path = Path(tmpdir) / "jarvis.json"
+            stored_keys = {}
+            with (
+                patch.object(jarvis, "SETTINGS", settings_path),
+                patch.object(jarvis, "save_host_password", side_effect=lambda cid, val: stored_keys.__setitem__(cid, val)),
+                patch.object(jarvis, "load_host_password", side_effect=lambda cid: stored_keys.get(cid, "")),
+            ):
+                jarvis.save_settings(
+                    {"mode": "api", "executable": "codex", "arguments": "[]", "endpoint": "https://api.deepseek.com", "model": "deepseek-chat"},
+                    "sk-test-secret",
+                )
+                loaded = jarvis.load_settings()
+                self.assertEqual(loaded["endpoint"], "https://api.deepseek.com")
+                self.assertEqual(loaded["model"], "deepseek-chat")
+                self.assertEqual(stored_keys[jarvis.credential_id("https://api.deepseek.com/chat/completions")], "sk-test-secret")
+
+                # Re-saving without re-entering key keeps existing key
+                jarvis.save_settings(loaded, "")
+                self.assertEqual(stored_keys[jarvis.credential_id("https://api.deepseek.com/chat/completions")], "sk-test-secret")
+
+                captured = {}
+
+                class FakeResponse:
+                    def __init__(self, payload):
+                        self._data = json.dumps(payload).encode("utf-8")
+
+                    def read(self, _limit=-1):
+                        return self._data
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *_):
+                        return False
+
+                class FakeOpener:
+                    def open(self, req, timeout=90):
+                        captured["url"] = req.full_url
+                        captured["auth"] = req.get_header("Authorization")
+                        captured["body"] = json.loads(req.data.decode("utf-8"))
+                        return FakeResponse({"choices": [{"message": {"content": '{"reply":"ok"}'}}]})
+
+                with patch.object(jarvis, "build_opener", return_value=FakeOpener()):
+                    reply = jarvis.complete_messages(loaded, [{"role": "user", "content": "hi"}])
+                self.assertEqual(reply, '{"reply":"ok"}')
+                self.assertEqual(captured["url"], "https://api.deepseek.com/chat/completions")
+                self.assertEqual(captured["auth"], "Bearer sk-test-secret")
+                self.assertEqual(captured["body"]["response_format"], {"type": "json_object"})
+                self.assertEqual(captured["body"]["thinking"], {"type": "disabled"})
+                self.assertIs(captured["body"]["stream"], False)
 
     def test_mcp_session_group_numbering_and_new_tools(self):
         mcp = load_module("ubuntu", "mcp_server.py", "ubuntu_mcp_caps_test")
@@ -308,6 +386,43 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
                 with patch.dict(os.environ, {"RDT_WEB_JARVIS_CLI": json.dumps(cli_cmd)}):
                     res = wt.jarvis_complete(msgs)
                 self.assertIn("steps:19", res["result"])
+
+                with self.assertRaises(ValueError):
+                    wt._normalize_public_jarvis_endpoint("http://127.0.0.1:11434")
+                with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]):
+                    with self.assertRaises(ValueError):
+                        wt._resolve_public_ips("localhost", 443)
+                with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.5", 443))]):
+                    with self.assertRaises(ValueError):
+                        wt._resolve_public_ips("internal.example", 443)
+
+                captured_proxy = {}
+
+                def fake_post(endpoint_url, hostname, port, target_ip, headers, payload):
+                    captured_proxy.update({
+                        "url": endpoint_url,
+                        "hostname": hostname,
+                        "target_ip": target_ip,
+                        "auth": headers.get("Authorization"),
+                        "payload": payload,
+                    })
+                    return 200, json.dumps({"choices": [{"message": {"content": '{"reply":"proxied ok"}'}}]}).encode("utf-8")
+
+                with (
+                    patch.object(wt, "_resolve_public_ips", return_value=["104.18.1.1"]),
+                    patch.object(wt, "_post_public_https_json", side_effect=fake_post),
+                ):
+                    api_res = wt.jarvis_api_complete({
+                        "endpoint": "https://api.deepseek.com",
+                        "model": "deepseek-chat",
+                        "key": "sk-web-secret",
+                        "messages": [{"role": "user", "content": "hello"}],
+                    })
+                self.assertEqual(api_res["result"], '{"reply":"proxied ok"}')
+                self.assertEqual(captured_proxy["url"], "https://api.deepseek.com/chat/completions")
+                self.assertEqual(captured_proxy["auth"], "Bearer sk-web-secret")
+                self.assertEqual(captured_proxy["payload"]["response_format"], {"type": "json_object"})
+                self.assertEqual(captured_proxy["payload"]["thinking"], {"type": "disabled"})
             finally:
                 wt.close()
 

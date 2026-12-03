@@ -81,13 +81,29 @@ const parsedThink = parseJarvisReply('<think>需要看{A1}</think>\n```json\n{"t
 assert.deepEqual(parsedThink.toolCalls, [{ name: 'read_terminal_screen', arguments: { instance_code: 'A1' } }]);
 
 const parsedDsml = parseJarvisReply(
-  '先检查终端。\n<｜DSML｜calls><｜DSML｜invoke name="read_terminal_screen"><｜DSML｜parameter name="instance_code" string="true">C1</｜DSML｜parameter><｜DSML｜parameter name="tail_lines" string="false">40</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜calls>',
+  '先检查终端。\n<｜DSML｜calls><｜DSML｜invoke name="read_terminal_screen"><｜DSML｜parameter name="instance_code" string="true">C1</｜DSML｜parameter><｜DSML｜parameter name="tail_lines" string="false">40</｜DSML｜parameter></｜DSML｜invoke><｜DSML｜invoke name="get_app_state" /></｜DSML｜calls>',
 );
 assert.equal(parsedDsml.reply, '');
 assert.equal(parsedDsml.thought, '先检查终端。');
 assert.deepEqual(parsedDsml.toolCalls, [
   { name: 'read_terminal_screen', arguments: { instance_code: 'C1', tail_lines: 40 } },
+  { name: 'get_app_state', arguments: {} },
 ]);
+
+const parsedMixed = parseJarvisReply(
+  '提示：{param}\n```json\n{"thought":"先看 A1"}\n```\n{"tool_calls":[{"function":{"name":"read_terminal_screen","arguments":"{\\"instance_code\\":\\"A1\\"}"}}]}\n完成 {ok}',
+);
+assert.equal(parsedMixed.thought, '先看 A1');
+assert.deepEqual(parsedMixed.toolCalls, [
+  { name: 'read_terminal_screen', arguments: { instance_code: 'A1' } },
+]);
+
+const parsedPlainBraces = parseJarvisReply('终端输出包含 ${HOME} 和 {A1}，正在运行。');
+assert.equal(parsedPlainBraces.reply, '终端输出包含 ${HOME} 和 {A1}，正在运行。');
+assert.deepEqual(parsedPlainBraces.toolCalls, []);
+
+const parsedAltKey = parseJarvisReply('{"answer":"服务运行正常"}');
+assert.equal(parsedAltKey.reply, '服务运行正常');
 
 assert.throws(() => parseJarvisReply('<｜DSML｜calls><｜DSML｜invoke name="broken">'), /有效的 Jarvis JSON/);
 assert.throws(() => parseJarvisReply('{"reply":'), /有效的 Jarvis JSON/);
@@ -241,6 +257,123 @@ assert.ok(renderedTexts.some((t) => t.includes('已查看') || t.includes('修�
 const mcpToolsJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'windows/native/www/mcp-tools.json'), 'utf8'));
 for (const expected of ['move_agent', 'rename_terminal', 'set_terminal_window_state', 'get_operation_logs', 'wait']) {
   assert.ok(mcpToolsJson.some((t) => t.name === expected), `mcp-tools.json missing ${expected}`);
+}
+
+// 5. Verify web-terminal/app.js Jarvis API config preservation, request payload, session key & CORS proxy fallback
+{
+  const vm = await import('node:vm');
+  const localMap = new Map();
+  const sessionMap = new Map([['rdt-web-token', 'tok-1']]);
+  const elements = new Map([
+    ['connection-status', { title: '' }],
+    ['web-login', { open: false, showModal() {}, close() {}, addEventListener() {} }],
+    ['web-login-error', { textContent: '', hidden: true }],
+    ['web-login-form', { addEventListener() {} }],
+  ]);
+  const bridgeEvents = [];
+  const storageStub = (map) => ({
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  });
+  let fetchMode = 'direct';
+  const fetchCalls = [];
+  const ctx = {
+    EventTarget,
+    MessageEvent,
+    URL,
+    URLSearchParams,
+    AbortSignal,
+    TextEncoder,
+    crypto: globalThis.crypto,
+    localStorage: storageStub(localMap),
+    sessionStorage: storageStub(sessionMap),
+    location: { origin: 'https://panel.example', pathname: '/web/', search: '', hash: '', reload() {} },
+    history: { replaceState() {} },
+    document: {
+      hidden: false,
+      activeElement: null,
+      getElementById: (id) => elements.get(id) || makeElement(),
+      createElement: (tag) => makeElement(tag),
+      body: { append() {} },
+    },
+    window: {
+      chrome: {},
+      addEventListener() {},
+    },
+    navigator: {},
+    setInterval: () => 0,
+    setTimeout,
+    clearTimeout,
+    structuredClone,
+    fetch: async (url, opts = {}) => {
+      fetchCalls.push({ url, method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body ? JSON.parse(opts.body) : null });
+      if (url === '/v1/auth/me') {
+        return { ok: true, status: 200, json: async () => ({ username: 'alice', is_admin: true, theme: 'cyberpunk' }) };
+      }
+      if (url === '/v1/hosts') return { ok: true, status: 200, json: async () => ({ hosts: [] }) };
+      if (url === '/v1/preferences') return { ok: true, status: 200, json: async () => ({ theme: 'cyberpunk' }) };
+      if (url === '/v1/hosts/ssh-passwords') return { ok: true, status: 200, json: async () => ({ passwords: {} }) };
+      if (url === 'https://api.deepseek.com/chat/completions') {
+        if (fetchMode === 'cors_error') throw new TypeError('Failed to fetch');
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{"reply":"direct ok"}' } }] }) };
+      }
+      if (url === '/v1/web/jarvis-api-complete') {
+        return { ok: true, status: 200, json: async () => ({ result: '{"reply":"proxy ok"}' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  };
+  ctx.window.chrome = {};
+  vm.runInNewContext(fs.readFileSync(path.join(rootDir, 'web-terminal/app.js'), 'utf8'), ctx);
+  const webview = ctx.window.chrome.webview;
+  webview.addEventListener('message', (ev) => bridgeEvents.push(ev.data));
+  const waitJarvisResult = (id) => new Promise((resolve) => {
+    const handler = (ev) => {
+      if (ev.data.type === 'jarvis-result' && ev.data.id === id) {
+        webview.removeEventListener('message', handler);
+        resolve(ev.data);
+      }
+    };
+    webview.addEventListener('message', handler);
+  });
+
+  // Trigger initial load-config -> /v1/auth/me
+  webview.postMessage({ action: 'load-config' });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const savePromise = waitJarvisResult('w1');
+  webview.postMessage({
+    action: 'jarvis-save-settings',
+    id: 'w1',
+    settings: { mode: 'api', endpoint: 'https://api.deepseek.com', model: 'deepseek-chat', key: 'sk-web-1' },
+  });
+  const savedRes = await savePromise;
+  assert.equal(savedRes.error, undefined);
+  assert.equal(savedRes.result.endpoint, 'https://api.deepseek.com');
+  assert.equal(savedRes.result.has_key, true);
+  assert.equal(JSON.parse(localMap.get('rdt-web-jarvis:alice')).endpoint, 'https://api.deepseek.com');
+  assert.equal(sessionMap.get('rdt-web-jarvis-key:alice'), 'sk-web-1');
+
+  const directPromise = waitJarvisResult('w2');
+  webview.postMessage({ action: 'jarvis-complete', id: 'w2', messages: [{ role: 'user', content: 'hi' }] });
+  const directRes = await directPromise;
+  assert.equal(directRes.result, '{"reply":"direct ok"}');
+  const directCall = fetchCalls.find((c) => c.url === 'https://api.deepseek.com/chat/completions');
+  assert.ok(directCall);
+  assert.equal(directCall.headers.Authorization, 'Bearer sk-web-1');
+  assert.deepEqual(directCall.body.response_format, { type: 'json_object' });
+  assert.deepEqual(directCall.body.thinking, { type: 'disabled' });
+
+  fetchMode = 'cors_error';
+  const proxyPromise = waitJarvisResult('w3');
+  webview.postMessage({ action: 'jarvis-complete', id: 'w3', messages: [{ role: 'user', content: 'hi' }] });
+  const proxyRes = await proxyPromise;
+  assert.equal(proxyRes.result, '{"reply":"proxy ok"}');
+  const proxyCall = fetchCalls.find((c) => c.url === '/v1/web/jarvis-api-complete');
+  assert.ok(proxyCall);
+  assert.equal(proxyCall.body.endpoint, 'https://api.deepseek.com/chat/completions');
+  assert.equal(proxyCall.body.key, 'sk-web-1');
 }
 
 console.log('Jarvis JS capabilities checks passed');

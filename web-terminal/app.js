@@ -6,6 +6,7 @@
   const connections = new Map();
   const aliases = new Map();
   const revisions = new Map();
+  const dirtyLists = {agents: new Set(), workspaces: new Set()};
   const passwordHosts = new Set();
   const probes = new Map();
   const defaults = [
@@ -56,7 +57,9 @@
     if (!response.ok) {
       const error = new Error(payload.error || ('请求失败（' + response.status + '）'));
       error.status = response.status;
+      if (Number.isInteger(payload.revision)) error.revision = payload.revision;
       if (response.status === 401 && account) {
+        try { sessionStorage.removeItem('rdt-web-jarvis-key:' + account.username); } catch {}
         token = '';
         account = null;
         sessionStorage.removeItem(authKey);
@@ -96,7 +99,8 @@
 
   async function start(profile) {
     account = profile;
-    jarvisKey = '';
+    try { jarvisKey = sessionStorage.getItem('rdt-web-jarvis-key:' + profile.username) || ''; }
+    catch { jarvisKey = ''; }
     passwordHosts.clear();
     try { preferences = JSON.parse(localStorage.getItem('rdt-web-prefs:' + profile.username) || '{}') || {}; }
     catch { preferences = {}; }
@@ -131,17 +135,30 @@
     const syncedSessions = {};
     const hosts = await Promise.all(profiles.filter(host => !host.deleted).map(async profile => {
       const id = encodeURIComponent(profile.id);
+      const localHost = config?.hosts?.find(item => canonical(item.id) === profile.id);
+      for (const [kind, key] of [['agents', 'agents'], ['workspaces', 'directories']]) {
+        if (!dirtyLists[kind].has(profile.id) || !localHost) continue;
+        try {
+          await putList(profile.id, kind, localHost[key] || []);
+          dirtyLists[kind].delete(profile.id);
+        } catch {}
+      }
       const [agents, workspaces, sessions] = await Promise.all([
         request('/agents/' + id), request('/workspaces/' + id), request(sessionPath(profile)),
       ]);
       revisions.set(profile.id, {agents: agents.revision, workspaces: workspaces.revision});
       syncedSessions[profile.id] = sessions.sessions;
-      const list = agents.configured ? agents.agents : defaults.map(agent => ({...agent}));
+      const list = dirtyLists.agents.has(profile.id) && localHost?.agents
+        ? localHost.agents
+        : (agents.configured ? agents.agents : defaults.map(agent => ({...agent})));
+      const directories = dirtyLists.workspaces.has(profile.id) && localHost?.directories
+        ? localHost.directories
+        : workspaces.workspaces;
       const savedPassword = typeof passwords[profile.id] === 'string' ? passwords[profile.id] : '';
       if (savedPassword) passwordHosts.add(profile.id);
       else passwordHosts.delete(profile.id);
       return {
-        ...profile, directories: workspaces.workspaces, agents: list,
+        ...profile, directories, agents: list,
         selected_agent: Math.max(0, list.findIndex(agent => agent.command === profile.selected_agent_command)),
         credential_saved: Boolean(profile.credential_saved || savedPassword),
         password: savedPassword,
@@ -170,10 +187,37 @@
   }
 
   function listFields(list, kind) {
+    const fallbackIcon = kind === 'agents' ? '✳' : '📁';
     return (list || []).map(item => ({
-      id: item.id || crypto.randomUUID().replaceAll('-', ''), name: item.name, icon: item.icon || '✳',
+      id: item.id || crypto.randomUUID().replaceAll('-', ''), name: item.name, icon: item.icon || fallbackIcon,
       ...(kind === 'agents' ? {command: item.command} : {path: item.path}),
     }));
+  }
+
+  async function putList(id, kind, items) {
+    const path = '/' + kind + '/' + encodeURIComponent(id);
+    let base = revisions.get(id)?.[kind];
+    if (!Number.isInteger(base)) {
+      const remote = await request(path);
+      if (!remote.configured) {
+        base = 0;
+      } else {
+        const keyProp = kind === 'workspaces' ? 'path' : 'id';
+        const remoteKeys = new Set((remote[kind] || []).map(item => item[keyProp]).filter(Boolean));
+        const localKeys = new Set((items || []).map(item => item[keyProp]).filter(Boolean));
+        base = [...remoteKeys].every(itemKey => localKeys.has(itemKey)) ? remote.revision : 0;
+      }
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const result = await request(path, 'PUT', {base_revision: base, [kind]: listFields(items, kind)});
+        revisions.set(id, {...revisions.get(id), [kind]: result.revision});
+        return result;
+      } catch (error) {
+        if (error.status !== 409 || !Number.isInteger(error.revision) || attempt === 2) throw error;
+        base = error.revision;
+      }
+    }
   }
 
   function save(message) {
@@ -197,10 +241,9 @@
         const id = canonical(host.id);
         for (const [kind, key] of [['agents', 'agents'], ['workspaces', 'directories']]) {
           if (!changed(old?.[key] || [], host[key] || [])) continue;
-          const path = '/' + kind + '/' + encodeURIComponent(id);
-          const base = revisions.get(id)?.[kind] ?? (await request(path)).revision;
-          const result = await request(path, 'PUT', {base_revision: base, [kind]: listFields(host[key], kind)});
-          revisions.set(id, {...revisions.get(id), [kind]: result.revision});
+          dirtyLists[kind].add(id);
+          await putList(id, kind, host[key]);
+          dirtyLists[kind].delete(id);
           remoteChanged = true;
         }
       }
@@ -435,37 +478,102 @@
 
   function jarvisEndpoint(value) {
     let endpoint;
-    try { endpoint = new URL(value); } catch { throw new Error('请填写 Chat Completions API 地址。'); }
+    try { endpoint = new URL(String(value || '').trim()); } catch { throw new Error('请填写 Chat Completions API 地址。'); }
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
     if (endpoint.username || endpoint.password || endpoint.hash ||
         (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local))) {
       throw new Error('请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。');
     }
     const cleanPath = endpoint.pathname.replace(/\/+$/, '');
-    if (!cleanPath) endpoint.pathname = '/v1/chat/completions';
-    else if (/\/v\d+$/i.test(cleanPath)) endpoint.pathname = `${cleanPath}/chat/completions`;
+    if (/\/chat\/completions$/i.test(cleanPath)) {
+      endpoint.pathname = cleanPath;
+    } else if (!cleanPath) {
+      endpoint.pathname = endpoint.hostname.toLowerCase() === 'api.deepseek.com'
+        ? '/chat/completions'
+        : '/v1/chat/completions';
+    } else {
+      endpoint.pathname = `${cleanPath}/chat/completions`;
+    }
     return endpoint.href;
+  }
+
+  function jarvisEndpointsEquivalent(first, second) {
+    if (!first || !second) return false;
+    try {
+      const a = new URL(jarvisEndpoint(first));
+      const b = new URL(jarvisEndpoint(second));
+      if (a.href === b.href) return true;
+      if (a.hostname.toLowerCase() === 'api.deepseek.com'
+          && a.protocol === b.protocol && a.port === b.port && a.search === b.search) {
+        const ap = a.pathname.replace(/\/+$/, '');
+        const bp = b.pathname.replace(/\/+$/, '');
+        return (ap === '/chat/completions' || ap === '/v1/chat/completions')
+          && (bp === '/chat/completions' || bp === '/v1/chat/completions');
+      }
+    } catch {}
+    return false;
+  }
+
+  function buildJarvisApiPayload(endpointUrl, model, messages, includeCompat = true) {
+    const payload = {model, messages, stream: false};
+    if (includeCompat) {
+      payload.response_format = {type: 'json_object'};
+      let host = '';
+      try { host = new URL(endpointUrl).hostname.toLowerCase(); } catch {}
+      if (host === 'api.deepseek.com') {
+        payload.thinking = {type: 'disabled'};
+      } else if (host.includes('siliconflow')) {
+        payload.enable_thinking = false;
+      }
+    }
+    return payload;
+  }
+
+  function shouldRetryJarvisWithoutCompat(status, detail) {
+    if (status !== 400 && status !== 422) return false;
+    const lowered = String(detail || '').toLowerCase();
+    return ['response_format', 'json_object', 'thinking', 'enable_thinking',
+      'unsupported', 'not support', 'unrecognized', 'unknown', 'extra', 'additional']
+      .some(token => lowered.includes(token));
+  }
+
+  function extractJarvisApiContent(data) {
+    const message = data?.choices?.[0]?.message;
+    if (!message || typeof message !== 'object') throw new Error('模型 API 响应格式无效。');
+    let content = message.content;
+    if (Array.isArray(content)) {
+      content = content.filter(part => part && typeof part.text === 'string').map(part => part.text).join('');
+    }
+    if (typeof content === 'string' && content.trim()) return content;
+    if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      return JSON.stringify({tool_calls: message.tool_calls});
+    }
+    throw new Error('模型 API 回复为空。');
   }
 
   async function jarvis(message) {
     try {
       if (!account) throw new Error('请先登录。');
       const storageKey = 'rdt-web-jarvis:' + account.username;
+      const keyStorage = 'rdt-web-jarvis-key:' + account.username;
       let settings = JSON.parse(localStorage.getItem(storageKey) || '{"mode":"cli"}');
-      let result = settings;
+      let result = {...settings, has_key: Boolean(jarvisKey)};
       if (message.action === 'jarvis-save-settings') {
         const {mode, endpoint, model, key} = message.settings;
         if (!['cli', 'api'].includes(mode)) throw new Error('请选择 CLI 或 API 驱动。');
-        const next = {mode, endpoint: endpoint.trim(), model: model.trim()};
-        let prevNormalized = settings.endpoint || '';
-        try { if (prevNormalized) prevNormalized = jarvisEndpoint(prevNormalized); } catch {}
+        const next = {mode, endpoint: String(endpoint || '').trim(), model: String(model || '').trim()};
         if (mode === 'api') {
-          next.endpoint = jarvisEndpoint(next.endpoint);
+          jarvisEndpoint(next.endpoint);
           if (!next.model) throw new Error('请填写 API 模型名称。');
         }
+        const trimmedKey = String(key || '').trim();
+        jarvisKey = trimmedKey || (jarvisEndpointsEquivalent(next.endpoint, settings.endpoint) ? jarvisKey : '');
         localStorage.setItem(storageKey, JSON.stringify(next));
-        jarvisKey = key.trim() || (next.endpoint === prevNormalized ? jarvisKey : '');
-        result = next;
+        try {
+          if (jarvisKey) sessionStorage.setItem(keyStorage, jarvisKey);
+          else sessionStorage.removeItem(keyStorage);
+        } catch {}
+        result = {...next, has_key: Boolean(jarvisKey)};
       }
       if (message.action === 'jarvis-complete') {
         if (settings.mode === 'cli') {
@@ -474,23 +582,45 @@
           const endpoint = jarvisEndpoint(settings.endpoint);
           const headers = {'Content-Type': 'application/json'};
           if (jarvisKey) headers.Authorization = 'Bearer ' + jarvisKey;
-          let response;
-          try {
-            response = await fetch(endpoint, {method: 'POST', headers, credentials: 'omit', redirect: 'error',
-              cache: 'no-store', signal: AbortSignal.timeout(90000),
-              body: JSON.stringify({model: settings.model, messages: message.messages})});
-          } catch {
-            throw new Error('模型 API 连接失败。请确认服务可访问，且允许本站 Origin 的 CORS 请求。');
-          }
-          if (!response.ok) {
-            let detail = '';
+          let completed = null;
+          let corsBlocked = false;
+          for (const includeCompat of [true, false]) {
+            let response;
             try {
-              const errMsg = (await response.json())?.error?.message;
-              if (typeof errMsg === 'string' && errMsg.trim()) detail = '：' + errMsg.trim().slice(0, 160);
-            } catch {}
-            throw new Error(`模型 API 返回 HTTP ${response.status}${detail}。`);
+              response = await fetch(endpoint, {method: 'POST', headers, credentials: 'omit', redirect: 'error',
+                cache: 'no-store', signal: AbortSignal.timeout(90000),
+                body: JSON.stringify(buildJarvisApiPayload(endpoint, settings.model, message.messages, includeCompat))});
+            } catch {
+              corsBlocked = true;
+              break;
+            }
+            if (!response.ok) {
+              let detail = '';
+              try {
+                const errMsg = (await response.json())?.error?.message;
+                if (typeof errMsg === 'string' && errMsg.trim()) detail = '：' + errMsg.trim().slice(0, 160);
+              } catch {}
+              if (includeCompat && shouldRetryJarvisWithoutCompat(response.status, detail)) continue;
+              const keyHint = response.status === 401 && !jarvisKey ? '（当前网页会话未设置 API Key，请在 Jarvis 模型设置中填写）' : '';
+              throw new Error(`模型 API 返回 HTTP ${response.status}${detail}。${keyHint}`);
+            }
+            let jsonBody;
+            try { jsonBody = await response.json(); }
+            catch { throw new Error('模型 API 响应格式无效。'); }
+            completed = extractJarvisApiContent(jsonBody);
+            break;
           }
-          result = (await response.json())?.choices?.[0]?.message?.content;
+          if (corsBlocked) {
+            if (endpoint.startsWith('https://')) {
+              ({result} = await web('jarvis-api-complete', {
+                endpoint, model: settings.model, key: jarvisKey, messages: message.messages,
+              }));
+            } else {
+              throw new Error('模型 API 连接失败。请确认服务可访问，且允许本站 Origin 的 CORS 请求。');
+            }
+          } else {
+            result = completed;
+          }
         }
       }
       emit('jarvis-result', {id: message.id, result});
@@ -528,6 +658,7 @@
         if (message.mode === 'logout') {
           try {
             await web('logout', {});
+            try { sessionStorage.removeItem('rdt-web-jarvis-key:' + account.username); } catch {}
             sessionStorage.removeItem(authKey);
             location.reload();
           } catch (error) {
