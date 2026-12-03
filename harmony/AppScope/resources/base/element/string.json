@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "app_name", "value": "Remote Dev Terminal" },
+    { "name": "EntryAbility_desc", "value": "Remote development terminal" },
+    { "name": "EntryAbility_label", "value": "Remote Dev Terminal" },
+    { "name": "module_desc", "value": "Remote development tools for HarmonyOS" }
+  ]
+}

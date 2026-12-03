@@ -1,0 +1,11 @@
+{
+  "modelVersion": "5.0.1",
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Remote Dev Terminal HarmonyOS entry module",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {},
+  "devDependencies": {}
+}

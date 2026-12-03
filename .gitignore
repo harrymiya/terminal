@@ -3,6 +3,9 @@
 .kotlin/
 **/.kotlin/
 **/build/
+**/.hvigor/
+**/oh_modules/
+*.hap
 local.properties
 **/local.properties
 dist/*.apk

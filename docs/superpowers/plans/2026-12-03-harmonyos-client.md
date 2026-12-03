@@ -6,7 +6,7 @@
 
 **Architecture:** ArkTS/ArkUI Stage application with a shared domain, persistence, and sync layer; C++ N-API modules provide SSH PTY/SFTP and native offline speech integration. A TypeScript terminal state model and ArkUI Canvas renderer preserve Android terminal behavior. The existing backend `/v1` protocol remains the source for cross-device account and session data.
 
-**Tech Stack:** HarmonyOS SDK API 26.0.0; ArkTS, ArkUI Stage, Hvigor, ohpm; C++17 N-API; libssh2 1.11.1 with OpenSSL 3.5.10; sherpa-onnx 2.0.2 HarmonyOS integration; HarmonyOS Preferences/RelationalStore and Universal Keystore Kit.
+**Tech Stack:** DevEco Studio 26.0.1.450 with HarmonyOS SDK package 26.0.1.130 (compile/target 26.0.1, compatible floor 26.0.0 for HarmonyOS 7.0); ArkTS, ArkUI Stage, Hvigor, ohpm; C++17 N-API; libssh2 1.11.1 with OpenSSL 3.5.10; sherpa-onnx 2.0.2 HarmonyOS integration; HarmonyOS Preferences/RelationalStore and Universal Keystore Kit.
 
 **Spec:** `docs/superpowers/specs/2026-12-03-harmonyos-client-design.md`
 
@@ -36,23 +36,23 @@
 ### Task 1: Toolchain and Stage application scaffold
 
 **Files:**
-- Create: `harmony/AppScope/app.json5`
-- Create: `harmony/build-profile.json5`, `harmony/hvigorfile.ts`, `harmony/oh-package.json5`
+- Create: `harmony/AppScope/app.json5`, `harmony/AppScope/resources/base/element/string.json`, `harmony/AppScope/resources/base/media/app_icon.svg`
+- Create: `harmony/build-profile.json5`, `harmony/hvigorfile.ts`, `harmony/oh-package.json5`, `harmony/hvigor/hvigor-config.json5`
 - Create: `harmony/entry/build-profile.json5`, `harmony/entry/hvigorfile.ts`, `harmony/entry/oh-package.json5`
 - Create: `harmony/entry/src/main/module.json5`
 - Create: `harmony/entry/src/main/ets/entryability/EntryAbility.ets`
 - Create: `harmony/entry/src/main/ets/pages/Index.ets`
-- Create: `harmony/entry/src/main/resources/base/profile/main_pages.json`
+- Create: `harmony/entry/src/main/resources/base/profile/main_pages.json`, `harmony/entry/src/main/resources/base/element/color.json`
 - Create: `harmony/README.md`
 
 **Interfaces:**
 - Produces: bundle id `dev.remote.terminal.harmony`; module `entry`; product `default`; API floor 26.0.0.
-- Consumes: the official DevEco Studio 26.0.0 / HarmonyOS SDK 26 toolchain.
+- Consumes: the official DevEco Studio 26.0.1.450 / HarmonyOS SDK package 26.0.1.130 toolchain; compile target 26.0.1 and compatible floor 26.0.0.
 
-- [ ] Check available disk space and official DevEco/SDK locations; install or configure the official API 26 toolchain if available. If Huawei sign-in blocks the installer, stop and ask for that sign-in rather than using a third-party SDK mirror.
-- [ ] Create the Stage project and one `UIAbility`; `Index.ets` renders the app shell and route container without Android or WebView dependencies.
-- [ ] Run `ohpm install` from `harmony/` and build with `hvigorw.bat assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon`.
-- [ ] Confirm the command produces `harmony/entry/build/default/outputs/default/entry-default-signed.hap`; commit and push the scaffold.
+- [x] Check available disk space and official DevEco/SDK locations; install DevEco Studio 26.0.1.450 and its bundled SDK package 26.0.1.130. Set `DEVECO_SDK_HOME` to the parent `sdk` directory containing `default/`.
+- [x] Create the Stage project and one `UIAbility`; `Index.ets` renders the app shell and route container without Android or WebView dependencies.
+- [x] Run `ohpm install` from `harmony/` and build with the DevEco-bundled `hvigorw.bat assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon`.
+- [x] Confirm the command produces `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`. Local debug signing is deferred to Task 11 because no signing profile is configured. Commit and push the scaffold.
 
 ### Task 2: Domain models and account-scoped local storage
 
