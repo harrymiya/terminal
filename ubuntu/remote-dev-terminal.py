@@ -20,7 +20,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
-from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, DEFAULT_AGENTS
+from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
 from core import tmux_install_argv
 from core import activate_config_profile
 from version import VERSION
@@ -1264,6 +1264,7 @@ class App(Gtk.Window):
         self.workspace_dirty = set()
         self.workspace_sync_in_flight = set()
         self.dirty_host_profiles = set()
+        self.dirty_host_credentials = set()
         self.host_profile_sync_pending = False
         self.refresh_sessions_after_host_profiles = False
         self.sync_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-sync")
@@ -1283,6 +1284,7 @@ class App(Gtk.Window):
         self.data.setdefault("offline_mode", False)
         self.data.setdefault("sync_interval_seconds", 5)
         self.dirty_host_profiles = set(self.data.get("dirty_host_profiles", []))
+        self.dirty_host_credentials = set(self.data.get("dirty_host_credentials", []))
         self.workspace_dirty = set(self.data.get("dirty_workspaces", []))
         self.tiled = self.data.get("tiled", True)
         self.scale = self.data.get("ui_scale", 100)
@@ -4082,6 +4084,11 @@ class App(Gtk.Window):
             password_entry = Gtk.Entry()
             password_entry.set_hexpand(True)
             password_entry.set_visibility(False)
+            saved_password = load_host_password(old["credential_id"]) if old.get("credential_id") else ""
+            if saved_password:
+                password_entry.set_text(saved_password)
+            password_entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "view-reveal-symbolic")
+            password_entry.connect("icon-press", lambda entry, *_: entry.set_visibility(not entry.get_visibility()))
             password_entry.set_placeholder_text("留空保留已保存密码" if old.get("credential_id") else "可留空，使用密钥或连接时输入")
             grid.attach(password_entry, 1, row, 1, 1)
             save_password = Gtk.CheckButton(label="保存 SSH 密码")
@@ -4132,16 +4139,25 @@ class App(Gtk.Window):
                     if old.get("_sync_fingerprint"):
                         values["_sync_fingerprint"] = old["_sync_fingerprint"]
                     credential_id = old.get("credential_id")
+                    previous_password = load_host_password(credential_id) if credential_id else ""
                     password = password_entry.get_text()
+                    credential_changed = False
                     if not save_password.get_active():
                         if credential_id:
                             clear_host_password(credential_id)
+                            credential_changed = True
+                        elif old:
+                            credential_changed = True
                         credential_id = None
-                    elif password:
+                    elif password and password != previous_password:
                         credential_id = credential_id or uuid.uuid4().hex
                         save_host_password(credential_id, password)
+                        credential_changed = True
                     if credential_id:
                         values["credential_id"] = credential_id
+                    if credential_changed:
+                        self.dirty_host_credentials.add(values["id"])
+                        self.data["dirty_host_credentials"] = sorted(self.dirty_host_credentials)
                 if kind == "directories" and not values["path"].startswith("/"):
                     raise ValueError("请填写远端绝对路径")
             except (ValueError, RuntimeError) as exc:
@@ -4505,6 +4521,7 @@ class App(Gtk.Window):
         self.data["hosts"] = with_single_local_host(self.data.get("hosts", []), self.local_host)
         self.active_host_id = self.data.get("default_host_id")
         self.dirty_host_profiles = set(self.data.get("dirty_host_profiles", []))
+        self.dirty_host_credentials = set(self.data.get("dirty_host_credentials", []))
         self.workspace_dirty = set(self.data.get("dirty_workspaces", []))
         self.apply_theme()
         self.refresh()
@@ -4885,6 +4902,7 @@ class App(Gtk.Window):
         except ValueError:
             return
         host_id = payload["id"]
+        credential_id = host.get("credential_id")
         self.dirty_host_profiles.add(host_id)
         self.persist_dirty_host_profiles()
         def worker():
@@ -4892,6 +4910,14 @@ class App(Gtk.Window):
                 response = sync_data_request(self.data, "PUT", "/v1/hosts/" + host_id, payload)
                 canonical_id = response.get("host", {}).get("id", host_id)
                 self.dirty_host_profiles.discard(host_id)
+                if canonical_id in self.dirty_host_credentials or host_id in self.dirty_host_credentials or credential_id:
+                    local_pw = load_host_password(credential_id) if credential_id else ""
+                    try:
+                        push_synced_host_password(self.data, canonical_id, local_pw)
+                        self.dirty_host_credentials.discard(host_id)
+                        self.dirty_host_credentials.discard(canonical_id)
+                    except Exception:
+                        pass
                 GLib.idle_add(self.persist_dirty_host_profiles)
                 if canonical_id != host_id:
                     GLib.idle_add(self.remap_host_id, host_id, canonical_id)
@@ -4900,6 +4926,8 @@ class App(Gtk.Window):
 
     def persist_dirty_host_profiles(self):
         self.data["dirty_host_profiles"] = sorted(self.dirty_host_profiles)
+        if hasattr(self, "dirty_host_credentials"):
+            self.data["dirty_host_credentials"] = sorted(self.dirty_host_credentials)
         self.persist()
         return False
 
@@ -4922,6 +4950,10 @@ class App(Gtk.Window):
         if old_id in self.dirty_host_profiles:
             self.dirty_host_profiles.discard(old_id)
             self.dirty_host_profiles.add(canonical_id)
+        dirty_creds = getattr(self, "dirty_host_credentials", None)
+        if dirty_creds is not None and old_id in dirty_creds:
+            dirty_creds.discard(old_id)
+            dirty_creds.add(canonical_id)
         for entry in self.data.get("pending_session_sync", []):
             if entry.get("host_id") == str(old_id):
                 entry["host_id"] = str(canonical_id)
@@ -4945,6 +4977,7 @@ class App(Gtk.Window):
             remapped_ids = {}
             try:
                 remote = sync_data_request(config, "GET", "/v1/hosts").get("hosts", [])
+                server_passwords = fetch_synced_host_passwords(config)
                 active = [item for item in remote if not item.get("deleted")]
                 deleted = [item for item in remote if item.get("deleted")]
                 matched = set()
@@ -5018,6 +5051,28 @@ class App(Gtk.Window):
                     seen_ids.add(host.get("id"))
                     unique.append(host)
                 result = unique
+                for synced_host in result:
+                    host_id = synced_host.get("id")
+                    if not host_id:
+                        continue
+                    source_id = next((old_id for old_id, new_id in remapped_ids.items() if new_id == host_id), host_id)
+                    local_pw = load_host_password(synced_host.get("credential_id")) if synced_host.get("credential_id") else ""
+                    server_pw = server_passwords.get(host_id, "")
+                    dirty_cred = host_id in self.dirty_host_credentials or source_id in self.dirty_host_credentials
+                    if dirty_cred or (local_pw and not server_pw):
+                        try:
+                            push_synced_host_password(config, host_id, local_pw)
+                            self.dirty_host_credentials.discard(host_id)
+                            self.dirty_host_credentials.discard(source_id)
+                        except Exception:
+                            pass
+                    elif server_pw and not local_pw:
+                        cred_id = synced_host.get("credential_id") or host_id
+                        try:
+                            save_host_password(cred_id, server_pw)
+                            synced_host["credential_id"] = cred_id
+                        except RuntimeError:
+                            pass
             except Exception as exc:
                 if getattr(exc, "code", None) == 401:
                     GLib.idle_add(self.expire_sync_token, config.get("sync_token"))
@@ -5042,12 +5097,18 @@ class App(Gtk.Window):
                         if latest is not None:
                             merged["directories"] = latest.get("directories", merged.get("directories", []))
                             merged["selected_agent"] = latest.get("selected_agent", merged.get("selected_agent", 0))
+                            if latest.get("id") in self.dirty_host_credentials:
+                                if latest.get("credential_id"):
+                                    merged["credential_id"] = latest["credential_id"]
+                                else:
+                                    merged.pop("credential_id", None)
                         reconciled.append(merged)
                     reconciled_ids = {host.get("id") for host in reconciled}
                     reconciled.extend(dict(host) for host in current_hosts
                                       if not host.get("is_local") and host.get("id") != self.local_host.get("id")
                                       and host.get("id") not in snapshot_ids and host.get("id") not in reconciled_ids)
                     self.data["dirty_host_profiles"] = sorted(self.dirty_host_profiles)
+                    self.data["dirty_host_credentials"] = sorted(self.dirty_host_credentials)
                     reconciled = with_single_local_host(reconciled, self.local_host)
                     if reconciled != current_hosts:
                         self.data["hosts"] = reconciled

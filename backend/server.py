@@ -26,6 +26,14 @@ from urllib.request import ProxyHandler, Request, build_opener
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.web_terminal import WebTerminals
+from backend.credentials import (
+    ensure_credentials_table,
+    load_all_host_credentials,
+    load_host_credential,
+    migrate_host_credential_in_tx,
+    save_host_credential,
+    saved_host_credential_ids,
+)
 
 MAX_BODY = 65536
 MAX_MEMORY_BODY = 2 * 1024 * 1024
@@ -453,6 +461,7 @@ def merge_duplicate_host_profiles(db, user_id, *args):
                 db.execute("INSERT INTO account_agents VALUES (?, ?, ?)", (user_id, canonical_id, old_agents[0]))
             for revision, agent_payload in db.execute("SELECT revision, payload FROM agent_history WHERE user_id=? AND host_id=?", (user_id, duplicate_id)).fetchall():
                 db.execute("INSERT OR IGNORE INTO agent_history VALUES (?, ?, ?, ?)", (user_id, canonical_id, revision, agent_payload))
+            migrate_host_credential_in_tx(db, user_id, duplicate_id, canonical_id)
             duplicate["canonical_id"] = canonical_id
             db.execute("UPDATE account_hosts SET payload=?, deleted=1 WHERE user_id=? AND host_id=?", (json.dumps(duplicate, ensure_ascii=False), user_id, duplicate_id))
 
@@ -527,6 +536,7 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
         db.execute("CREATE TABLE IF NOT EXISTS agent_history (user_id INTEGER NOT NULL, host_id TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id, host_id, revision))")
         db.execute("CREATE TABLE IF NOT EXISTS account_host_state (user_id INTEGER NOT NULL, host_id TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id, host_id))")
         db.execute("CREATE TABLE IF NOT EXISTS account_hosts (user_id INTEGER NOT NULL, host_id TEXT NOT NULL, payload TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, host_id))")
+        ensure_credentials_table(db)
         db.execute("CREATE TABLE IF NOT EXISTS account_operation_logs (user_id INTEGER NOT NULL, id TEXT NOT NULL, created_at INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id, id))")
         db.execute("CREATE TABLE IF NOT EXISTS jarvis_short_memories (user_id INTEGER NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL, category TEXT NOT NULL, importance INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_recalled_at INTEGER NOT NULL DEFAULT 0, recall_count INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'jarvis', PRIMARY KEY(user_id, id))")
         db.execute("CREATE INDEX IF NOT EXISTS idx_jarvis_short_memories_user_rank ON jarvis_short_memories(user_id, importance DESC, updated_at DESC)")
@@ -802,7 +812,17 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                     db.execute("BEGIN IMMEDIATE")
                     merge_duplicate_host_profiles(db, self.user_id)
                     rows = db.execute("SELECT payload, deleted FROM account_hosts WHERE user_id = ? ORDER BY rowid", (self.user_id,)).fetchall()
-                return self.reply(200, {"hosts": [{**json.loads(payload), "deleted": bool(deleted)} for payload, deleted in rows]})
+                saved_ids = saved_host_credential_ids(database, self.user_id)
+                hosts = []
+                for payload, deleted in rows:
+                    item = json.loads(payload)
+                    item["deleted"] = bool(deleted)
+                    item["credential_saved"] = (not deleted) and (item.get("id") in saved_ids)
+                    hosts.append(item)
+                return self.reply(200, {"hosts": hosts})
+            if urlsplit(self.path).path == "/v1/hosts/ssh-passwords":
+                if not self.authorized(): return
+                return self.reply(200, {"passwords": load_all_host_credentials(database, self.user_id)})
             if urlsplit(self.path).path == "/v1/admin/users":
                 if not self.admin_authorized(): return
                 with sqlite3.connect(database) as db:
@@ -1044,7 +1064,7 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                         "username": username,
                         "endpoints": endpoints,
                         "preferred_endpoint": 0,
-                        "password": reader_credential_for(self.user_id),
+                        "password": reader_credential_for(self.user_id) or load_host_credential(database, self.user_id, host_id),
                         "control_path": os.path.join(tempfile.gettempdir(), "rdt-" + secrets.token_hex(12)),
                         "expires_at": now + READER_CONNECTION_TTL,
                         "io_lock": threading.Lock(),
@@ -1315,6 +1335,27 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                 with sqlite3.connect(database) as db:
                     db.execute("UPDATE users SET theme = ? WHERE id = ?", (theme, self.user_id))
                 return self.reply(200, {"theme": theme})
+            if path.startswith("/v1/hosts/") and path.endswith("/ssh-password") and path.count("/") == 4:
+                host_id = path.removeprefix("/v1/hosts/").removesuffix("/ssh-password")
+                if not host_id or len(host_id) > 256:
+                    return self.reply(404, {"error": "invalid host id"})
+                try:
+                    length = int(self.headers.get("Content-Length", "-1"))
+                    if length < 0 or length > 8192: raise ValueError()
+                    data = json.loads(self.rfile.read(length))
+                    password = data.get("password", "") if isinstance(data, dict) else None
+                    if not isinstance(password, str) or len(password) > 1024 or "\x00" in password:
+                        raise ValueError()
+                except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                    return self.reply(400, {"error": "invalid host ssh password"})
+                with sqlite3.connect(database) as db:
+                    row = db.execute("SELECT 1 FROM account_hosts WHERE user_id=? AND host_id=? AND deleted=0", (self.user_id, host_id)).fetchone()
+                if not row:
+                    return self.reply(404, {"error": "host not found"})
+                save_host_credential(database, self.user_id, host_id, password)
+                if web_terminals:
+                    web_terminals.set_cached_password(self.user_id, host_id, password)
+                return self.reply(200, {"host_id": host_id, "saved": bool(password)})
             if path.startswith("/v1/hosts/") and path.count("/") == 3:
                 host_id = path.removeprefix("/v1/hosts/")
                 try:
@@ -1401,6 +1442,7 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                         if old_state: db.execute("INSERT OR IGNORE INTO account_host_state VALUES (?, ?, ?, ?)", (self.user_id, host_id, old_state[0], old_state[1]))
                         db.execute("INSERT OR IGNORE INTO account_sessions(user_id, host_id, username, id, payload) SELECT user_id, ?, username, id, payload FROM account_sessions WHERE user_id=? AND host_id=?", (host_id, self.user_id, old_id))
                         db.execute("DELETE FROM account_sessions WHERE user_id=? AND host_id=?", (self.user_id, old_id))
+                        migrate_host_credential_in_tx(db, self.user_id, old_id, host_id)
                     for duplicate_id in duplicate_host_ids:
                         row = db.execute("SELECT payload FROM account_hosts WHERE user_id=? AND host_id=?", (self.user_id, duplicate_id)).fetchone()
                         if row:
@@ -1629,7 +1671,7 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                     if not row: return self.reply(404, {"error": "user not found"})
                     if row[0] and db.execute("SELECT COUNT(*) FROM users WHERE is_admin = 1").fetchone()[0] <= 1:
                         return self.reply(400, {"error": "at least one administrator is required"})
-                    for table in ("auth_tokens", "account_sessions", "account_workspaces", "workspace_history", "account_agents", "agent_history", "account_host_state", "account_hosts", "account_operation_logs", "jarvis_short_memories", "jarvis_memory_turns", "jarvis_memory_recalls", "jarvis_memory_namespaces"):
+                    for table in ("auth_tokens", "account_sessions", "account_workspaces", "workspace_history", "account_agents", "agent_history", "account_host_state", "account_hosts", "account_host_credentials", "account_operation_logs", "jarvis_short_memories", "jarvis_memory_turns", "jarvis_memory_recalls", "jarvis_memory_namespaces"):
                         db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
                     db.execute("DELETE FROM users WHERE id = ?", (user_id,))
                 if web_terminals:
@@ -1640,6 +1682,9 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                 host_id = path.removeprefix("/v1/hosts/")
                 with sqlite3.connect(database) as db:
                     db.execute("UPDATE account_hosts SET deleted=1 WHERE user_id=? AND host_id=?", (self.user_id, host_id))
+                    db.execute("DELETE FROM account_host_credentials WHERE user_id=? AND host_id=?", (self.user_id, host_id))
+                if web_terminals:
+                    web_terminals.set_cached_password(self.user_id, host_id, "")
                 return self.reply(200, {"deleted": True})
             parts = path.strip("/").split("/")
             if len(parts) == 7 and parts[:2] == ["v1", "hosts"] and parts[3] == "users" and parts[5] == "sessions":

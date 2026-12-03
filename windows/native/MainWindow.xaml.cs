@@ -179,7 +179,9 @@ public partial class MainWindow : Window
             {
                 foreach (var node in hosts.OfType<JsonObject>())
                 {
-                    node["credential_saved"] = ReadHostPassword(Text(node, "credential_id"), Text(node, "username")).Length > 0;
+                    var savedPassword = ReadHostPassword(Text(node, "credential_id"), Text(node, "username"));
+                    node["credential_saved"] = savedPassword.Length > 0;
+                    node["password"] = savedPassword;
                 }
             }
             config["operation_logs"] = FilterOperationLogs(config["operation_logs"] as JsonArray, Text(config, "sync_username").Trim().ToLowerInvariant());
@@ -210,6 +212,7 @@ public partial class MainWindow : Window
             ConfigureSyncTimer();
             return;
         }
+        var dirtyCredentialHosts = StringSet(previousConfig["dirty_host_credentials"]);
         if (node["hosts"] is JsonArray hosts)
         {
             var previousHosts = (previousConfig["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
@@ -217,12 +220,14 @@ public partial class MainWindow : Window
             {
                 var previous = previousHosts.FirstOrDefault(item => Text(item, "id") == Text(host, "id"));
                 host.Remove("credential_saved");
+                host.Remove("password");
                 host.Remove("credential_id");
                 if (previous?["credential_id"] is { } reference) host["credential_id"] = reference.DeepClone();
             }
             if (message.TryGetProperty("ssh_password_change", out var change))
             {
-                var host = hosts.OfType<JsonObject>().FirstOrDefault(item => Text(item, "id") == Text(change, "host_id"))
+                var hostId = Text(change, "host_id");
+                var host = hosts.OfType<JsonObject>().FirstOrDefault(item => Text(item, "id") == hostId)
                     ?? throw new InvalidDataException("找不到要保存 SSH 密码的主机。");
                 var credentialId = Text(host, "credential_id");
                 if (credentialId.Length == 0) credentialId = Text(host, "id");
@@ -238,8 +243,10 @@ public partial class MainWindow : Window
                     CredentialStore.Write("RemoteDevTerminal:host:" + credentialId, Text(host, "username"), password);
                     host["credential_id"] = credentialId;
                 }
+                dirtyCredentialHosts.Add(hostId);
             }
         }
+        node["dirty_host_credentials"] = JsonArrayFrom(dirtyCredentialHosts);
         if (previousConfig["pending_session_sync"] is JsonArray pendingSessions)
             node["pending_session_sync"] = pendingSessions.DeepClone();
         if (previousConfig["operation_logs"] is JsonArray operationLogs)
@@ -271,6 +278,7 @@ public partial class MainWindow : Window
         ConfigureSyncTimer();
         if ((StringSet(node["dirty_workspaces"]).Count > 0
                 || StringSet(node["dirty_host_profiles"]).Count > 0
+                || StringSet(node["dirty_host_credentials"]).Count > 0
                 || StringSet(node["dirty_agent_hosts"]).Count > 0)
             && Bool(node, "auto_sync_enabled")
             && !Bool(node, "offline_mode")
@@ -907,11 +915,13 @@ public partial class MainWindow : Window
         config["sync_username"] = username;
         config["sync_is_admin"] = me.RootElement.TryGetProperty("is_admin", out var isAdmin) && isAdmin.ValueKind == JsonValueKind.True;
         var dirtyHosts = StringSet(config["dirty_host_profiles"]);
+        var dirtyCredentials = StringSet(config["dirty_host_credentials"]);
         var dirtyAgents = StringSet(config["dirty_agent_hosts"]);
         var deletedHosts = StringSet(config["deleted_host_profiles"]);
         foreach (var hostId in deletedHosts)
             await SyncRequestAsync(url + "/v1/hosts/" + Uri.EscapeDataString(hostId), "DELETE", token, null).ConfigureAwait(false);
 
+        var serverPasswords = await FetchHostPasswordsAsync(url, token).ConfigureAwait(false);
         var hostResponse = ParseObject(await SyncRequestAsync(url + "/v1/hosts", "GET", token, null).ConfigureAwait(false));
         var profiles = hostResponse["hosts"] as JsonArray ?? new JsonArray();
         var profileList = profiles.OfType<JsonObject>().ToList();
@@ -929,6 +939,7 @@ public partial class MainWindow : Window
         var originalHostIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var remappedHostIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var syncedSessionsByHost = new Dictionary<string, JsonArray>(StringComparer.OrdinalIgnoreCase);
+        var downloadedPasswords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var completedMutationIds = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var hostNode in hosts.OfType<JsonObject>())
@@ -1003,6 +1014,7 @@ public partial class MainWindow : Window
             originalHostIds.TryGetValue(hostIdNow, out var originalIdForHost);
             var hostSessions = await SyncHostSessionsAsync(host, originalIdForHost, config, url, token, account, completedMutationIds).ConfigureAwait(false);
             if (hostSessions is not null) syncedSessionsByHost[hostIdNow] = hostSessions;
+            await SyncHostCredentialAsync(url, token, host, originalIdForHost, dirtyCredentials, serverPasswords, downloadedPasswords).ConfigureAwait(false);
             mergedHosts.Add(host);
         }
 
@@ -1020,6 +1032,7 @@ public partial class MainWindow : Window
             host["directories"] = await SyncWorkspacesAsync(host, config, url, token, username).ConfigureAwait(false);
             var hostSessions = await SyncHostSessionsAsync(host, null, config, url, token, account, completedMutationIds).ConfigureAwait(false);
             if (hostSessions is not null) syncedSessionsByHost[id] = hostSessions;
+            await SyncHostCredentialAsync(url, token, host, null, dirtyCredentials, serverPasswords, downloadedPasswords).ConfigureAwait(false);
             mergedHosts.Add(host);
         }
 
@@ -1072,7 +1085,22 @@ public partial class MainWindow : Window
                 // A password can be saved or cleared while the sync requests are running.
                 host.Remove("credential_id");
                 if (local?["credential_id"] is { } reference) host["credential_id"] = reference.DeepClone();
+                var latestDirtyCreds = StringSet(latest["dirty_host_credentials"]);
+                if (downloadedPasswords.TryGetValue(id, out var serverPassword) && !latestDirtyCreds.Contains(id))
+                {
+                    var currentLocalPassword = ReadHostPassword(Text(host, "credential_id"), Text(host, "username"));
+                    if (currentLocalPassword.Length == 0 && serverPassword.Length > 0)
+                    {
+                        var credId = Text(host, "credential_id");
+                        if (credId.Length == 0) credId = id;
+                        CredentialStore.Write("RemoteDevTerminal:host:" + credId, Text(host, "username"), serverPassword);
+                        host["credential_id"] = credId;
+                    }
+                }
             }
+            var remainingDirtyCreds = StringSet(latest["dirty_host_credentials"]);
+            remainingDirtyCreds.IntersectWith(dirtyCredentials);
+            latest["dirty_host_credentials"] = JsonArrayFrom(remainingDirtyCreds);
             var filteredPending = FilterPendingSessionSync(latest["pending_session_sync"] as JsonArray, completedMutationIds, remappedHostIds);
             var latestShared = new JsonObject();
             foreach (var host in mergedHosts.OfType<JsonObject>())
@@ -1101,6 +1129,56 @@ public partial class MainWindow : Window
         }).Task.ConfigureAwait(false);
         _ = SyncOperationLogsAsync(url, token);
         return (finalSynced, remappedJson);
+    }
+
+    private static async Task<Dictionary<string, string>> FetchHostPasswordsAsync(string url, string token)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var data = ParseObject(await SyncRequestAsync(url + "/v1/hosts/ssh-passwords", "GET", token, null).ConfigureAwait(false));
+            if (data["passwords"] is JsonObject map)
+            {
+                foreach (var entry in map)
+                {
+                    if (entry.Value?.GetValue<string>() is { Length: > 0 } value)
+                        result[entry.Key] = value;
+                }
+            }
+        }
+        catch (SyncHttpException ex) when (ex.StatusCode is 404 or 405) { }
+        catch { }
+        return result;
+    }
+
+    private static async Task SyncHostCredentialAsync(string url, string token, JsonObject host, string? originalId,
+        HashSet<string> dirtyCredentials, Dictionary<string, string> serverPasswords, Dictionary<string, string> downloadedPasswords)
+    {
+        var hostId = Text(host, "id");
+        if (hostId.Length == 0) return;
+        var localPassword = ReadHostPassword(Text(host, "credential_id"), Text(host, "username"));
+        var dirty = dirtyCredentials.Contains(hostId) || (originalId is not null && dirtyCredentials.Contains(originalId));
+        serverPasswords.TryGetValue(hostId, out var serverPassword);
+        if (dirty || (localPassword.Length > 0 && string.IsNullOrEmpty(serverPassword)))
+        {
+            try
+            {
+                await SyncRequestAsync(url + "/v1/hosts/" + Uri.EscapeDataString(hostId) + "/ssh-password",
+                    "PUT", token, new { password = localPassword }).ConfigureAwait(false);
+                dirtyCredentials.Remove(hostId);
+                if (originalId is not null) dirtyCredentials.Remove(originalId);
+            }
+            catch (SyncHttpException ex) when (ex.StatusCode is 404 or 405)
+            {
+                dirtyCredentials.Remove(hostId);
+                if (originalId is not null) dirtyCredentials.Remove(originalId);
+            }
+            catch { }
+        }
+        else if (!string.IsNullOrEmpty(serverPassword) && localPassword.Length == 0)
+        {
+            downloadedPasswords[hostId] = serverPassword;
+        }
     }
 
     private static JsonArray FilterOperationLogs(JsonArray? logs, string account, int limit = 200)

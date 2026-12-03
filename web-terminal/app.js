@@ -97,6 +97,7 @@
   async function start(profile) {
     account = profile;
     jarvisKey = '';
+    passwordHosts.clear();
     try { preferences = JSON.parse(localStorage.getItem('rdt-web-prefs:' + profile.username) || '{}') || {}; }
     catch { preferences = {}; }
     config = accountConfig([]);
@@ -122,7 +123,11 @@
 
   async function synchronize({force = false, expected = version} = {}) {
     if (!account) return;
-    const [{hosts: profiles}, {theme}] = await Promise.all([request('/hosts'), request('/preferences')]);
+    const [{hosts: profiles}, {theme}, {passwords = {}}] = await Promise.all([
+      request('/hosts'),
+      request('/preferences'),
+      request('/hosts/ssh-passwords').catch(() => ({passwords: {}})),
+    ]);
     const syncedSessions = {};
     const hosts = await Promise.all(profiles.filter(host => !host.deleted).map(async profile => {
       const id = encodeURIComponent(profile.id);
@@ -132,10 +137,14 @@
       revisions.set(profile.id, {agents: agents.revision, workspaces: workspaces.revision});
       syncedSessions[profile.id] = sessions.sessions;
       const list = agents.configured ? agents.agents : defaults.map(agent => ({...agent}));
+      const savedPassword = typeof passwords[profile.id] === 'string' ? passwords[profile.id] : '';
+      if (savedPassword) passwordHosts.add(profile.id);
+      else passwordHosts.delete(profile.id);
       return {
         ...profile, directories: workspaces.workspaces, agents: list,
         selected_agent: Math.max(0, list.findIndex(agent => agent.command === profile.selected_agent_command)),
-        credential_saved: passwordHosts.has(profile.id),
+        credential_saved: Boolean(profile.credential_saved || savedPassword),
+        password: savedPassword,
       };
     }));
     lastSync = Date.now();

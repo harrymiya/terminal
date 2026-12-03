@@ -110,6 +110,59 @@ class SyncServerTest(unittest.TestCase):
             self.assertEqual(self.request("POST", "/v1/web/detach", {"channels": [channel]})[0], 200)
             self.assertEqual(self.request("GET", output + ":0")[1]["channels"][channel], {"expired": True})
 
+    def test_web_and_synced_host_ssh_passwords_persist_across_logins(self):
+        host_id = "ssh-pass-host"
+        session_id = "e" * 32
+        profile = {"id": host_id, "name": "Dev box", "lan_address": "127.0.0.1", "port": 2200, "username": "dev"}
+        self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}", profile)[0], 200)
+        self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}/users/dev/sessions/{session_id}", {
+            "id": session_id, "directory_path": "/srv/work", "directory_name": "work",
+            "agent_name": "Shell", "agent_command": "bash -l", "display_name": "Dev shell",
+        })[0], 200)
+
+        # Saving SSH password via Web endpoint persists encrypted at rest and survives logout / new login token.
+        self.assertEqual(self.request("POST", "/v1/web/password", {"host_id": host_id, "password": "ssh-pass-value"})[0], 200)
+        self.assertEqual(self.request("GET", "/v1/hosts/ssh-passwords")[1]["passwords"], {host_id: "ssh-pass-value"})
+        hosts = self.request("GET", "/v1/hosts")[1]["hosts"]
+        self.assertTrue(hosts[0]["credential_saved"])
+
+        # Encrypts at rest (plaintext never written to account_host_credentials).
+        with sync_server.sqlite3.connect(self.db) as db:
+            raw_blob = db.execute("SELECT ciphertext FROM account_host_credentials WHERE host_id=?", (host_id,)).fetchone()[0]
+        self.assertNotIn(b"ssh-pass-value", raw_blob)
+
+        # Logout invalidates current login and RAM cache, yet next login automatically restores SSH password.
+        self.assertEqual(self.request("POST", "/v1/web/logout", {})[0], 200)
+        new_login = self.request("POST", "/v1/auth/login", {
+            "username": "test-user", "password": "test-password-123",
+        }, token="")[1]
+        new_token = new_login["access_token"]
+        self.assertEqual(self.request("GET", "/v1/hosts/ssh-passwords", token=new_token)[1]["passwords"], {host_id: "ssh-pass-value"})
+
+        # WebTerminals.ssh recovers password from DB on a fresh login/process without prompting again.
+        fresh_web = sync_server.WebTerminals(str(self.db), sync_server.reader_ssh_endpoints)
+        try:
+            argv, env = fresh_web.ssh((1, b"new-token-hash"), profile, ("127.0.0.1", 2200), "true")
+            self.assertEqual(env["RDT_WEB_SSH_PASSWORD"], "ssh-pass-value")
+            self.assertIn("-l", argv)
+
+            # Other users remain strictly isolated.
+            self.assertEqual(self.request("POST", "/v1/admin/users", {"username": "bob_cred", "password": "bob-password-1"}, token=new_token)[0], 201)
+            bob_token = self.request("POST", "/v1/auth/login", {"username": "bob_cred", "password": "bob-password-1"}, token="")[1]["access_token"]
+            self.assertEqual(self.request("GET", "/v1/hosts/ssh-passwords", token=bob_token)[1]["passwords"], {})
+
+            # Desktop sync can also update/push and clear SSH passwords via PUT /v1/hosts/<id>/ssh-password.
+            self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}/ssh-password", {"password": "updated-desktop-secret"}, token=new_token)[0], 200)
+            self.assertEqual(self.request("GET", "/v1/hosts/ssh-passwords", token=new_token)[1]["passwords"], {host_id: "updated-desktop-secret"})
+            self.assertEqual(self.request("PUT", f"/v1/hosts/{host_id}/ssh-password", {"password": ""}, token=new_token)[0], 200)
+            self.assertEqual(self.request("GET", "/v1/hosts/ssh-passwords", token=new_token)[1]["passwords"], {})
+            self.assertFalse(self.request("GET", "/v1/hosts", token=new_token)[1]["hosts"][0]["credential_saved"])
+
+            with self.assertRaises(ValueError):
+                fresh_web.ssh((1, b"another-token"), profile, ("127.0.0.1", 2200), "true")
+        finally:
+            fresh_web.close()
+
     def test_kindle_reader_connects_to_shared_tmux_and_sends_input(self):
         host_id = "kindle-reader-host"
         session_id = "c" * 32

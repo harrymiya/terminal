@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from omarchy import core, host_metrics
+from backend.credentials import load_host_credential, save_host_credential
 
 if os.name == "posix":
     import fcntl
@@ -202,6 +203,17 @@ class WebTerminals:
                 self.temp = None
             self.changed.notify_all()
 
+    def set_cached_password(self, user_id, host_id, password):
+        with self.changed:
+            matching = [key for key in self.passwords if key[0] == user_id and key[2] == host_id]
+            if not password:
+                for key in matching:
+                    self.passwords.pop(key, None)
+            else:
+                expiry = time.monotonic() + IDLE_TIMEOUT
+                for key in matching:
+                    self.passwords[key] = (password, expiry)
+
     def drop_account(self, user_id, bearer=None):
         digest = hashlib.sha256(bearer.encode()).digest() if bearer else None
         with self.changed:
@@ -248,7 +260,13 @@ class WebTerminals:
             password, expiry = self.passwords.get(key, ("", 0))
             if expiry <= time.monotonic():
                 password = ""
-            if password:
+        if not password:
+            password = load_host_credential(self.database, owner[0], host["id"])
+        if password:
+            with self.changed:
+                if self.stopped.is_set():
+                    raise OSError("终端服务已停止")
+                self.passwords[key] = (password, time.monotonic() + IDLE_TIMEOUT)
                 if self.temp is None:
                     self.temp = tempfile.TemporaryDirectory(prefix="rdt-web-")
                     helper = Path(self.temp.name) / "askpass"
@@ -435,11 +453,13 @@ class WebTerminals:
         key = (*owner, host["id"])
         if action == "password":
             password = string(data, "password", 1024)
+            save_host_credential(self.database, owner[0], host["id"], password)
             with self.changed:
                 if password:
                     self.passwords[key] = (password, time.monotonic() + IDLE_TIMEOUT)
                 else:
                     self.passwords.pop(key, None)
+            self.set_cached_password(owner[0], host["id"], password)
             return {}
         if action == "connect":
             return self.connect(owner, host, data)

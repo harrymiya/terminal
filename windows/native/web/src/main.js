@@ -1121,6 +1121,25 @@ function showForm(title, fields, initial, onSave, onDelete=null) {
       label.className='check-row';
       input.checked=Boolean(initial?.[field.key]??field.value);
       label.append(input,field.label);
+    } else if (input.type==='password') {
+      input.className='input';
+      input.dataset.sensitive='true';
+      input.placeholder=field.placeholder||'';
+      input.value=initial?.[field.key]??field.value??'';
+      const wrap=document.createElement('div');
+      wrap.className='password-input-row';
+      const toggle=document.createElement('button');
+      toggle.type='button';
+      toggle.className='button quiet password-toggle';
+      toggle.textContent='显示';
+      toggle.setAttribute('aria-label', `显示或隐藏${field.label}`);
+      toggle.addEventListener('click',()=>{
+        const hidden=input.type==='password';
+        input.type=hidden?'text':'password';
+        toggle.textContent=hidden?'隐藏':'显示';
+      });
+      wrap.append(input,toggle);
+      label.append(field.label,wrap);
     } else {
       input.className='input';
       input.placeholder=field.placeholder||'';
@@ -1136,7 +1155,7 @@ function showForm(title, fields, initial, onSave, onDelete=null) {
   if (onDelete) { const del=document.createElement('button'); del.type='button'; del.className='button danger-button delete-form'; del.textContent='删除'; del.addEventListener('click',()=>{formDialog.close('delete');onDelete();}); actions.prepend(del); }
   form.onsubmit=(event)=>{
     event.preventDefault();
-    const values=Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.type==='checkbox'?v.checked:k==='path'||v.type==='password'?v.value:v.value.trim()]));
+    const values=Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.type==='checkbox'?v.checked:k==='path'||v.dataset.sensitive==='true'?v.value:v.value.trim()]));
     const error=onSave(values);
     if (error) { $('form-error').textContent=error; return; }
     formDialog.close('save');
@@ -1156,11 +1175,11 @@ function editHost(host=null) {
     {key:'external_port',label:'外网端口（填写外网地址时必填）',placeholder:'22'},
     {key:'sync_id',label:'多端同步标识（可选）',placeholder:'同一主机在各设备使用相同标识'},
     {key:'password',label:'SSH 密码',type:'password',placeholder:browserClient
-      ? (host?.credential_saved ? '已暂存，留空保留' : '使用密钥时可留空')
-      : (host?.credential_saved ? '已保存，留空保留' : '可留空，使用密钥或连接时输入')},
-    {key:'save_password',label:browserClient?'本次登录暂存 SSH 密码':'保存 SSH 密码',type:'checkbox',value:true,
-      title:browserClient?'密码暂存于服务端内存，取消勾选并保存会清除密码。':'密码加密保存在本机。取消勾选并保存会清除已保存的密码。'}
-  ],{...host,password:'',lan_address:lan.address,lan_port:lan.port||'',external_address:external.address,external_port:external.port||''},(v)=>{
+      ? (host?.credential_saved ? '已保存，可修改或留空保留' : '使用密钥时可留空')
+      : (host?.credential_saved ? '已保存，可修改或留空保留' : '可留空，使用密钥或连接时输入')},
+    {key:'save_password',label:'保存 SSH 密码',type:'checkbox',value:true,
+      title:browserClient?'密码加密保存在当前同步账号下。取消勾选并保存会清除已保存的密码。':'密码加密保存在本机。取消勾选并保存会清除已保存的密码。'}
+  ],{...host,password:host?.password||'',lan_address:lan.address,lan_port:lan.port||'',external_address:external.address,external_port:external.port||''},(v)=>{
     if (!v.name || !v.username) return '请填写名称和 SSH 用户名。';
     let endpoints;
     try { endpoints = hostEndpointFields(v); }
@@ -1168,14 +1187,23 @@ function editHost(host=null) {
     const item = host ? findHostForEdit(config.hosts, host.id) : { id:makeId(), directories:[], selected_agent:0 };
     if (!item) return '同步后主机已变更，请关闭并重新打开编辑。';
     const {password,save_password:savePassword,...profile}=v;
+    const previousPassword=host?.password||'';
     item.legacy_address ??= item.address || '';
     Object.assign(item, profile, endpoints);
     if(!host) config.hosts.push(item);
     activeHost=item.id;
     let change=null;
-    if (savePassword && password) change={host_id:item.id,password};
-    if (!savePassword && host) change={host_id:item.id,password:''};
+    if (!savePassword && host) {
+      change={host_id:item.id,password:''};
+      item.password='';
+      item.credential_saved=false;
+    } else if (savePassword && password && (!host || password !== previousPassword)) {
+      change={host_id:item.id,password};
+      item.password=password;
+      item.credential_saved=true;
+    }
     sendConfig(change);
+    if (change?.password) triggerImmediateReconnectForHost(item.id);
     render();
     return '';
   },host?()=>{if(confirm(`删除主机“${host.name}”及其工作区？`)){if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts=config.hosts.filter(x=>x.id!==host.id);if(config.default_host_id===host.id)config.default_host_id=allHosts()[0]?.id||'';activeHost=allHosts()[0]?.id||'';sendConfig();render();}}:null);
@@ -1460,6 +1488,15 @@ function onConnectionClosed(session, { code, remote_session_missing }) {
 function triggerImmediateReconnectForWaitingSessions() {
   for (const session of sessions.values()) {
     if (session.retryTimer !== null) connectSession(session, true);
+  }
+}
+
+function triggerImmediateReconnectForHost(hostId) {
+  if (!hostId) return;
+  for (const session of sessions.values()) {
+    if (session.host?.id === hostId && !session.host?.is_local && !session.connected && !session.connecting) {
+      connectSession(session, false);
+    }
   }
 }
 

@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import select
 import socket
+import urllib.error
 import urllib.request
 from urllib.parse import quote
 
@@ -318,6 +319,31 @@ def sync_data_request(config, method, path, item=None):
             return None
     with urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({})).open(req, timeout=5) as response:
         return json.load(response)
+
+
+def fetch_synced_host_passwords(config):
+    """Fetch decrypted SSH passwords stored under the sync account, or {} on older servers."""
+    try:
+        data = sync_data_request(config, "GET", "/v1/hosts/ssh-passwords")
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 405):
+            return {}
+        raise
+    passwords = data.get("passwords") if isinstance(data, dict) else None
+    return {k: v for k, v in passwords.items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(passwords, dict) else {}
+
+
+def push_synced_host_password(config, host_id, password):
+    """Push or clear one host's SSH password on the sync server, returning False only if unsupported."""
+    if not host_id:
+        return True
+    try:
+        sync_data_request(config, "PUT", "/v1/hosts/" + quote(str(host_id), safe="") + "/ssh-password", {"password": password or ""})
+        return True
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 405):
+            return False
+        raise
 
 
 def operation_log_account(config_or_entry):
