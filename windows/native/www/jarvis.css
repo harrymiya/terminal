@@ -28,10 +28,10 @@
   align-items: center;
   justify-content: space-between;
   flex: 0 0 auto;
-  min-height: 44px;
-  padding: 5px 9px 5px 15px;
-  border-bottom: 1px solid var(--line);
-  background: var(--toolbar-bg);
+  min-height: 36px;
+  padding: 4px 10px 4px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent-dark) 56%, var(--toolbar-bg)), var(--toolbar-bg));
   cursor: move;
   touch-action: none;
   user-select: none;
@@ -39,13 +39,27 @@
 
 .jarvis-header h1 {
   margin: 0;
-  font-size: 1em;
+  font-size: 0.96em;
+  font-weight: 650;
+  letter-spacing: 0.2px;
 }
 
 .jarvis-header-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.jarvis-header-actions .button {
+  min-height: 24px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+
+.jarvis-header-actions .icon-button {
+  width: 24px;
+  height: 24px;
+  font-size: 16px;
 }
 
 .jarvis-tool-trace {

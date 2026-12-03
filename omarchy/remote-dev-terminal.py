@@ -1155,6 +1155,47 @@ def build_theme_css(theme_name):
             font-size: 12px;
             font-weight: bold;
         }}
+        headerbar.jarvis-headerbar {{
+            min-height: 34px;
+            padding: 2px 10px;
+            background-image: linear-gradient(90deg, {t["accent_bg"]}, {t["toolbar_bg"]});
+            background-color: {t["toolbar_bg"]};
+            border-bottom: 1px solid {t["border"]};
+            color: {t["fg"]};
+            box-shadow: none;
+        }}
+        headerbar.jarvis-headerbar title {{
+            color: {t["fg"]};
+            font-size: 12px;
+            font-weight: bold;
+        }}
+        headerbar.jarvis-headerbar button.titlebutton {{
+            min-height: 22px;
+            min-width: 22px;
+            padding: 0 4px;
+            border-radius: 5px;
+            color: {t["control_fg"]};
+        }}
+        headerbar.jarvis-headerbar button.titlebutton:hover {{
+            background-color: {t["control_hover"]};
+            color: {t["accent"]};
+        }}
+        .jarvis-header-btn {{
+            background-image: none;
+            background-color: {t["control_bg"]};
+            border: 1px solid {t["border"]};
+            border-radius: 6px;
+            padding: 1px 10px;
+            min-height: 22px;
+            font-size: 11px;
+            color: {t["control_fg"]};
+            box-shadow: none;
+        }}
+        .jarvis-header-btn:hover {{
+            background-color: {t["control_hover"]};
+            border-color: {t["accent"]};
+            color: {t["fg"]};
+        }}
         .project-button {{
             background-image: none;
             background-color: {t["control_bg"]};

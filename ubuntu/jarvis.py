@@ -348,17 +348,20 @@ class JarvisPanel:
         header = Gtk.HeaderBar()
         header.set_title("助理Jarvis")
         header.set_show_close_button(True)
-        clear_btn = Gtk.Button(label="新对话")
+        header.get_style_context().add_class("jarvis-headerbar")
+        clear_btn = Gtk.Button(label="清空会话")
+        clear_btn.set_tooltip_text("清空当前对话与上下文")
+        clear_btn.get_style_context().add_class("jarvis-header-btn")
         clear_btn.connect("clicked", lambda *_: self.reset())
         header.pack_end(clear_btn)
-        settings_btn = Gtk.Button(label="模型设置")
-        settings_btn.connect("clicked", lambda *_: self.show_settings(self.window))
-        header.pack_end(settings_btn)
         self.window.set_titlebar(header)
         self.window.connect("delete-event", self.hide_on_close)
         app.connect("destroy", lambda *_: self.close())
         provider = Gtk.CssProvider()
         provider.load_from_data(b"""
+            headerbar.jarvis-headerbar { min-height: 34px; padding: 2px 10px; }
+            headerbar.jarvis-headerbar button.titlebutton { min-height: 22px; min-width: 22px; padding: 0 4px; }
+            .jarvis-header-btn { min-height: 22px; padding: 1px 10px; font-size: 11px; border-radius: 6px; }
             .jarvis-bubble { border-radius: 12px; padding: 8px 12px; }
             .jarvis-bubble-user { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
             .jarvis-bubble-assistant { background-color: @theme_base_color; color: @theme_text_color; border: 1px solid @borders; }
