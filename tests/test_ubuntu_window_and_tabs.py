@@ -112,7 +112,7 @@ class UbuntuWindowAndTabsTest(unittest.TestCase):
         btn_children = tab_btn.get_child().get_children()
         self.assertEqual(len(btn_children), 2)
         title_lbl, close_btn = btn_children
-        self.assertEqual(title_lbl.get_text(), "very-long-workspace-name-for-full-display · Codex")
+        self.assertEqual(title_lbl.get_text(), "A. very-long-workspace-name-for-full-display · Codex")
         self.assertEqual(title_lbl.get_ellipsize(), Pango.EllipsizeMode.END)
         self.assertTrue(title_lbl.get_single_line_mode())
         self.assertFalse(title_lbl.get_line_wrap())

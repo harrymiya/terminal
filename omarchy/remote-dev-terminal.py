@@ -149,6 +149,11 @@ def format_grouped_instance_label(item, agent=None, index=1, group_code=""):
     return f"{group_code}{index}.{session_workspace_label(item, agent)}"
 
 
+def format_single_instance_label(item, agent=None, group_code=""):
+    title = session_display_name(item, agent)
+    return f"{group_code}. {title}" if group_code else title
+
+
 def operation_log_session_name(entry):
     """Hide duplicate formatted suffixes left by older title sync behavior."""
     name = str(entry.get("session_name") or "").strip()
@@ -2484,12 +2489,12 @@ class App(Gtk.Window):
             sessions_by_agent.setdefault(key, []).append(session)
         grouped_rows = {}
         group_codes = {}
-        visible_group_order = 0
+        group_order = 0
         for session in docked:
             key = agent_keys[id(session)]
-            if len(sessions_by_agent[key]) > 1 and key not in group_codes:
-                group_codes[key] = developer_group_code(visible_group_order)
-                visible_group_order += 1
+            if key not in group_codes:
+                group_codes[key] = developer_group_code(group_order)
+                group_order += 1
 
         for session in docked:
             terminal = session["terminal"]
@@ -2498,8 +2503,8 @@ class App(Gtk.Window):
             key = agent_keys[id(session)]
             developer_sessions = sessions_by_agent[key]
             grouped = len(developer_sessions) > 1
+            group_code = group_codes[key]
             if grouped:
-                group_code = group_codes[key]
                 target_rows = grouped_rows.get(key)
                 if target_rows is None:
                     group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -2523,7 +2528,7 @@ class App(Gtk.Window):
                 display_name = format_grouped_instance_label(item, agent, group_index, group_code)
             else:
                 target_rows = self.instances_list
-                display_name = session_display_name(item, agent)
+                display_name = format_single_instance_label(item, agent, group_code)
             row = Gtk.Box(spacing=0 if grouped else 4)
             row.set_hexpand(True)
             if grouped:

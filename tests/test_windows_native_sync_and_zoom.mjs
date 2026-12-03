@@ -79,10 +79,12 @@ assert.equal(annotatedGroups.get('h1').developerHeading, 'A. Harry');
 assert.equal(annotatedGroups.get('h1').instanceLabel, 'A1.app');
 assert.equal(annotatedGroups.get('h2').instanceLabel, 'A2.修bug');
 assert.equal(annotatedGroups.get('s1').grouped, false);
-assert.equal(annotatedGroups.get('s1').instanceLabel, 'Shell · home');
-assert.equal(annotatedGroups.get('p1').developerHeading, 'B. Pro');
-assert.equal(annotatedGroups.get('p1').instanceLabel, 'B1.web');
-assert.equal(annotatedGroups.get('p2').instanceLabel, 'B2.优化样式');
+assert.equal(annotatedGroups.get('s1').groupCode, 'B');
+assert.equal(annotatedGroups.get('s1').instanceCode, 'B');
+assert.equal(annotatedGroups.get('s1').instanceLabel, 'B. Shell · home');
+assert.equal(annotatedGroups.get('p1').developerHeading, 'C. Pro');
+assert.equal(annotatedGroups.get('p1').instanceLabel, 'C1.web');
+assert.equal(annotatedGroups.get('p2').instanceLabel, 'C2.优化样式');
 
 // 2. Merge remote items with pending PUT/DELETE mutations and deduplicate by workspace
 const id1 = '1'.repeat(32);
@@ -274,7 +276,7 @@ assert.match(windowsUi, /card\.querySelector\('\.terminal-close\.minimize-sessio
 assert.match(windowsUi, /if \(viewMode === 'grid'\) actionItems\.push\(\['✎', '编辑实例名称'/);
 assert.match(windowsUi, /actionItems\.push\(\['×', '关闭终端'/);
 assert.match(windowsUi, /for \(const group of groupSessionsByDeveloper\(items\)\)/);
-assert.match(windowsUi, /name\.textContent = grouped \? formatGroupedInstanceLabel\(session, groupIndex, groupCode\) : session\.title/);
+assert.match(windowsUi, /name\.textContent = grouped \? formatGroupedInstanceLabel\(session, groupIndex, groupCode\) : formatSingleInstanceLabel\(session, groupCode\)/);
 assert.match(windowsUi, /developerName\.textContent = formatDeveloperGroupHeading/);
 assert.match(windowsUi, /term\.onTitleChange/);
 assert.match(windowsUi, /applyAgentSessionTitle\(session, title\)/);

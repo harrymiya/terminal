@@ -13,6 +13,7 @@ import {
   formatDeveloperGroupHeading,
   formatGroupedInstanceLabel,
   formatSessionTitle,
+  formatSingleInstanceLabel,
   groupSessionsByDeveloper,
   isValidSessionId,
   normalizeSessionId,
@@ -971,7 +972,7 @@ function renderInstances() {
     }
     const name = document.createElement('span');
     name.className = 'flat-list-name';
-    name.textContent = grouped ? formatGroupedInstanceLabel(session, groupIndex, groupCode) : session.title;
+    name.textContent = grouped ? formatGroupedInstanceLabel(session, groupIndex, groupCode) : formatSingleInstanceLabel(session, groupCode);
     label.append(name);
     button.append(outline, label);
     session.instanceButton = button;
@@ -1002,13 +1003,13 @@ function renderInstances() {
     row.append(button, actions);
     container.append(row);
   };
-  let visibleGroupOrder = 0;
+  let groupOrder = 0;
   for (const group of groupSessionsByDeveloper(items)) {
+    const groupCode = developerGroupCode(groupOrder++);
     if (group.sessions.length < 2) {
-      renderInstanceRow(group.sessions[0], root);
+      renderInstanceRow(group.sessions[0], root, false, 1, groupCode);
       continue;
     }
-    const groupCode = developerGroupCode(visibleGroupOrder++);
     const groupRoot = document.createElement('div');
     groupRoot.className = 'instance-developer-group';
     const heading = document.createElement('div');
@@ -1733,9 +1734,14 @@ function resolveMcpSession(a) {
   if (targetCode || query) {
     const hostFilter = a.host_id || a.host_name ? resolveMcpHost(a)[1] : null;
     const matchesHost = (s) => !hostFilter || sessionMatchesHost(s, hostFilter);
-    const codeMatch = targetCode || (/^[A-Za-z]+\d+$/.test(query) ? query.toUpperCase() : '');
+    const codeMatch = targetCode || (/^[A-Za-z]+\d*$/.test(query) ? query.toUpperCase() : '');
     if (codeMatch) {
-      const idx = list.findIndex((s) => matchesHost(s) && annotations.get(s.id)?.instanceCode === codeMatch);
+      const idx = list.findIndex((s) => {
+        if (!matchesHost(s)) return false;
+        const meta = annotations.get(s.id);
+        return meta?.instanceCode === codeMatch
+          || (!meta?.grouped && meta?.groupCode && (codeMatch === meta.groupCode || codeMatch === `${meta.groupCode}1`));
+      });
       if (idx >= 0) return [idx, list[idx]];
     }
     if (query) {
@@ -1831,7 +1837,11 @@ function buildAppStateSnapshot() {
     sync_url: config.sync_url || '',
     sync_username: config.sync_username || '',
     current_host_index: allHosts().findIndex(h => h.id === activeHost),
+    current_host_id: activeHost,
+    current_host_name: currentHost()?.name || '',
     current_agent_index: currentHost()?.selected_agent || 0,
+    current_agent_name: currentAgent()?.name || '',
+    default_agents: (config.agents || []).map((agent, idx) => ({ index: idx, name: agent.name, command: agent.command })),
     hosts: allHosts().map((h, index) => {
       const metrics = metricsByHost.get(h.id);
       return {

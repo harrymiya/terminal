@@ -125,7 +125,8 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
                 self.tabs = type("Tabs", (), {"get_current_page": lambda *_: 0, "get_nth_page": lambda *_: None, "page_num": lambda *_: 0, "set_current_page": lambda *_: None})()
                 self.data = {
                     "theme": "cyberpunk",
-                    "hosts": [{"id": "h1", "name": "Dev", "username": "dev", "lan_address": "10.0.0.2", "lan_port": 22, "directories": [], "agents": [{"name": "Harry", "command": "harry"}, {"name": "Pro", "command": "pro"}]}],
+                    "agents": [{"name": "Harry", "command": "harry"}, {"name": "Solo", "command": "solo"}, {"name": "Pro", "command": "pro"}],
+                    "hosts": [{"id": "h1", "name": "Dev", "username": "dev", "lan_address": "10.0.0.2", "lan_port": 22, "directories": [{"name": "app", "path": "/app"}]}],
                     "operation_logs": [{"session_name": "修登录", "host_name": "Dev"}],
                 }
                 self.metrics_cache = {("h1", "dev"): (42.5, 18.2)}
@@ -148,6 +149,14 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
                         "host": self.data["hosts"][0],
                         "item": {"directory_name": "api", "directory_path": "/api", "agent_name": "Harry", "agent_command": "harry", "display_name": "修登录"},
                         "agent": {"name": "Harry", "command": "harry"},
+                        "state": {"connected": True, "closed": False},
+                        "terminal": FakeTerminal(False),
+                    },
+                    {
+                        "id": "s_solo",
+                        "host": self.data["hosts"][0],
+                        "item": {"directory_name": "solo-dir", "directory_path": "/solo", "agent_name": "Solo", "agent_command": "solo", "display_name": "Solo · solo-dir"},
+                        "agent": {"name": "Solo", "command": "solo"},
                         "state": {"connected": True, "closed": False},
                         "terminal": FakeTerminal(False),
                     },
@@ -176,7 +185,9 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
                 return (s.get("host") or {}).get("id") == (h or {}).get("id")
 
             def host_agents(self, h):
-                return h.get("agents", [])
+                if "agents" not in h:
+                    h["agents"] = [dict(a) for a in self.data.get("agents", [])]
+                return h["agents"]
 
             def get_size(self):
                 return (1200, 800)
@@ -215,29 +226,34 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
         deps = {"platform": "ubuntu", "version": "1.0.0"}
         state = mcp.execute_app_tool_sync(app, "get_app_state", {}, deps)
         self.assertEqual(state["hosts"][0]["metrics"], {"memory": 42.5, "cpu": 18.2})
+        self.assertEqual([a["name"] for a in state["hosts"][0]["agents"]], ["Harry", "Solo", "Pro"])
         self.assertEqual(state["sessions"][0]["developer_heading"], "A. Harry")
         self.assertEqual(state["sessions"][0]["instance_code"], "A1")
         self.assertEqual(state["sessions"][0]["instance_label"], "A1.app")
         self.assertEqual(state["sessions"][1]["instance_code"], "A2")
         self.assertEqual(state["sessions"][1]["instance_label"], "A2.修登录 · api")
-        self.assertEqual(state["sessions"][2]["developer_heading"], "B. Pro")
-        self.assertEqual(state["sessions"][2]["instance_code"], "B1")
-        self.assertEqual(state["sessions"][3]["instance_code"], "B2")
+        self.assertEqual(state["sessions"][2]["instance_code"], "B")
+        self.assertEqual(state["sessions"][2]["instance_label"], "B. Solo · solo-dir")
+        self.assertEqual(state["sessions"][3]["developer_heading"], "C. Pro")
+        self.assertEqual(state["sessions"][3]["instance_code"], "C1")
+        self.assertEqual(state["sessions"][4]["instance_code"], "C2")
 
-        # Resolve by instance_code & query & group_index
+        # Resolve by instance_code & query & group_index (including single-task B / B1)
         self.assertEqual(mcp._resolve_session(app, {"instance_code": "A2"})[1]["id"], "s2")
-        self.assertEqual(mcp._resolve_session(app, {"query": "B1"})[1]["id"], "s3")
+        self.assertEqual(mcp._resolve_session(app, {"instance_code": "B"})[1]["id"], "s_solo")
+        self.assertEqual(mcp._resolve_session(app, {"query": "B1"})[1]["id"], "s_solo")
+        self.assertEqual(mcp._resolve_session(app, {"query": "C1"})[1]["id"], "s3")
         self.assertEqual(mcp._resolve_session(app, {"group_index": 2, "agent_name": "Pro"})[1]["id"], "s4")
 
         # Rename, minimize/float, move_agent, get_operation_logs, update_settings(theme)
         mcp.execute_app_tool_sync(app, "rename_terminal", {"instance_code": "A2", "title": "新任务"}, deps)
         self.assertEqual(app.renamed[-1], ("s2", "新任务", True, "manual"))
 
-        mcp.execute_app_tool_sync(app, "set_terminal_window_state", {"instance_code": "B1", "minimized": True}, deps)
+        mcp.execute_app_tool_sync(app, "set_terminal_window_state", {"instance_code": "C1", "minimized": True}, deps)
         self.assertEqual(app.minimized, ["s3"])
 
         mcp.execute_app_tool_sync(app, "move_agent", {"agent_name": "Pro", "offset": -1}, deps)
-        self.assertEqual(app.moved_agents, [(1, -1)])
+        self.assertEqual(app.moved_agents, [(2, -1)])
 
         logs = mcp.execute_app_tool_sync(app, "get_operation_logs", {"limit": 5}, deps)
         self.assertEqual(len(logs["logs"]), 1)

@@ -517,12 +517,15 @@ def discovery_file_path():
     return os.path.join(runtime_dir, "remote-dev-terminal-mcp.json")
 
 
-def _sanitize_host(host, index):
+def _sanitize_host(host, index, resolved_agents=None):
+    agents = resolved_agents if resolved_agents is not None else host.get("agents", [])
     return {
         "index": index,
         "id": host.get("id", ""),
         "name": host.get("name", ""),
         "username": host.get("username", ""),
+        "is_local": bool(host.get("is_local", False)),
+        "hidden": bool(host.get("hidden", False)),
         "lan_address": host.get("lan_address", ""),
         "lan_port": host.get("lan_port"),
         "external_address": host.get("external_address", ""),
@@ -537,7 +540,7 @@ def _sanitize_host(host, index):
         ],
         "agents": [
             {"index": i, "name": a.get("name", ""), "command": a.get("command", "")}
-            for i, a in enumerate(host.get("agents", []))
+            for i, a in enumerate(agents)
         ],
     }
 
@@ -676,7 +679,7 @@ def _compute_session_annotations(app):
         order = 0
         for s in target_list:
             key = agent_keys[id(s)]
-            if len(by_agent[key]) > 1 and key not in group_codes:
+            if key not in group_codes:
                 group_codes[key] = _developer_group_code(order)
                 order += 1
         for s in target_list:
@@ -688,12 +691,13 @@ def _compute_session_annotations(app):
             dev_idx = group.index(s) + 1
             dev_name = str(agent.get("name") or item.get("agent_name") or agent.get("command") or item.get("agent_command") or "开发者")
             code = group_codes.get(key, "")
-            inst_code = f"{code}{dev_idx}" if grouped else ""
-            inst_label = f"{inst_code}.{_session_workspace_label(item, agent)}" if grouped else (item.get("display_name") or _session_workspace_label(item, agent))
+            inst_code = f"{code}{dev_idx}" if grouped else code
+            base_single = item.get("display_name") or _session_workspace_label(item, agent)
+            inst_label = f"{inst_code}.{_session_workspace_label(item, agent)}" if grouped else (f"{code}. {base_single}" if code else base_single)
             annotations[id(s)] = {
                 "grouped": grouped,
                 "developer_group": dev_name,
-                "developer_heading": f"{code}. {dev_name}" if grouped else dev_name,
+                "developer_heading": f"{code}. {dev_name}",
                 "group_code": code,
                 "group_index": dev_idx if grouped else None,
                 "developer_index": dev_idx,
@@ -708,10 +712,20 @@ def _session_prompt_ready(session):
     if terminal is None:
         return False
     try:
+        Vte = sys.modules.get("gi.repository.Vte")
+        if Vte is None:
+            import gi
+            gi.require_version("Vte", "2.91")
+            from gi.repository import Vte
         col, row = terminal.get_cursor_position()
-        screen = _read_vte_text(terminal, include_scrollback=False, max_lines=50)
-        lines = screen["text"].splitlines()
-        line = lines[-1] if lines else ""
+        cols = max(1, terminal.get_column_count())
+        if hasattr(terminal, "get_text_range_format"):
+            result = terminal.get_text_range_format(Vte.Format.TEXT, row, 0, row, cols - 1)
+            raw = result[0] if isinstance(result, tuple) else (result or "")
+        else:
+            result = terminal.get_text_range(row, 0, row, cols - 1, None, None)
+            raw = result[0] if isinstance(result, tuple) else (result or "")
+        line = raw.split("\n", 1)[0]
         marker = re.fullmatch(
             r"([ \t]*[›❯][ \t]*)(?:(?:Ask|Type|Send|Message|Use|输入|提问|Implement|Explain|Find|Write|Run|Refactor|Fix)\b.*)?",
             line,
@@ -749,10 +763,14 @@ def _resolve_session(app, args):
             if hasattr(app, "session_matches_host"):
                 return app.session_matches_host(s, host_filter)
             return (s.get("host") or {}).get("id") == host_filter.get("id")
-        code_match = target_code or (query.upper() if re.fullmatch(r"[A-Za-z]+\d+", query) else "")
+        code_match = target_code or (query.upper() if re.fullmatch(r"[A-Za-z]+\d*", query) else "")
         if code_match:
             for idx, s in enumerate(sessions):
-                if matches_host(s) and annotations.get(id(s), {}).get("instance_code") == code_match:
+                if not matches_host(s):
+                    continue
+                meta = annotations.get(id(s), {})
+                g_code = meta.get("group_code", "")
+                if meta.get("instance_code") == code_match or (not meta.get("grouped") and g_code and code_match in (g_code, f"{g_code}1")):
                     return idx, s
         if query:
             lower = query.lower()
@@ -970,7 +988,8 @@ def execute_app_tool_sync(app, name, args, deps):
         quota_cache = getattr(app, "quota_cache", {}) or {}
         serialized_hosts = []
         for i, h in enumerate(hosts):
-            entry = _sanitize_host(h, i)
+            resolved_agents = app.host_agents(h) if hasattr(app, "host_agents") else h.get("agents", [])
+            entry = _sanitize_host(h, i, resolved_agents=resolved_agents)
             m_key = (h.get("id") or "", h.get("username") or "")
             m_val = None
             for k, v in metrics_cache.items():
@@ -991,6 +1010,13 @@ def execute_app_tool_sync(app, name, args, deps):
                         break
                 agent_entry["quota"] = q_val
             serialized_hosts.append(entry)
+        cur_host = app.current_host() if hasattr(app, "current_host") else None
+        cur_host_agents = (app.host_agents(cur_host) if (cur_host and hasattr(app, "host_agents")) else [])
+        cur_agent_idx = app.agents.get_active()
+        cur_agent = cur_host_agents[cur_agent_idx] if 0 <= cur_agent_idx < len(cur_host_agents) else None
+        cur_dirs = (cur_host or {}).get("directories", [])
+        cur_dir_idx = app.directories.get_active()
+        cur_dir = cur_dirs[cur_dir_idx] if 0 <= cur_dir_idx < len(cur_dirs) else None
         return {
             "platform": deps["platform"],
             "version": deps["version"],
@@ -1009,8 +1035,17 @@ def execute_app_tool_sync(app, name, args, deps):
             "sync_url": app.data.get("sync_url", ""),
             "sync_username": app.data.get("sync_username", ""),
             "current_host_index": app.hosts.get_active(),
-            "current_agent_index": app.agents.get_active(),
-            "current_directory_index": app.directories.get_active(),
+            "current_host_id": (cur_host or {}).get("id", ""),
+            "current_host_name": (cur_host or {}).get("name", ""),
+            "current_agent_index": cur_agent_idx,
+            "current_agent_name": (cur_agent or {}).get("name", ""),
+            "current_directory_index": cur_dir_idx,
+            "current_directory_name": (cur_dir or {}).get("name", ""),
+            "current_directory_path": (cur_dir or {}).get("path", ""),
+            "default_agents": [
+                {"index": idx, "name": a.get("name", ""), "command": a.get("command", "")}
+                for idx, a in enumerate(app.data.get("agents", []))
+            ],
             "hosts": serialized_hosts,
             "sessions": [_serialize_session(app, i, s, annotations) for i, s in enumerate(app.sessions)],
         }
