@@ -124,10 +124,10 @@
 - Consumes: SSH byte/text callbacks from Task 4.
 - Produces: `TerminalBuffer.feed(text): void`, `resize(cols, rows): void`, `snapshot(): TerminalSnapshot`, `readScrollback(offset, limit): TerminalRow[]`; `TerminalSelection.begin(point)`, `update(point)`, `finish(): string`, `clear()`; `TerminalCanvas` renders a snapshot and emits cell coordinates.
 
-- [ ] Port Android `TerminalBuffer.kt` semantics: ANSI CSI/OSC, cursor and erase commands, alternate screen, scrollback, resize, color attributes, CJK double-width cells, and incomplete escape sequences across chunks.
-- [ ] Render cells with ArkUI Canvas using a monospace font and measured width; preserve scroll position while the viewport changes and keep buffer ownership outside the view.
-- [ ] Implement touch selection that remains after pointer release, copy/paste through Harmony clipboard, the two-row quick-key bar, IME toggle, and safe Ctrl+C: copy selected text; otherwise send byte `0x03` to the shell.
-- [ ] Build the HAP and manually verify representative ANSI/CJK output, selection persistence, copy/paste, scrolling, and Ctrl+C on phone and tablet; commit and push.
+- [x] Port Android `TerminalBuffer.kt` semantics: ANSI CSI/OSC, cursor and erase commands, alternate screen, scrollback, resize, color attributes, CJK double-width cells, and incomplete escape sequences across chunks.
+- [x] Render cells with ArkUI Canvas using a monospace font and measured width; preserve scroll position while the viewport changes and keep buffer ownership outside the view.
+- [x] Implement touch selection that remains after pointer release, copy/paste through Harmony clipboard, the two-row quick-key bar, IME toggle, and safe Ctrl+C: copy selected text; otherwise send byte `0x03` to the shell.
+- [x] Build the HAP and pass local ArkTS tests; defer manual ANSI/CJK, touch, IME, clipboard permission, scrolling, and Ctrl+C checks on phone and tablet to Task 11 because no `hdc` target is connected; commit and push.
 
 ### Task 6: Session coordinator and adaptive phone/Pad workspace
 
@@ -258,7 +258,7 @@
 ## Execution Notes
 
 - Implement inline in this Codex session, in an isolated `codex/harmonyos-client` worktree branched from the pushed design commit. The native SSH, terminal, and session interfaces are tightly coupled, so one executor will keep their contracts consistent.
-- The current machine lacks DevEco/SDK/hdc. Task 1 must resolve the official toolchain before compile verification can pass; physical-device acceptance additionally needs HarmonyOS 7 phone and tablet access.
+- DevEco Studio 26.0.1.450 and SDK 26.0.1.130 are installed and local ArkTS tests/HAP builds pass. No `hdc` target is connected, so physical-device acceptance requires HarmonyOS 7 phone and tablet access and is tracked in Task 11.
 - Official Hvigor HAP build command: `hvigorw.bat assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon` from `harmony/`.
 - Dependencies pinned at plan time: libssh2 1.11.1, OpenSSL 3.5.10, and sherpa-onnx 2.0.2. Recheck security patch versions before vendoring; keep upstream license notices in the HAP notices.
 

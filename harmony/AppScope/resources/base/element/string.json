@@ -3,6 +3,7 @@
     { "name": "app_name", "value": "Remote Dev Terminal" },
     { "name": "EntryAbility_desc", "value": "Remote development terminal" },
     { "name": "EntryAbility_label", "value": "Remote Dev Terminal" },
-    { "name": "module_desc", "value": "Remote development tools for HarmonyOS" }
+    { "name": "module_desc", "value": "Remote development tools for HarmonyOS" },
+    { "name": "read_pasteboard_reason", "value": "读取系统剪贴板，将用户复制的文字粘贴到远程终端。" }
   ]
 }
