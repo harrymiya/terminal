@@ -36,6 +36,32 @@
   flex: 0 0 auto;
 }
 
+.sidebar-brand {
+  gap: 4px;
+}
+
+.sidebar-brand .brand {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: clamp(11px, 15cqi, max(21px, calc(24px * var(--ui-scale))));
+}
+
+.sidebar-brand-actions {
+  gap: 1px;
+}
+
+.sidebar-brand-actions .button {
+  min-height: 26px;
+  padding-inline: 4px;
+  font-size: calc(12px * var(--ui-scale));
+}
+
+.sidebar-brand-actions .icon-button {
+  width: 24px;
+  height: 26px;
+}
+
 .sidebar::-webkit-scrollbar {
   width: 8px;
 }

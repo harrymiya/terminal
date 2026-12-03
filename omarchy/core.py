@@ -26,6 +26,7 @@ DEFAULT_AGENTS = [
     {"name": "Shell", "command": "bash -l", "icon": "brand:shell"},
 ]
 
+MAX_SESSIONS = 20
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024
 

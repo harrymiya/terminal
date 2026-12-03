@@ -20,7 +20,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
-from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
+from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, MAX_SESSIONS, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
 from core import tmux_install_argv
 from core import activate_config_profile
 from version import VERSION
@@ -1440,7 +1440,7 @@ class App(Gtk.Window):
         self.minimized_scroller.get_child().show()
         toolbar_middle.pack_start(self.minimized_scroller, True, True, 0)
         toolbar.pack_start(toolbar_middle, True, True, 0)
-        self.count_label = Gtk.Label(label="0 / 8")
+        self.count_label = Gtk.Label(label=f"0 / {MAX_SESSIONS}")
         self.count_label.get_style_context().add_class("subtitle")
         toolbar.pack_start(self.count_label, False, False, 0)
         self.tile_layout = self.data.get("tile_layout", "grid")
@@ -1613,6 +1613,8 @@ class App(Gtk.Window):
         for item in cached:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
+            if len(self.sessions) >= MAX_SESSIONS:
+                break
             if any(session.get("id") == item.get("id") for session in self.sessions):
                 continue
             if not item.get("directory_path") or not item.get("agent_command"):
@@ -2428,7 +2430,7 @@ class App(Gtk.Window):
         for child in self.grid.get_children():
             self.grid.remove(child)
         host_sessions = [s for s in self.sessions if self.session_matches_host(s, current_host)]
-        self.count_label.set_text(f"{len(host_sessions)} / 8")
+        self.count_label.set_text(f"{len(host_sessions)} / {MAX_SESSIONS}")
         self.update_minimized_scroller()
         self.layout_button.set_visible(self.tiled)
         self.layout_button.set_sensitive(len(docked) >= 2)
@@ -4624,7 +4626,7 @@ class App(Gtk.Window):
                                         state["closed_by_sync"] = True
                                     session.get("close_button").clicked()
                         for item in sessions:
-                            if len(self.sessions) >= 8:
+                            if len(self.sessions) >= MAX_SESSIONS:
                                 break
                             already_active = any(session.get("id") == item.get("id") for session in self.sessions)
                             if not already_active:
@@ -5642,8 +5644,8 @@ class App(Gtk.Window):
                     self.tabs.set_current_page(self.tabs.page_num(terminal))
                 terminal.grab_focus()
             return
-        if len(self.sessions) >= 8:
-            self.message("终端已达上限", "最多同时打开 8 个终端，请先关闭一个终端。")
+        if len(self.sessions) >= MAX_SESSIONS:
+            self.message("终端已达上限", f"最多同时打开 {MAX_SESSIONS} 个终端，请先关闭一个终端。")
             return
         socket_dir = tempfile.mkdtemp(prefix="rdt-")
         socket_path = os.path.join(socket_dir, "ssh")

@@ -7,6 +7,7 @@ import {
   buildSessionSyncItem,
   developerGroupCode,
   findExistingSession,
+  findExistingSyncedSession,
   formatDeveloperGroupHeading,
   formatGroupedInstanceLabel,
   formatSessionTitle,
@@ -110,9 +111,9 @@ const merged = mergeSessionSyncItems(
     },
   ],
 );
-assert.equal(merged.length, 2);
-assert.deepEqual(merged.map((x) => x.id), [id3, id4]);
-assert.equal(merged[0].display_name, 'a · renamed');
+assert.equal(merged.length, 3);
+assert.deepEqual(merged.map((x) => x.id), [id1, id3, id4]);
+assert.equal(merged[1].display_name, 'a · renamed');
 
 // 3. findExistingSession matches by id, remoteId, or (hostId, directoryPath, agentCommand)
 const localSession = {
@@ -132,6 +133,8 @@ assert.equal(
   findExistingSession([localSession], { hostId: 'host-2', directoryPath: '/proj/a', agentCommand: 'codex' }),
   null,
 );
+assert.equal(findExistingSyncedSession([localSession], { id: id3, hostId: 'host-1' }), localSession);
+assert.equal(findExistingSyncedSession([localSession], { id: id2, hostId: 'host-1' }), null);
 
 // 4. planSyncedSessionChanges opens remote sessions, updates names & host remaps, closes removed sessions after grace
 const hostCanon = { id: 'canon-host', name: 'DevBox', username: 'dev', lan_address: '10.0.0.5', lan_port: 22 };
@@ -189,6 +192,26 @@ assert.equal(plan.toOpen.length, 1);
 assert.equal(plan.toOpen[0].host.id, 'canon-host');
 assert.equal(plan.toOpen[0].item.id, id4);
 
+const parallelSessionPlan = planSyncedSessionChanges({
+  currentSessions: [{
+    id: id1,
+    remoteId: id1,
+    host: hostCanon,
+    workspace: { path: '/proj/same' },
+    agent: { command: 'codex' },
+    startedAt: now - 30_000,
+  }],
+  hosts: [hostCanon],
+  syncedHosts: {
+    'canon-host': [
+      { id: id1, directory_path: '/proj/same', directory_name: 'same', agent_name: 'Codex', agent_command: 'codex' },
+      { id: id2, directory_path: '/proj/same', directory_name: 'same', agent_name: 'Codex', agent_command: 'codex' },
+    ],
+  },
+  now,
+});
+assert.deepEqual(parallelSessionPlan.toOpen.map(({ item }) => item.id), [id2]);
+
 const manualTitlePlan = planSyncedSessionChanges({
   currentSessions: [{
     id: id1,
@@ -221,10 +244,11 @@ assert.deepEqual(manualTitlePlan.renames, [{
   titleSource: 'manual',
 }]);
 
-// 5. Respects maxSessions = 8 when closing + opening in the same sync pass
-const eightIds = Array.from({ length: 8 }, (_, idx) => String(idx + 1).repeat(32));
+// 5. Respects the 20-session cap when closing + opening in the same sync pass
+const twentyIds = Array.from({ length: 20 }, (_, idx) => String(idx + 1).repeat(32));
+const newCapacitySessionId = 'f'.repeat(32);
 const capacityPlan = planSyncedSessionChanges({
-  currentSessions: eightIds.map((sid, idx) => ({
+  currentSessions: twentyIds.map((sid, idx) => ({
     id: sid,
     remoteId: sid,
     host: hostCanon,
@@ -236,7 +260,7 @@ const capacityPlan = planSyncedSessionChanges({
   hosts: [hostCanon],
   syncedHosts: {
     'canon-host': [
-      ...eightIds.slice(1).map((sid, idx) => ({
+      ...twentyIds.slice(1).map((sid, idx) => ({
         id: sid,
         directory_path: `/proj/${idx + 1}`,
         directory_name: `${idx + 1}`,
@@ -245,7 +269,7 @@ const capacityPlan = planSyncedSessionChanges({
         display_name: `S${idx + 1}`,
       })),
       {
-        id: '9'.repeat(32),
+        id: newCapacitySessionId,
         directory_path: '/proj/new',
         directory_name: 'new',
         agent_name: 'Codex',
@@ -256,9 +280,9 @@ const capacityPlan = planSyncedSessionChanges({
   },
   now,
 });
-assert.deepEqual(capacityPlan.toClose, [eightIds[0]]);
+assert.deepEqual(capacityPlan.toClose, [twentyIds[0]]);
 assert.equal(capacityPlan.toOpen.length, 1);
-assert.equal(capacityPlan.toOpen[0].item.id, '9'.repeat(32));
+assert.equal(capacityPlan.toOpen[0].item.id, newCapacitySessionId);
 
 // 6. CSS checks for top-right zoom step buttons and floating header drag cursor
 const layoutCss = fs.readFileSync(path.join(rootDir, 'windows/native/www/layout.css'), 'utf8');

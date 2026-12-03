@@ -147,6 +147,15 @@ export function findExistingSession(sessions, { id = '', hostId = '', directoryP
   return null;
 }
 
+export function findExistingSyncedSession(sessions, { id = '', hostId = '' }) {
+  const normalizedId = normalizeSessionId(id);
+  if (!normalizedId || !hostId) return null;
+  return [...sessions].find((session) =>
+    session.host?.id === hostId &&
+    (normalizeSessionId(session.id) === normalizedId || normalizeSessionId(session.remoteId) === normalizedId),
+  ) || null;
+}
+
 export function mergeSessionSyncItems(remoteItems, mutations = []) {
   const merged = new Map();
   for (const item of remoteItems || []) {
@@ -162,16 +171,7 @@ export function mergeSessionSyncItems(remoteItems, mutations = []) {
       merged.set(id, { ...mutation.item, id });
     }
   }
-  const byWorkspace = new Map();
-  for (const item of merged.values()) {
-    const key =
-      item.directory_path && item.agent_command
-        ? `ws:${item.directory_path}\0${item.agent_command}`
-        : `id:${item.id}`;
-    if (byWorkspace.has(key)) byWorkspace.delete(key);
-    byWorkspace.set(key, item);
-  }
-  return [...byWorkspace.values()];
+  return [...merged.values()];
 }
 
 export function planSyncedSessionChanges({
@@ -181,7 +181,7 @@ export function planSyncedSessionChanges({
   remappedHosts = {},
   now = Date.now(),
   gracePeriodMs = 15_000,
-  maxSessions = 8,
+  maxSessions = 20,
 }) {
   const hostsById = new Map((hosts || []).map((host) => [host.id, host]));
   const syncedEntries = Object.entries(syncedHosts || {});
@@ -223,14 +223,10 @@ export function planSyncedSessionChanges({
     const items = syncedByHost.get(effectiveHostId);
     const remoteIds = new Set(items.map((item) => normalizeSessionId(item?.id)).filter(Boolean));
     const sessionRemoteId = normalizeSessionId(session.remoteId || session.id);
-    const matched =
-      items.find((item) => normalizeSessionId(item?.id) === sessionRemoteId) ||
-      items.find((item) => normalizeSessionId(item?.id) === normalizeSessionId(session.id)) ||
-      items.find(
-        (item) =>
-          item?.directory_path === session.workspace?.path &&
-          item?.agent_command === session.agent?.command,
-      );
+    const matched = items.find((item) =>
+      normalizeSessionId(item?.id) === sessionRemoteId ||
+      normalizeSessionId(item?.id) === normalizeSessionId(session.id),
+    );
 
     if (matched) {
       const nextRemoteId = normalizeSessionId(matched.id) || sessionRemoteId;
@@ -270,20 +266,15 @@ export function planSyncedSessionChanges({
     for (const item of items) {
       if (remainingSessions.length + toOpen.length >= maxSessions) break;
       if (!isValidSessionId(item?.id) || !item?.directory_path || !item?.agent_command) continue;
-      const existing = findExistingSession([...remainingSessions, ...toOpen.map((entry) => ({
+      const plannedSessions = [...remainingSessions, ...toOpen.map((entry) => ({
         id: normalizeSessionId(entry.item.id),
         remoteId: normalizeSessionId(entry.item.id),
         host: entry.host,
-        workspace: { path: entry.item.directory_path },
-        agent: { command: entry.item.agent_command },
-      }))], {
-        id: item.id,
-        hostId: host.id,
-        directoryPath: item.directory_path,
-        agentCommand: item.agent_command,
-      });
+      }))];
+      const sessionId = normalizeSessionId(item.id);
+      const existing = findExistingSyncedSession(plannedSessions, { id: sessionId, hostId: host.id });
       if (!existing) {
-        toOpen.push({ host, item: { ...item, id: normalizeSessionId(item.id) } });
+        toOpen.push({ host, item: { ...item, id: sessionId } });
       }
     }
   }

@@ -10,6 +10,7 @@ import {
   buildSessionSyncItem,
   developerGroupCode,
   findExistingSession,
+  findExistingSyncedSession,
   formatDeveloperGroupHeading,
   formatGroupedInstanceLabel,
   formatSessionTitle,
@@ -1358,12 +1359,7 @@ function startSession(host, workspace, agent, activate) {
 function openSyncedSession(host, item) {
   if (!host || !isValidSessionId(item?.id) || sessions.size >= MAX_SESSIONS) return null;
   const id = normalizeSessionId(item.id);
-  const existing = findExistingSession(sessions.values(), {
-    id,
-    hostId: host.id,
-    directoryPath: item.directory_path,
-    agentCommand: item.agent_command,
-  });
+  const existing = findExistingSyncedSession(sessions.values(), { id, hostId: host.id });
   if (existing) return null;
   const workspace = (host.directories || []).find((dir) => dir.path === item.directory_path) || {
     name: item.directory_name || item.directory_path,
@@ -1551,6 +1547,7 @@ function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
     syncedHosts,
     remappedHosts,
     now: Date.now(),
+    maxSessions: Math.max(0, MAX_SESSIONS - [...sessions.values()].filter((session) => session.host?.is_local).length),
   });
   for (const update of hostUpdates) {
     const session = sessions.get(update.sessionId);
