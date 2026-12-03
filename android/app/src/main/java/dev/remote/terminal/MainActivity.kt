@@ -5783,7 +5783,7 @@ private fun SessionTab(
             if (remainingSeconds > 0) {
                 Text(remainingSeconds.toString(), color = color, fontWeight = FontWeight.Bold, fontSize = 11.sp)
             }
-            if (supportsQuota) HourlyQuotaLabel(session.quota)
+            if (supportsQuota) HourlyQuotaLabel(session.quota, compact = true)
             AgentMark(session.task.agent.icon, 14.dp)
             Text(
                 sessionDisplayLabel(session.task),
@@ -5800,9 +5800,9 @@ private fun SessionTab(
 }
 
 @Composable
-private fun HourlyQuotaLabel(quota: List<QuotaWindow>?) {
+private fun HourlyQuotaLabel(quota: List<QuotaWindow>?, compact: Boolean = false) {
     val hourly = quota.hourlyQuota()
-    QuotaBattery(quotaPeriod(hourly?.minutes ?: 300), hourly?.remainingPercent)
+    QuotaBattery(quotaPeriod(hourly?.minutes ?: 300), hourly?.remainingPercent, compact = compact)
 }
 
 @Composable
@@ -5820,7 +5820,7 @@ private fun QuotaBattery(period: String, percent: Int?, compact: Boolean = false
         if (!compact) Text(period, color = Muted, fontSize = 10.sp, maxLines = 1)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(
-                modifier = Modifier.size(28.dp, 11.dp),
+                modifier = Modifier.size(19.dp, 11.dp),
                 shape = RoundedCornerShape(3.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Muted),
                 color = Ink,
