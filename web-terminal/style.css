@@ -14,6 +14,42 @@
   margin: 0;
 }
 
+.sidebar {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sidebar > * {
+  flex-shrink: 0;
+}
+
+.sidebar .flat-list,
+.sidebar .workspace-list {
+  max-height: none;
+  overflow: visible;
+}
+
+.sidebar .workspace-section {
+  min-height: 0;
+  flex: 0 0 auto;
+}
+
+.sidebar::-webkit-scrollbar {
+  width: 8px;
+}
+
+.sidebar::-webkit-scrollbar-thumb {
+  border: 2px solid var(--sidebar-bg);
+  border-radius: 8px;
+  background: var(--muted);
+}
+
+.sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 #scale-value {
   width: 4.5em;
   min-width: 0;
