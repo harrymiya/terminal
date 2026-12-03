@@ -70,6 +70,30 @@
   width: 26px;
 }
 
+.sync-setup-guide {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.sync-setup-steps {
+  margin: 5px 0 0;
+  padding-inline-start: 20px;
+}
+
+.sync-setup-steps li {
+  padding: 2px 0;
+  color: var(--muted);
+}
+
+.sync-setup-steps li.is-current {
+  color: var(--accent-fg);
+  font-weight: 650;
+}
+
+.sync-setup-steps li.is-complete::marker {
+  color: var(--accent);
+}
+
 .toolbar-left {
   display: flex;
   align-items: center;

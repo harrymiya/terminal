@@ -112,6 +112,14 @@
       <div class="settings-section-head"><div class="settings-section-title">跨设备同步与账号</div><div class="settings-section-desc">管理同步服务器地址、登录账号及自动同步策略</div></div>
       <div class="settings-grid">
         <label class="full-span">同步服务地址<input id="sync-url" class="input" type="url" placeholder="https://example.com"></label>
+        <div id="sync-setup-guide" class="info-box full-span sync-setup-guide" role="status" aria-live="polite">
+          <strong>首次配置指引</strong>
+          <ol class="sync-setup-steps">
+            <li data-sync-step="1">填写同步服务地址，点击窗口底部“保存”（设置窗口会关闭）。</li>
+            <li data-sync-step="2">重新打开设置，点击“登录”，输入同步账号和密码。</li>
+            <li data-sync-step="3">登录成功后，勾选“启用跨设备自动同步”并点击“保存”。</li>
+          </ol>
+        </div>
         <div class="settings-row full-span"><span>同步账号：<strong id="sync-account">未登录</strong><span id="sync-account-mode" class="muted small"></span></span><span><button id="sync-login" class="button" type="button">登录</button><button id="sync-logout" class="button" type="button" hidden>退出登录</button></span></div>
         <div id="sync-auth-status" class="muted small full-span" role="status" hidden></div>
         <label class="check-row"><input id="auto-sync" type="checkbox">启用跨设备自动同步</label>

@@ -193,6 +193,31 @@ function hasSyncSession(value = config) {
   return Boolean(value.sync_url && value.sync_token);
 }
 
+function renderSyncSetupGuide() {
+  const guide = $('sync-setup-guide');
+  if (!guide) return;
+  const savedUrl = normalizeSyncUrl(config.sync_url);
+  const draftUrl = normalizeSyncUrl($('sync-url')?.value);
+  const currentStep = draftUrl !== savedUrl || !savedUrl
+    ? 1
+    : !hasSyncSession()
+      ? 2
+      : !config.auto_sync_enabled
+        ? 3
+        : 0;
+  guide.hidden = currentStep === 0;
+  guide.dataset.step = String(currentStep);
+  for (const item of guide.querySelectorAll('[data-sync-step]')) {
+    const step = Number(item.dataset.syncStep);
+    const complete = currentStep === 0 || step < currentStep;
+    const current = step === currentStep;
+    item.classList.toggle('is-complete', complete);
+    item.classList.toggle('is-current', current);
+    if (current) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+  }
+}
+
 function renderSyncAccount() {
   const signedIn = hasSyncSession();
   $('sync-account').textContent = signedIn ? config.sync_username || '已登录' : '未登录';
@@ -201,6 +226,7 @@ function renderSyncAccount() {
   $('sync-logout').hidden = !signedIn;
   $('sync-login').disabled = $('sync-logout').disabled = syncAuthPending;
   $('sync-admin-users').hidden = !signedIn || !config.sync_is_admin;
+  renderSyncSetupGuide();
 }
 
 function showSyncAuthStatus(message) {
@@ -2060,7 +2086,7 @@ $('sync-login').addEventListener('click', () => {
   if (syncAuthPending || hasSyncSession()) return;
   const url = normalizeSyncUrl(config.sync_url);
   if (!url || normalizeSyncUrl($('sync-url').value) !== url) {
-    showSyncAuthStatus('请先填写同步服务地址并保存设置。');
+    showSyncAuthStatus('同步服务地址尚未保存。请点击底部“保存”，重新打开设置后再登录。');
     return;
   }
   const username = prompt('同步账号', config.sync_username || '')?.trim();
@@ -2068,6 +2094,7 @@ $('sync-login').addEventListener('click', () => {
   const password = prompt('同步密码');
   if (password !== null) requestSyncAuth('login', { username, password });
 });
+$('sync-url').addEventListener('input', renderSyncSetupGuide);
 $('sync-logout').addEventListener('click', () => {
   if (!syncAuthPending && hasSyncSession()) requestSyncAuth('logout');
 });
