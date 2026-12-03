@@ -1,5 +1,4 @@
 import common from '@ohos.app.ability.common';
-import cryptoFramework from '@ohos.security.cryptoFramework';
 import preferences from '@ohos.data.preferences';
 import util from '@ohos.util';
 import {
@@ -23,6 +22,8 @@ import {
 } from '../model/Models';
 import { SecretVault } from './SecretVault';
 import { SessionStore } from './SessionStore';
+import { PendingSessionMutation, SessionMutationMethod, SyncSessionItem } from '../sync/SyncConflict';
+import { sha256Hex } from '../util/Utf8';
 
 interface LegacySettingsWithSecrets {
   sync_token?: string;
@@ -39,7 +40,6 @@ export class LocalStore {
   private activeAccount: string = 'local';
   private readonly sessionStore: SessionStore = new SessionStore();
   private readonly vault: SecretVault = new SecretVault();
-  private readonly encoder: util.TextEncoder = new util.TextEncoder();
   private readonly accountIdCache: Map<string, string> = new Map<string, string>();
 
   async initialize(context: common.Context): Promise<void> {
@@ -146,6 +146,41 @@ export class LocalStore {
     await this.sessionStore.removeTask(id);
   }
 
+  async remapHostId(oldHostId: string, newHostId: string): Promise<void> {
+    await this.sessionStore.remapHostId(oldHostId, newHostId);
+  }
+
+  async enqueueSessionMutation(task: TerminalTask, method: SessionMutationMethod, item?: SyncSessionItem): Promise<void> {
+    const sessionId = task.id.replace(/-/g, '').toLowerCase();
+    const sessionItem: SyncSessionItem | undefined = method === 'PUT' ? (item ?? {
+      id: sessionId,
+      directory_path: task.directory.path,
+      directory_name: task.directory.name,
+      agent_name: task.agent.name,
+      agent_command: task.agent.command,
+      display_name: task.displayName,
+      title_source: task.titleSource
+    }) : undefined;
+    const mutation: PendingSessionMutation = {
+      mutationId: util.generateRandomUUID(),
+      hostId: task.host.id,
+      username: task.host.username,
+      sessionId,
+      method,
+      item: sessionItem,
+      createdAt: Date.now()
+    };
+    await this.sessionStore.enqueueSessionMutation(mutation);
+  }
+
+  async loadPendingSessionMutations(hostId: string, username: string): Promise<PendingSessionMutation[]> {
+    return this.sessionStore.loadPendingSessionMutations(hostId, username);
+  }
+
+  async clearPendingSessionMutations(mutationIds: string[]): Promise<void> {
+    await this.sessionStore.clearPendingSessionMutations(mutationIds);
+  }
+
   async saveOperationLog(entry: OperationLogEntry): Promise<void> {
     await this.sessionStore.saveOperationLog(entry);
   }
@@ -244,11 +279,7 @@ export class LocalStore {
     const normalized = normalizeAccountName(account);
     const cached = this.accountIdCache.get(normalized);
     if (cached !== undefined) return cached;
-    const md = cryptoFramework.createMd('SHA-256');
-    md.update({ data: this.encoder.encodeInto(normalized) });
-    const digest = (await md.digest()).data;
-    let hex = '';
-    for (const byte of digest) hex += byte.toString(16).padStart(2, '0');
+    const hex = sha256Hex(normalized);
     this.accountIdCache.set(normalized, hex);
     return hex;
   }

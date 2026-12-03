@@ -45,6 +45,11 @@ export interface HostProfile {
   agents?: AgentPreset[];
   selectedAgent?: string;
   selectedAgentCommand?: string;
+  /** Present only on profiles returned by sync; never written to local profile JSON. */
+  legacyKeys?: string[];
+  /** Tombstone metadata is sync-only and never persisted in local profile JSON. */
+  syncDeleted?: boolean;
+  syncCanonicalId?: string;
 }
 
 export interface TerminalTask {
@@ -167,6 +172,9 @@ interface HostWire {
   selected_agent?: string;
   selected_agent_id?: string;
   selected_agent_command?: string;
+  legacy_keys?: string[];
+  deleted?: boolean;
+  canonical_id?: string;
 }
 
 interface OperationLogWire {
@@ -335,7 +343,10 @@ function wireToHost(wire: HostWire, includeLegacyPassword: boolean = false): Hos
     externalPort: safeNumber(wire.external_port, port),
     agents,
     selectedAgent: selectedAgent.length > 0 ? selectedAgent : undefined,
-    selectedAgentCommand: wire.selected_agent_command
+    selectedAgentCommand: wire.selected_agent_command,
+    legacyKeys: wire.legacy_keys,
+    syncDeleted: wire.deleted,
+    syncCanonicalId: wire.canonical_id
   };
 }
 

@@ -2,21 +2,20 @@ import { huks } from '@kit.UniversalKeystoreKit';
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { normalizeAccountName } from '../model/Models';
+import { decodeUtf8, encodeUtf8 } from '../util/Utf8';
 
 /** AES/GCM envelopes are bound to an account and secret name through authenticated data. */
 export class SecretVault {
   private readonly keyAlias: string = 'remote.dev.terminal.harmony.secret.v1';
   private keyReady: Promise<void> | undefined = undefined;
   private readonly base64: util.Base64Helper = new util.Base64Helper();
-  private readonly encoder: util.TextEncoder = new util.TextEncoder();
-  private readonly decoder: util.TextDecoder = new util.TextDecoder('utf-8');
 
   async encrypt(account: string, key: string, plaintext: string): Promise<string> {
     await this.ensureKey();
     const nonce = (await cryptoFramework.createRandom().generateRandom(12)).data;
-    const aad = this.encoder.encodeInto(`${normalizeAccountName(account)}\u0000${key}`);
+    const aad = encodeUtf8(`${normalizeAccountName(account)}\u0000${key}`);
     const properties = this.cipherProperties(huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT, nonce, aad);
-    const options: huks.HuksOptions = { properties, inData: this.encoder.encodeInto(plaintext) };
+    const options: huks.HuksOptions = { properties, inData: encodeUtf8(plaintext) };
     const handle = await huks.initSession(this.keyAlias, options);
     try {
       const result = await huks.finishSession(handle.handle, options);
@@ -40,7 +39,7 @@ export class SecretVault {
     await this.ensureKey();
     const ciphertext = ciphertextAndTag.slice(0, ciphertextAndTag.length - 16);
     const tag = ciphertextAndTag.slice(ciphertextAndTag.length - 16);
-    const aad = this.encoder.encodeInto(`${normalizeAccountName(account)}\u0000${key}`);
+    const aad = encodeUtf8(`${normalizeAccountName(account)}\u0000${key}`);
     const properties = this.cipherProperties(huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_DECRYPT, nonce, aad);
     properties.push({ tag: huks.HuksTag.HUKS_TAG_AE_TAG, value: tag });
     const options: huks.HuksOptions = { properties, inData: ciphertext };
@@ -48,7 +47,7 @@ export class SecretVault {
     try {
       const result = await huks.finishSession(handle.handle, options);
       if (result.outData === undefined) throw new Error('HUKS AES-GCM decryption returned no plaintext');
-      return this.decoder.decodeToString(result.outData);
+      return decodeUtf8(result.outData);
     } catch (error) {
       await this.abort(handle.handle);
       throw new Error('HUKS AES-GCM decryption failed');

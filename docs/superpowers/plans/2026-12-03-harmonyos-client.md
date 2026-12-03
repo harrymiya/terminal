@@ -84,10 +84,11 @@
 - Consumes: Task 2 models and persistent account-scoped mutation queue.
 - Produces: `authenticate(url, action, username, password): Promise<SyncAuthResult>`, `listHosts(): Promise<HostProfile[]>`, `saveHost(host): Promise<RevisionResult>`, `deleteHost(id): Promise<void>`, `getHostState(id): Promise<HostState>`, `getWorkspaces(hostId): Promise<Revisioned<ProjectDirectory[]>>`, `saveWorkspaces(hostId, items, baseRevision): Promise<Revisioned<ProjectDirectory[]>>`, `getAgents(): Promise<Revisioned<AgentPreset[]>>`, `saveAgents(items, baseRevision): Promise<Revisioned<AgentPreset[]>>`, `syncSessions(hostId, username, mutations): Promise<SessionSyncBatch>`, `fetchOperationLogs(limit): Promise<OperationLogEntry[]>`, and `pushOperationLogs(items): Promise<OperationLogEntry[]>`.
 
-- [ ] Implement `POST /v1/auth/{action}`, `/v1/hosts`, `/v1/hosts/{id}`, `/v1/hosts/{id}/state`, `/v1/workspaces/{id}`, `/v1/agents/account`, `/v1/hosts/{id}/users/{username}/sessions`, and `/v1/operation-logs` with bearer auth and Android-compatible JSON fields.
-- [ ] Preserve HTTP 409 revision conflicts, exact username URL encoding, failed-request distinction from empty data, retryable queued PUT/DELETE mutations, legacy-host matching, and account switching.
-- [ ] Add manual sync, configurable 5–300 second polling, auto-sync, and offline-only state to the coordinator; secrets never enter sync requests.
-- [ ] Build the HAP and manually check login, account switch, sync conflict display, offline mutation retention, and reconnect sync against an available test server; commit and push.
+- [x] Implement `POST /v1/auth/{action}`, `/v1/hosts`, `/v1/hosts/{id}`, `/v1/hosts/{id}/state`, `/v1/workspaces/{id}`, `/v1/agents/account`, `/v1/hosts/{id}/users/{username}/sessions`, and `/v1/operation-logs` with bearer auth and Android-compatible JSON fields.
+- [x] Preserve HTTP 409 revision conflicts, exact username URL encoding, failed-request distinction from empty data, retryable queued PUT/DELETE mutations, legacy-host matching, and account switching.
+- [x] Add manual sync, configurable 5–300 second polling, auto-sync, and offline-only state to the coordinator; secrets never enter sync requests.
+- [x] Build the unsigned debug HAP and pass 14 local ArkTS tests; commit and push.
+- [ ] Manually verify login, account switch, sync conflict display, offline mutation retention, and reconnect sync on a HarmonyOS device against a test server. Deferred to Task 11 because this worktree has no connected `hdc` target or sync test credentials.
 
 ### Task 4: SSH native module, host trust, and SFTP primitives
 
