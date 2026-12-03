@@ -77,6 +77,9 @@ const parsedPlain = parseJarvisReply('你好，有什么可以帮你的？');
 assert.equal(parsedPlain.reply, '你好，有什么可以帮你的？');
 assert.deepEqual(parsedPlain.toolCalls, []);
 
+const parsedThink = parseJarvisReply('<think>需要看{A1}</think>\n```json\n{"tool_calls":[{"name":"read_terminal_screen","arguments":{"instance_code":"A1"}}]}\n```');
+assert.deepEqual(parsedThink.toolCalls, [{ name: 'read_terminal_screen', arguments: { instance_code: 'A1' } }]);
+
 assert.throws(() => parseJarvisReply('{"reply":'), /有效的 Jarvis JSON/);
 assert.throws(() => parseJarvisReply('{"tool_calls":[{"name":""}]}'), /无效的工具调用名称/);
 

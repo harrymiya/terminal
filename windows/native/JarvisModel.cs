@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace RemoteDevTerminal;
 
@@ -27,6 +28,19 @@ internal static class JarvisModel
         return settings;
     }
 
+    private static string NormalizeApiEndpoint(string raw)
+    {
+        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var endpoint)
+            || endpoint.Host.Length == 0 || endpoint.UserInfo.Length > 0 || endpoint.Fragment.Length > 0
+            || (endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && endpoint.IsLoopback)))
+            throw new InvalidDataException("请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。");
+        var builder = new UriBuilder(endpoint);
+        var path = builder.Path.TrimEnd('/');
+        if (path.Length == 0) builder.Path = "/v1/chat/completions";
+        else if (Regex.IsMatch(path, @"/v\d+$", RegexOptions.IgnoreCase)) builder.Path = path + "/chat/completions";
+        return builder.Uri.AbsoluteUri;
+    }
+
     public static void Save(JsonElement input)
     {
         var settings = new JsonObject();
@@ -35,7 +49,12 @@ internal static class JarvisModel
                 ? value.GetString()?.Trim() ?? "" : "";
         Validate(settings);
         var previous = Load(includeKey: true);
-        if (Text(settings, "key").Length == 0 && Text(settings, "endpoint") == Text(previous, "endpoint"))
+        var prevEndpoint = Text(previous, "endpoint");
+        if (Text(settings, "mode") == "api" && prevEndpoint.Length > 0)
+        {
+            try { prevEndpoint = NormalizeApiEndpoint(prevEndpoint); } catch { }
+        }
+        if (Text(settings, "key").Length == 0 && Text(settings, "endpoint") == prevEndpoint)
             settings["key"] = Text(previous, "key");
         CredentialStore.Write(CredentialTarget, Environment.UserName, settings.ToJsonString());
     }
@@ -57,15 +76,29 @@ internal static class JarvisModel
                 catch (JsonException) { }
                 throw new InvalidDataException("CLI 参数应为 JSON 字符串数组。");
             case "api":
-                if (!Uri.TryCreate(Text(settings, "endpoint"), UriKind.Absolute, out var endpoint)
-                    || endpoint.Host.Length == 0 || endpoint.UserInfo.Length > 0 || endpoint.Fragment.Length > 0
-                    || (endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && endpoint.IsLoopback)))
-                    throw new InvalidDataException("请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。");
+                settings["endpoint"] = NormalizeApiEndpoint(Text(settings, "endpoint"));
                 if (Text(settings, "model").Length == 0) throw new InvalidDataException("请填写 API 模型名称。");
                 return Array.Empty<string>();
             default:
                 throw new InvalidDataException("请选择 CLI 或 API 驱动。");
         }
+    }
+
+    private static string ReadApiErrorDetail(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("error", out var err)
+                && err.TryGetProperty("message", out var msg)
+                && msg.ValueKind == JsonValueKind.String)
+            {
+                var text = Regex.Replace(msg.GetString() ?? "", @"\s+", " ").Trim();
+                if (text.Length > 0) return "：" + (text.Length <= 160 ? text : text[..160]);
+            }
+        }
+        catch { }
+        return "";
     }
 
     public static async Task<string> CompleteAsync(string messagesJson)
@@ -83,9 +116,10 @@ internal static class JarvisModel
         try
         {
             using var response = await Http.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
             if (!response.IsSuccessStatusCode)
-                throw new InvalidDataException($"模型 API 返回 HTTP {(int)response.StatusCode}。");
-            using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                throw new InvalidDataException($"模型 API 返回 HTTP {(int)response.StatusCode}{ReadApiErrorDetail(body)}。");
+            using var result = JsonDocument.Parse(body);
             return result.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()
                 ?? throw new InvalidDataException("模型 API 回复为空。");
         }

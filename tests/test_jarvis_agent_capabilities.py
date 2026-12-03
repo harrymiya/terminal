@@ -64,6 +64,17 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
         self.assertIn("apps", eff)
         self.assertEqual(jarvis.effective_cli_arguments("claude", ["--print"]), ["--print"])
 
+        self.assertEqual(jarvis.normalize_api_endpoint("https://api.deepseek.com"), "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(jarvis.normalize_api_endpoint("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(jarvis.normalize_api_endpoint("https://api.deepseek.com/chat/completions"), "https://api.deepseek.com/chat/completions")
+        self.assertEqual(jarvis.normalize_api_endpoint("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1/chat/completions")
+
+        think_reply, _, think_calls, _ = jarvis.parse_reply(
+            "<think>先检查 B1 终端</think>\n```json\n{\"tool_calls\":[{\"name\":\"read_terminal_screen\",\"arguments\":{\"instance_code\":\"B1\"}}]}\n```"
+        )
+        self.assertEqual(think_reply, "")
+        self.assertEqual(think_calls, [{"name": "read_terminal_screen", "arguments": {"instance_code": "B1"}}])
+
     def test_mcp_session_group_numbering_and_new_tools(self):
         mcp = load_module("ubuntu", "mcp_server.py", "ubuntu_mcp_caps_test")
 

@@ -9,7 +9,7 @@ import tempfile
 import threading
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from core import load_host_password, save_config, save_host_password
@@ -96,6 +96,21 @@ def credential_id(endpoint):
     return "jarvis-api-" + hashlib.sha256(endpoint.encode()).hexdigest()
 
 
+def normalize_api_endpoint(raw):
+    value = str(raw or "").strip()
+    endpoint = urlsplit(value)
+    loopback = endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (not endpoint.hostname or endpoint.username or endpoint.password or endpoint.fragment
+            or (endpoint.scheme != "https" and not (endpoint.scheme == "http" and loopback))):
+        raise ValueError("请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。")
+    path = endpoint.path.rstrip("/")
+    if not path:
+        path = "/v1/chat/completions"
+    elif re.search(r"/v\d+$", path, re.I):
+        path = path + "/chat/completions"
+    return urlunsplit((endpoint.scheme, endpoint.netloc, path, endpoint.query, ""))
+
+
 def validate(settings):
     if settings["mode"] == "cli":
         if not settings["executable"]:
@@ -109,20 +124,20 @@ def validate(settings):
         return args
     if settings["mode"] != "api":
         raise ValueError("请选择 CLI 或 API 驱动。")
-    endpoint = urlsplit(settings["endpoint"])
-    loopback = endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
-    if (not endpoint.hostname or endpoint.username or endpoint.password or endpoint.fragment
-            or (endpoint.scheme != "https" and not (endpoint.scheme == "http" and loopback))):
-        raise ValueError("请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。")
+    settings["endpoint"] = normalize_api_endpoint(settings.get("endpoint", ""))
     if not settings["model"]:
         raise ValueError("请填写 API 模型名称。")
     return []
 
 
 def save_settings(settings, key):
+    raw_endpoint = str(settings.get("endpoint", "")).strip()
+    settings = dict(settings)
     validate(settings)
-    if settings["mode"] == "api" and key:
-        save_host_password(credential_id(settings["endpoint"]), key)
+    if settings["mode"] == "api":
+        effective_key = key or (raw_endpoint != settings["endpoint"] and load_host_password(credential_id(raw_endpoint))) or ""
+        if effective_key:
+            save_host_password(credential_id(settings["endpoint"]), effective_key)
     save_config(settings, SETTINGS)
 
 
@@ -147,7 +162,20 @@ def effective_cli_arguments(executable, args):
     return args
 
 
+def _api_error_detail(body_bytes):
+    try:
+        data = json.loads(body_bytes.decode("utf-8", errors="replace"))
+        msg = (data.get("error") or {}).get("message") if isinstance(data, dict) else ""
+        if isinstance(msg, str) and msg.strip():
+            return "：" + " ".join(msg.split())[:160]
+    except Exception:
+        pass
+    return ""
+
+
 def complete_messages(settings, messages):
+    raw_endpoint = str(settings.get("endpoint", "")).strip()
+    settings = dict(settings)
     args = validate(settings)
     if settings["mode"] == "cli":
         executable = os.path.expanduser(settings["executable"])
@@ -171,7 +199,12 @@ def complete_messages(settings, messages):
             raise ValueError(f"CLI 退出码为 {result.returncode}，请检查本机登录状态和参数。")
         return result.stdout
 
-    key = os.environ.get("RDT_JARVIS_API_KEY") or load_host_password(credential_id(settings["endpoint"]))
+    key = (
+        os.environ.get("RDT_JARVIS_API_KEY")
+        or load_host_password(credential_id(settings["endpoint"]))
+        or (raw_endpoint and load_host_password(credential_id(raw_endpoint)))
+        or ""
+    )
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
@@ -182,7 +215,8 @@ def complete_messages(settings, messages):
         with build_opener(NoRedirect()).open(request, timeout=90) as response:
             return json.loads(response.read(1024 * 1024))["choices"][0]["message"]["content"]
     except HTTPError as exc:
-        raise ValueError(f"模型 API 返回 HTTP {exc.code}。") from exc
+        detail = _api_error_detail(exc.read(4096))
+        raise ValueError(f"模型 API 返回 HTTP {exc.code}{detail}。") from exc
     except (URLError, TimeoutError) as exc:
         raise ValueError("模型 API 连接失败或响应超时。") from exc
     except (KeyError, IndexError, TypeError, ValueError) as exc:
@@ -190,7 +224,8 @@ def complete_messages(settings, messages):
 
 
 def _extract_json_object(raw):
-    cleaned = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", raw.strip(), flags=re.I).strip()
+    stripped = re.sub(r"<think>[\s\S]*?</think>", "", raw.strip(), flags=re.I).strip()
+    cleaned = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", stripped, flags=re.I).strip()
     try:
         return json.loads(cleaned)
     except ValueError:
@@ -666,7 +701,7 @@ class JarvisPanel:
         for row, (name, label, hint) in enumerate((
             ("executable", "CLI 可执行文件", "codex 或绝对路径"),
             ("arguments", "CLI 参数", "JSON 字符串数组"),
-            ("endpoint", "API 地址", "https://example.com/v1/chat/completions"),
+            ("endpoint", "API 地址", "https://api.deepseek.com 或完整 /v1/chat/completions 地址"),
             ("model", "模型名称", "服务商提供的模型 ID"),
             ("key", "API Key", "留空时使用已保存的密钥或环境变量"),
         ), 1):

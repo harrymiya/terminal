@@ -432,6 +432,9 @@
         (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local))) {
       throw new Error('请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。');
     }
+    const cleanPath = endpoint.pathname.replace(/\/+$/, '');
+    if (!cleanPath) endpoint.pathname = '/v1/chat/completions';
+    else if (/\/v\d+$/i.test(cleanPath)) endpoint.pathname = `${cleanPath}/chat/completions`;
     return endpoint.href;
   }
 
@@ -445,12 +448,14 @@
         const {mode, endpoint, model, key} = message.settings;
         if (!['cli', 'api'].includes(mode)) throw new Error('请选择 CLI 或 API 驱动。');
         const next = {mode, endpoint: endpoint.trim(), model: model.trim()};
+        let prevNormalized = settings.endpoint || '';
+        try { if (prevNormalized) prevNormalized = jarvisEndpoint(prevNormalized); } catch {}
         if (mode === 'api') {
           next.endpoint = jarvisEndpoint(next.endpoint);
           if (!next.model) throw new Error('请填写 API 模型名称。');
         }
         localStorage.setItem(storageKey, JSON.stringify(next));
-        jarvisKey = key.trim() || (next.endpoint === settings.endpoint ? jarvisKey : '');
+        jarvisKey = key.trim() || (next.endpoint === prevNormalized ? jarvisKey : '');
         result = next;
       }
       if (message.action === 'jarvis-complete') {
@@ -468,7 +473,14 @@
           } catch {
             throw new Error('模型 API 连接失败。请确认服务可访问，且允许本站 Origin 的 CORS 请求。');
           }
-          if (!response.ok) throw new Error(`模型 API 返回 HTTP ${response.status}。`);
+          if (!response.ok) {
+            let detail = '';
+            try {
+              const errMsg = (await response.json())?.error?.message;
+              if (typeof errMsg === 'string' && errMsg.trim()) detail = '：' + errMsg.trim().slice(0, 160);
+            } catch {}
+            throw new Error(`模型 API 返回 HTTP ${response.status}${detail}。`);
+          }
           result = (await response.json())?.choices?.[0]?.message?.content;
         }
       }

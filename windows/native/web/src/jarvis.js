@@ -78,7 +78,8 @@ export function promptReady(term) {
 }
 
 function extractJsonObject(text) {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+  const withoutThink = text.trim().replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const cleaned = withoutThink.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
   try {
     return JSON.parse(cleaned);
   } catch {
