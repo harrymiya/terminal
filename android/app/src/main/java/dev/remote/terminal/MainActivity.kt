@@ -1641,7 +1641,22 @@ private fun RemoteTerminalApp(
             restoredTask: TerminalTask? = null,
             attachOrCreate: Boolean = false,
             navigateToTerminal: Boolean = true,
+            reuseExisting: Boolean = false,
         ) {
+            if (reuseExisting && restoredTask == null) {
+                val existingIndex = findOpenWorkspaceSessionIndex(sessions, host.id, directory)
+                if (existingIndex >= 0) {
+                    sessions[existingIndex].let {
+                        it.isMinimized = false
+                        it.unread = false
+                    }
+                    if (navigateToTerminal) {
+                        activePage = existingIndex
+                        route = AppRoute.TERMINAL
+                    }
+                    return
+                }
+            }
             runCatching { TerminalKeepAliveService.start(appContext) }
                 .onFailure { error -> scope.launch { snackbars.showSnackbar("后台 SSH 保活未能启动：${error.message ?: "系统拒绝启动服务"}") } }
             val same = sessions.count { it.task.host.id == host.id && it.task.directory.id == directory.id && it.task.agent.id == agent.id }
@@ -4042,7 +4057,7 @@ private fun RemoteTerminalApp(
                         jarvisEnabled = jarvisEnabled,
                         jarvisState = jarvisState,
                         onToggleJarvis = { toggleJarvisFromUi(!jarvisEnabled) },
-                        onStartTask = { host, dir, agent -> openTask(host, dir, agent) },
+                        onStartTask = { host, dir, agent -> openTask(host, dir, agent, reuseExisting = true) },
                         onResumeSession = { index -> activePage = index; sessions[index].unread = false; route = AppRoute.TERMINAL },
                         onRenameSession = { session -> renamingSession = session; renamingName = session.task.displayName },
                     )
@@ -4295,7 +4310,7 @@ private fun RemoteTerminalApp(
                                 it.unread = false
                             }
                         },
-                        onStartTask = { host, dir, agent -> openTask(host, dir, agent) },
+                        onStartTask = { host, dir, agent -> openTask(host, dir, agent, reuseExisting = true) },
                         onCloseSession = { session -> closingSession = session },
                         onRenameSession = { session -> renamingSession = session; renamingName = session.task.displayName },
                         onOpenSettings = { route = AppRoute.SETTINGS },
@@ -6855,7 +6870,7 @@ private fun PadSidebar(
                     if (!editMode) {
                         Surface(
                             onClick = {
-                                val runningIndex = sessions.indexOfFirst { it.task.host.id == selectedHost?.id && it.task.directory.id == dir.id }
+                                val runningIndex = findOpenWorkspaceSessionIndex(sessions, selectedHost?.id.orEmpty(), dir)
                                 if (runningIndex >= 0) {
                                     onSelectSession(runningIndex)
                                 } else if (selectedHost != null && selectedAgent != null) {
@@ -10592,4 +10607,25 @@ private fun ConfirmDeleteDialog(title: String, detail: String, onConfirm: () -> 
         confirmButton = { TextButton(onClick = onConfirm) { Text(confirmLabel, color = Coral) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = Muted) } },
     )
+}
+
+private fun normalizeWorkspacePath(path: String): String {
+    val trimmed = path.trim()
+    if (trimmed == "/") return "/"
+    return trimmed.trimEnd('/')
+}
+
+private fun findOpenWorkspaceSessionIndex(
+    sessions: List<TerminalSessionState>,
+    hostId: String,
+    directory: ProjectDirectory,
+): Int {
+    if (hostId.isBlank()) return -1
+    val normalizedPath = normalizeWorkspacePath(directory.path)
+    return sessions.indexOfFirst { session ->
+        session.task.host.id == hostId && (
+            session.task.directory.id == directory.id ||
+                (normalizedPath.isNotBlank() && normalizeWorkspacePath(session.task.directory.path) == normalizedPath)
+            )
+    }
 }
