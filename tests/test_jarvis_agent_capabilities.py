@@ -75,6 +75,23 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
         self.assertEqual(think_reply, "")
         self.assertEqual(think_calls, [{"name": "read_terminal_screen", "arguments": {"instance_code": "B1"}}])
 
+        dsml_reply, dsml_thought, dsml_calls, _ = jarvis.parse_reply(
+            '先看一下进度。\n'
+            '<｜DSML｜calls><｜DSML｜invoke name="read_terminal_screen">'
+            '<｜DSML｜parameter name="instance_code" string="true">C1</｜DSML｜parameter>'
+            '<｜DSML｜parameter name="tail_lines" string="false">40</｜DSML｜parameter>'
+            '</｜DSML｜invoke></｜DSML｜calls>'
+        )
+        self.assertEqual(dsml_reply, "")
+        self.assertEqual(dsml_thought, "先看一下进度。")
+        self.assertEqual(
+            dsml_calls,
+            [{"name": "read_terminal_screen", "arguments": {"instance_code": "C1", "tail_lines": 40}}],
+        )
+
+        with self.assertRaises(ValueError):
+            jarvis.parse_reply("<｜DSML｜calls><｜DSML｜invoke name=\"broken\">")
+
     def test_mcp_session_group_numbering_and_new_tools(self):
         mcp = load_module("ubuntu", "mcp_server.py", "ubuntu_mcp_caps_test")
 

@@ -80,6 +80,16 @@ assert.deepEqual(parsedPlain.toolCalls, []);
 const parsedThink = parseJarvisReply('<think>需要看{A1}</think>\n```json\n{"tool_calls":[{"name":"read_terminal_screen","arguments":{"instance_code":"A1"}}]}\n```');
 assert.deepEqual(parsedThink.toolCalls, [{ name: 'read_terminal_screen', arguments: { instance_code: 'A1' } }]);
 
+const parsedDsml = parseJarvisReply(
+  '先检查终端。\n<｜DSML｜calls><｜DSML｜invoke name="read_terminal_screen"><｜DSML｜parameter name="instance_code" string="true">C1</｜DSML｜parameter><｜DSML｜parameter name="tail_lines" string="false">40</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜calls>',
+);
+assert.equal(parsedDsml.reply, '');
+assert.equal(parsedDsml.thought, '先检查终端。');
+assert.deepEqual(parsedDsml.toolCalls, [
+  { name: 'read_terminal_screen', arguments: { instance_code: 'C1', tail_lines: 40 } },
+]);
+
+assert.throws(() => parseJarvisReply('<｜DSML｜calls><｜DSML｜invoke name="broken">'), /有效的 Jarvis JSON/);
 assert.throws(() => parseJarvisReply('{"reply":'), /有效的 Jarvis JSON/);
 assert.throws(() => parseJarvisReply('{"tool_calls":[{"name":""}]}'), /无效的工具调用名称/);
 

@@ -42,7 +42,7 @@ const SYSTEM_PROMPT = `你是 Remote Dev Terminal 的调度助理 Jarvis（定�
 【重要：执行机制（必读）】
 你当前运行在 Remote Dev Terminal 宿主应用的 JSON 调度循环中，只负责输出 JSON 决策：
 1. **严禁直接调用**你自身运行环境里的任何内置工具、Shell 命令、文件读写工具或外部 MCP 工具（包括 \`mcp__*\`、\`shell\`、\`exec_command\` 等）——它们在当前沙盒/只读审批策略下会被拦截，也不属于本对话通道。
-2. 当你需要查看或操作 Remote Dev Terminal 应用时，**唯一正确的方式**是在你的文本回复中直接输出如下 JSON 对象，由 Remote Dev Terminal 宿主应用立即代你执行（无审批拦截）并在下一轮通过 \`[TOOL_RESULTS]\` 返回真实结果：
+2. 当你需要查看或操作 Remote Dev Terminal 应用时，**唯一正确的方式**是在你的文本回复中直接输出如下 JSON 对象（严禁输出 \`<｜DSML｜calls>\`、XML 或多余标签），由 Remote Dev Terminal 宿主应用立即代你执行（无审批拦截）并在下一轮通过 \`[TOOL_RESULTS]\` 返回真实结果：
    {"thought":"简短说明当前操作目的","tool_calls":[{"name":"工具名","arguments":{...}}]}
 3. 当你已经拿到结果、不需要再调用工具时，输出最终回复 JSON：
    {"reply":"给用户的最终回复","actions":[{"kind":"focus","target":"可选 session_id"}]}
@@ -77,6 +77,43 @@ export function promptReady(term) {
   return Boolean(marker && active.cursorX <= marker[1].length && term.modes?.bracketedPasteMode);
 }
 
+function decodeXmlEntities(text) {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function extractDsmlToolCalls(raw) {
+  const stripped = raw.trim().replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const invokeRe = /<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>/gi;
+  const paramRe = /<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s+name=["']([^"']+)["'](?:\s+string=["'](true|false)["'])?[^>]*>([\s\S]*?)<\/\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>/gi;
+  const toolCalls = [];
+  for (const match of stripped.matchAll(invokeRe)) {
+    const name = match[1].trim();
+    const body = match[2];
+    const args = {};
+    for (const param of body.matchAll(paramRe)) {
+      const paramName = param[1].trim();
+      const isString = (param[2] || 'true').toLowerCase() === 'true';
+      const rawVal = decodeXmlEntities(param[3].trim());
+      if (isString) {
+        args[paramName] = rawVal;
+      } else {
+        try { args[paramName] = JSON.parse(rawVal); }
+        catch { args[paramName] = rawVal; }
+      }
+    }
+    toolCalls.push({ name, arguments: args });
+  }
+  if (!toolCalls.length) return null;
+  const marker = stripped.search(/<\s*[|｜]\s*DSML\s*[|｜]\s*(?:calls|invoke)\b/i);
+  const thought = marker > 0 ? stripped.slice(0, marker).trim() : '';
+  return { thought, tool_calls: toolCalls };
+}
+
 function extractJsonObject(text) {
   const withoutThink = text.trim().replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const cleaned = withoutThink.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
@@ -96,14 +133,16 @@ export function parseJarvisReply(raw) {
   if (typeof raw !== 'string' || raw.length > 65536) throw new Error('模型回复格式无效。');
   const trimmed = raw.trim();
   if (!trimmed) throw new Error('模型回复为空。');
-  let result;
-  try {
-    result = extractJsonObject(trimmed);
-  } catch {
-    if (!trimmed.includes('{') && !trimmed.includes('"tool_calls"')) {
-      return { reply: trimmed, thought: '', toolCalls: [], actions: [] };
+  let result = extractDsmlToolCalls(trimmed);
+  if (!result) {
+    try {
+      result = extractJsonObject(trimmed);
+    } catch {
+      if (!trimmed.includes('{') && !trimmed.includes('"tool_calls"') && !trimmed.includes('DSML')) {
+        return { reply: trimmed, thought: '', toolCalls: [], actions: [] };
+      }
+      throw new Error('模型没有返回有效的 Jarvis JSON 回复。');
     }
-    throw new Error('模型没有返回有效的 Jarvis JSON 回复。');
   }
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     throw new Error('模型没有返回有效的 Jarvis JSON 对象。');
