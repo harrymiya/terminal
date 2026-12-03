@@ -22,7 +22,7 @@ internal static class JarvisModel
         var settings = saved is null ? new JsonObject() : JsonNode.Parse(saved) as JsonObject ?? new JsonObject();
         settings["mode"] ??= "cli";
         settings["executable"] ??= "codex.exe";
-        settings["arguments"] ??= "[\"-a\",\"never\",\"exec\",\"--sandbox\",\"read-only\",\"--skip-git-repo-check\",\"-\"]";
+        settings["arguments"] ??= "[\"-a\",\"never\",\"exec\",\"-c\",\"mcp_servers={}\",\"--disable\",\"shell_tool\",\"--disable\",\"apps\",\"--sandbox\",\"read-only\",\"--skip-git-repo-check\",\"-\"]";
         if (!includeKey) settings.Remove("key");
         return settings;
     }
@@ -99,8 +99,38 @@ internal static class JarvisModel
         }
     }
 
+    private static string[] EffectiveCliArguments(string executable, string[] arguments)
+    {
+        var list = arguments.ToList();
+        var stem = Path.GetFileNameWithoutExtension(Environment.ExpandEnvironmentVariables(executable)).ToLowerInvariant();
+        if (stem is "codex" or "codex2" or "codx")
+        {
+            var execIdx = list.IndexOf("exec");
+            if (execIdx >= 0)
+            {
+                var extra = new List<string>();
+                if (!list.Any(a => a.Contains("mcp_servers=", StringComparison.Ordinal)))
+                {
+                    extra.Add("-c");
+                    extra.Add("mcp_servers={}");
+                }
+                foreach (var feature in new[] { "shell_tool", "apps" })
+                {
+                    if (!list.Contains(feature, StringComparer.Ordinal))
+                    {
+                        extra.Add("--disable");
+                        extra.Add(feature);
+                    }
+                }
+                if (extra.Count > 0) list.InsertRange(execIdx + 1, extra);
+            }
+        }
+        return list.ToArray();
+    }
+
     private static async Task<string> RunCliAsync(string executable, string[] arguments, string prompt)
     {
+        var effectiveArgs = EffectiveCliArguments(executable, arguments);
         var work = Path.Combine(Path.GetTempPath(), "rdt-jarvis-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
         try
@@ -110,7 +140,7 @@ internal static class JarvisModel
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = Environment.ExpandEnvironmentVariables(executable),
-                    Arguments = string.Join(" ", arguments.Select(SshTerminalSession.QuoteArgument)),
+                    Arguments = string.Join(" ", effectiveArgs.Select(SshTerminalSession.QuoteArgument)),
                     WorkingDirectory = work, UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8

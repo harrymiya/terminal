@@ -1138,6 +1138,17 @@ def build_theme_css(theme_name):
         .instance-developer-heading {{ margin-top: 3px; padding: 2px 4px; color: {t["tab_fg"]}; font-size: 11px; font-weight: bold; }}
         .instance-developer-children {{ margin-left: 4px; }}
         .instance-tree-connector {{ color: {t["border_subtle"]}; font-family: monospace; font-size: 14px; }}
+        .settings-section-card {{
+            background-color: {t["surface"]};
+            border: 1px solid {t["border_subtle"]};
+            border-radius: 10px;
+            padding: 12px 14px;
+        }}
+        .settings-section-title {{
+            color: {t["accent"]};
+            font-size: 12px;
+            font-weight: bold;
+        }}
         .project-button {{
             background-image: none;
             background-color: {t["control_bg"]};
@@ -3199,58 +3210,99 @@ class App(Gtk.Window):
 
     def show_settings(self, *_):
         dialog = Gtk.Dialog(title="系统设置", transient_for=self, modal=True)
-        dialog.set_default_size(820, 720)
+        dialog.set_default_size(680, 680)
         dialog.add_buttons("取消", Gtk.ResponseType.CANCEL, "保存", Gtk.ResponseType.OK)
-        grid = Gtk.Grid(column_spacing=10, row_spacing=8, margin=16)
-        dialog.get_content_area().add(grid)
-        url = Gtk.Entry(text=self.data.get("sync_url", ""))
-        grid.attach(Gtk.Label(label="同步服务地址", xalign=0), 0, 0, 1, 1); grid.attach(url, 1, 0, 1, 1)
-        grid.attach(Gtk.Label(label="同步账号", xalign=0), 0, 1, 1, 1); grid.attach(Gtk.Label(label=self.data.get("sync_username", "未登录"), xalign=0), 1, 1, 1, 1)
-        auto_sync = Gtk.CheckButton(label="启用跨设备自动同步（本机设置）")
-        auto_sync.set_active(bool(self.data.get("auto_sync_enabled", False)))
-        offline_mode = Gtk.CheckButton(label="离线模式（本机独立使用，不做数据同步）")
-        offline_mode.set_active(bool(self.data.get("offline_mode", False)))
-        sync_mode_row = Gtk.Box(spacing=12)
-        sync_mode_row.pack_start(auto_sync, False, False, 0)
-        sync_mode_row.pack_start(offline_mode, False, False, 0)
-        grid.attach(sync_mode_row, 0, 2, 2, 1)
-        sync_interval = Gtk.SpinButton.new_with_range(5, 300, 5)
-        sync_interval.set_value(min(max(int(self.data.get("sync_interval_seconds", 5)), 5), 300))
-        sync_interval_row = Gtk.Box(spacing=6); sync_interval_row.pack_start(Gtk.Label(label="自动同步周期"), False, False, 0)
-        sync_interval_row.pack_start(sync_interval, False, False, 0); sync_interval_row.pack_start(Gtk.Label(label="秒（5–300）"), False, False, 0)
-        grid.attach(sync_interval_row, 0, 3, 2, 1)
-        grid.attach(self.auto_enter, 0, 4, 2, 1)
-        delay_row = Gtk.Box(spacing=6); delay_row.pack_start(Gtk.Label(label="自动回车延迟"), False, False, 0)
-        delay_row.pack_start(self.delay, False, False, 0); delay_row.pack_start(Gtk.Label(label="ms"), False, False, 0)
-        grid.attach(delay_row, 0, 5, 2, 1)
-        quota_interval = Gtk.SpinButton.new_with_range(15, 300, 5)
-        quota_interval.set_value(int(self.data.get("agent_quota_interval_seconds", 60)))
-        quota_interval_row = Gtk.Box(spacing=6)
-        quota_interval_row.pack_start(Gtk.Label(label="开发者额度刷新周期"), False, False, 0)
-        quota_interval_row.pack_start(quota_interval, False, False, 0)
-        quota_interval_row.pack_start(Gtk.Label(label="秒（15–300）"), False, False, 0)
-        grid.attach(quota_interval_row, 0, 6, 2, 1)
-        metrics_interval = Gtk.SpinButton.new_with_range(5, 300, 1)
-        metrics_interval.set_value(min(max(int(self.data.get("host_metrics_interval_seconds", 5)), 5), 300))
-        metrics_row = Gtk.Box(spacing=6)
-        metrics_row.pack_start(Gtk.Label(label="主机资源刷新周期"), False, False, 0)
-        metrics_row.pack_start(metrics_interval, False, False, 0)
-        metrics_row.pack_start(Gtk.Label(label="秒（5–300）"), False, False, 0)
-        grid.attach(metrics_row, 0, 7, 2, 1)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.set_propagate_natural_height(True)
+        dialog.get_content_area().pack_start(scroll, True, True, 0)
+        sections = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
+        scroll.add(sections)
+
+        def add_section(title, subtitle=""):
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            card.get_style_context().add_class("settings-section-card")
+            heading = Gtk.Label(label=title, xalign=0)
+            heading.get_style_context().add_class("settings-section-title")
+            card.pack_start(heading, False, False, 0)
+            if subtitle:
+                desc = Gtk.Label(label=subtitle, xalign=0)
+                desc.get_style_context().add_class("subtitle")
+                card.pack_start(desc, False, False, 0)
+            grid = Gtk.Grid(column_spacing=14, row_spacing=10)
+            card.pack_start(grid, False, False, 0)
+            sections.pack_start(card, False, False, 0)
+            return grid
+
+        def attach_field(grid, row, label_text, widget):
+            label = Gtk.Label(label=label_text, xalign=0)
+            label.set_size_request(140, -1)
+            grid.attach(label, 0, row, 1, 1)
+            if isinstance(widget, Gtk.Widget):
+                widget.set_hexpand(True)
+            grid.attach(widget, 1, row, 1, 1)
+
+        # 1. 外观与终端交互
+        ui_grid = add_section("外观与终端交互", "界面视觉风格与 Agent 提示自动确认行为")
         theme_combo = Gtk.ComboBoxText()
         for theme_id, palette in THEMES.items():
             theme_combo.append(theme_id, palette["label"])
         theme_combo.set_active_id(self.current_theme())
-        grid.attach(Gtk.Label(label="界面主题", xalign=0), 0, 8, 1, 1)
-        grid.attach(theme_combo, 1, 8, 1, 1)
-        mcp_button = Gtk.Button(label="MCP 接入说明")
-        mcp_button.connect("clicked", lambda *_: self.show_mcp_guide(dialog))
-        grid.attach(mcp_button, 0, 9, 1, 1)
+        attach_field(ui_grid, 0, "界面主题", theme_combo)
+        ui_grid.attach(self.auto_enter, 0, 1, 2, 1)
+        delay_row = Gtk.Box(spacing=6)
+        delay_row.pack_start(self.delay, False, False, 0)
+        delay_row.pack_start(Gtk.Label(label="ms", xalign=0), False, False, 0)
+        attach_field(ui_grid, 2, "自动回车延迟", delay_row)
+
+        # 2. 监控与刷新周期
+        monitor_grid = add_section("监控与刷新周期", "远程开发者额度与主机资源采集频率")
+        quota_interval = Gtk.SpinButton.new_with_range(15, 300, 5)
+        quota_interval.set_value(int(self.data.get("agent_quota_interval_seconds", 60)))
+        quota_row = Gtk.Box(spacing=6)
+        quota_row.pack_start(quota_interval, False, False, 0)
+        quota_row.pack_start(Gtk.Label(label="秒（15–300）", xalign=0), False, False, 0)
+        attach_field(monitor_grid, 0, "开发者额度刷新周期", quota_row)
+        metrics_interval = Gtk.SpinButton.new_with_range(5, 300, 1)
+        metrics_interval.set_value(min(max(int(self.data.get("host_metrics_interval_seconds", 5)), 5), 300))
+        metrics_row = Gtk.Box(spacing=6)
+        metrics_row.pack_start(metrics_interval, False, False, 0)
+        metrics_row.pack_start(Gtk.Label(label="秒（5–300）", xalign=0), False, False, 0)
+        attach_field(monitor_grid, 1, "主机资源刷新周期", metrics_row)
+
+        # 3. 跨设备同步与账号
+        sync_grid = add_section("跨设备同步与账号", "管理同步服务器地址、登录账号及自动同步策略")
+        url = Gtk.Entry(text=self.data.get("sync_url", ""), placeholder_text="https://example.com")
+        attach_field(sync_grid, 0, "同步服务地址", url)
+        account_label = Gtk.Label(label=self.data.get("sync_username", "未登录") or "未登录", xalign=0)
+        attach_field(sync_grid, 1, "同步账号", account_label)
+        auto_sync = Gtk.CheckButton(label="启用跨设备自动同步（本机设置）")
+        auto_sync.set_active(bool(self.data.get("auto_sync_enabled", False)))
+        offline_mode = Gtk.CheckButton(label="离线模式（本机独立使用，不做数据同步）")
+        offline_mode.set_active(bool(self.data.get("offline_mode", False)))
+        sync_mode_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sync_mode_row.pack_start(auto_sync, False, False, 0)
+        sync_mode_row.pack_start(offline_mode, False, False, 0)
+        sync_grid.attach(sync_mode_row, 0, 2, 2, 1)
+        sync_interval = Gtk.SpinButton.new_with_range(5, 300, 5)
+        sync_interval.set_value(min(max(int(self.data.get("sync_interval_seconds", 5)), 5), 300))
+        sync_interval_row = Gtk.Box(spacing=6)
+        sync_interval_row.pack_start(sync_interval, False, False, 0)
+        sync_interval_row.pack_start(Gtk.Label(label="秒（5–300）", xalign=0), False, False, 0)
+        attach_field(sync_grid, 3, "自动同步周期", sync_interval_row)
+        if self.data.get("sync_is_admin"):
+            sync_grid.attach(self.manage_sync_users(dialog), 0, 4, 2, 1)
+
+        # 4. AI 助理与扩展集成
+        ai_grid = add_section("AI 助理与扩展集成", "配置 Jarvis 模型驱动及本机 MCP 客户端接入")
+        ai_actions = Gtk.Box(spacing=10)
         jarvis_button = Gtk.Button(label="Jarvis 模型设置")
         jarvis_button.connect("clicked", lambda *_: self.jarvis_panel.show_settings(dialog))
-        grid.attach(jarvis_button, 1, 9, 1, 1)
-        if self.data.get("sync_is_admin"):
-            grid.attach(self.manage_sync_users(dialog), 0, 10, 2, 1)
+        mcp_button = Gtk.Button(label="MCP 接入说明")
+        mcp_button.connect("clicked", lambda *_: self.show_mcp_guide(dialog))
+        ai_actions.pack_start(jarvis_button, True, True, 0)
+        ai_actions.pack_start(mcp_button, True, True, 0)
+        ai_grid.attach(ai_actions, 0, 0, 2, 1)
+
         self.scale_layout(dialog); dialog.show_all()
         if dialog.run() == Gtk.ResponseType.OK:
             selected_offline = offline_mode.get_active()
@@ -3277,7 +3329,7 @@ class App(Gtk.Window):
             if theme_changed:
                 self.push_theme_preference_async(chosen_theme)
             self.refresh_all_shared(sync_theme=not theme_changed)
-        delay_row.remove(self.delay); grid.remove(self.auto_enter); dialog.destroy()
+        delay_row.remove(self.delay); ui_grid.remove(self.auto_enter); dialog.destroy()
 
     def message(self, title, detail):
         dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=title)

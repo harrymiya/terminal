@@ -489,11 +489,22 @@ class WebTerminals:
         prompt = json.dumps([{"role": message["role"], "content": message["content"]} for message in messages], ensure_ascii=False)
         if len(prompt) > 512 * 1024:
             raise ValueError("Jarvis 请求内容过长。")
+        effective_command = list(command)
+        if Path(effective_command[0]).stem.lower() in {"codex", "codex2", "codx"} and "exec" in effective_command[1:]:
+            exec_idx = effective_command.index("exec", 1) + 1
+            extra = []
+            if not any("mcp_servers=" in arg for arg in effective_command):
+                extra.extend(["-c", "mcp_servers={}"])
+            for feature in ("shell_tool", "apps"):
+                if feature not in effective_command:
+                    extra.extend(["--disable", feature])
+            if extra:
+                effective_command[exec_idx:exec_idx] = extra
         if not self.jarvis_slots.acquire(blocking=False):
             raise ValueError("Jarvis CLI 正忙，请稍后重试。")
         try:
             with tempfile.TemporaryDirectory(prefix="rdt-web-jarvis-") as directory:
-                process = subprocess.run(command, cwd=directory, input=prompt, encoding="utf-8", errors="replace",
+                process = subprocess.run(effective_command, cwd=directory, input=prompt, encoding="utf-8", errors="replace",
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90)
         except subprocess.TimeoutExpired as error:
             raise ValueError("服务端 Jarvis CLI 响应超时。") from error

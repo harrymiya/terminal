@@ -19,7 +19,7 @@ import mcp_server
 MAX_TOOL_STEPS = 12
 DEFAULTS = {
     "mode": "cli", "executable": "codex",
-    "arguments": '["-a","never","exec","--sandbox","read-only","--skip-git-repo-check","-"]',
+    "arguments": '["-a","never","exec","-c","mcp_servers={}","--disable","shell_tool","--disable","apps","--sandbox","read-only","--skip-git-repo-check","-"]',
     "endpoint": "", "model": "",
 }
 SETTINGS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal" / "jarvis.json"
@@ -131,14 +131,31 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def effective_cli_arguments(executable, args):
+    args = list(args)
+    stem = Path(os.path.expanduser(executable)).stem.lower()
+    if stem in {"codex", "codex2", "codx"} and "exec" in args:
+        idx = args.index("exec") + 1
+        extra = []
+        if not any("mcp_servers=" in a for a in args):
+            extra.extend(["-c", "mcp_servers={}"])
+        for feature in ("shell_tool", "apps"):
+            if feature not in args:
+                extra.extend(["--disable", feature])
+        if extra:
+            args[idx:idx] = extra
+    return args
+
+
 def complete_messages(settings, messages):
     args = validate(settings)
     if settings["mode"] == "cli":
         executable = os.path.expanduser(settings["executable"])
+        argv = [executable, *effective_cli_arguments(executable, args)]
         try:
             with tempfile.TemporaryDirectory(prefix="rdt-jarvis-") as directory:
                 result = subprocess.run(
-                    [executable, *args],
+                    argv,
                     cwd=directory,
                     input=json.dumps(messages, ensure_ascii=False),
                     encoding="utf-8",

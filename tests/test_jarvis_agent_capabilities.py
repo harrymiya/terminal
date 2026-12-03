@@ -57,6 +57,13 @@ class JarvisDesktopCapabilitiesTest(unittest.TestCase):
         self.assertIn("已截断", truncated["text"])
         self.assertEqual(len(truncated["logs"]), 30)
 
+        legacy_args = ["-a", "never", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"]
+        eff = jarvis.effective_cli_arguments("codex", legacy_args)
+        self.assertIn("mcp_servers={}", eff)
+        self.assertIn("shell_tool", eff)
+        self.assertIn("apps", eff)
+        self.assertEqual(jarvis.effective_cli_arguments("claude", ["--print"]), ["--print"])
+
     def test_mcp_session_group_numbering_and_new_tools(self):
         mcp = load_module("ubuntu", "mcp_server.py", "ubuntu_mcp_caps_test")
 
