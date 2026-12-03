@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/web/scale.css">
   <link rel="stylesheet" href="/web/xterm.css">
   <link rel="stylesheet" href="/web/web.css">
+  <link rel="stylesheet" href="/web/jarvis.css">
   <script defer src="/web/bridge.js"></script>
   <script defer src="/web/app.js"></script>
 </head>
@@ -26,6 +27,10 @@
             <button id="settings" class="icon-button" title="系统设置">⚙</button>
           </div>
         </div>
+        <nav id="jarvis-tabs" aria-label="工作台" hidden>
+          <button id="menu-tab" class="button selected" type="button" aria-pressed="true" aria-controls="session-stage">菜单</button>
+          <button id="jarvis-tab" class="button" type="button" aria-pressed="false" aria-controls="jarvis-panel">助理Jarvis</button>
+        </nav>
         <section class="sidebar-section">
           <div class="section-heading"><span>主机</span></div>
           <div id="host-list" class="flat-list"></div>
@@ -69,6 +74,17 @@
           <div id="empty-state" class="empty-state"><div class="empty-icon">⌁</div><h2>连接到开发主机</h2><p>从侧边栏选择工作区开始，或先添加主机和工作区。</p><button id="empty-add-host" class="button primary">添加主机</button></div>
           <div id="terminal-grid" class="terminal-grid"></div>
         </div>
+        <section id="jarvis-panel" aria-labelledby="jarvis-title" hidden>
+          <div class="jarvis-chat">
+            <h1 id="jarvis-title">助理Jarvis</h1>
+            <div id="jarvis-messages" role="log" aria-live="polite"></div>
+            <div id="jarvis-status" class="muted" role="status"></div>
+            <form id="jarvis-form">
+              <textarea id="jarvis-input" class="input" rows="2" maxlength="6000" aria-label="输入任务或询问进度" placeholder="输入任务或询问进度"></textarea>
+              <button id="jarvis-send" class="button primary" type="submit">发送</button>
+            </form>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -87,9 +103,26 @@
     <label class="check-row"><input id="auto-sync" type="checkbox">启用跨设备自动同步</label>
     <input id="offline-mode" type="checkbox" hidden>
     <button id="mcp-guide" type="button" hidden></button>
+    <div class="settings-row"><button id="jarvis-settings" class="button" type="button" hidden>Jarvis 模型设置</button></div>
     <button id="sync-admin-users" class="button" type="button" hidden>同步用户维护</button>
     <p class="muted small">终端通过同步服务连接 SSH。主机密码在服务内存中暂存，SSH 密钥可由服务管理员配置。</p>
   </div><div class="dialog-actions"><button class="button" type="button" data-close-dialog>取消</button><button id="settings-save" class="button primary" type="submit" value="save">保存</button></div></form></dialog>
+  <dialog id="jarvis-settings-dialog" class="dialog" aria-labelledby="jarvis-settings-title">
+    <form id="jarvis-settings-form">
+      <div class="dialog-heading"><h2 id="jarvis-settings-title">Jarvis 模型设置</h2></div>
+      <div class="form-fields">
+        <label>驱动<select id="jarvis-mode" class="select"><option value="cli">服务端 CLI</option><option value="api">Chat Completions API</option></select></label>
+        <p class="muted" data-jarvis-driver="cli">由服务管理员配置 CLI。</p>
+        <input id="jarvis-executable" type="hidden">
+        <input id="jarvis-arguments" type="hidden">
+        <label data-jarvis-driver="api">API 地址<input id="jarvis-endpoint" class="input" type="url" placeholder="https://example.com/v1/chat/completions"></label>
+        <label data-jarvis-driver="api">模型名称<input id="jarvis-model" class="input" placeholder="服务商提供的模型 ID"></label>
+        <label data-jarvis-driver="api">API Key<input id="jarvis-key" class="input" type="password" autocomplete="off" placeholder="仅在当前网页会话中使用"></label>
+      </div>
+      <div id="jarvis-settings-error" class="form-error" role="status"></div>
+      <div class="dialog-actions"><button id="jarvis-settings-cancel" class="button" type="button">取消</button><button id="jarvis-settings-save" class="button primary" type="submit">保存</button></div>
+    </form>
+  </dialog>
   <input id="image-file" type="file" accept="image/*" hidden>
   <input id="file-file" type="file" hidden>
   <dialog id="image-dialog" class="dialog image-dialog" aria-labelledby="image-dialog-title">

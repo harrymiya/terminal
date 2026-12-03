@@ -14,6 +14,7 @@ if [ -d "$agent_icons" ]; then
 fi
 install -m 644 "$source_dir/remote-dev-terminal.svg" "$icon_dir/remote-dev-terminal.svg"
 install -m 644 "$source_dir/core.py" "$install_dir/core.py"
+install -m 644 "$source_dir/jarvis.py" "$install_dir/jarvis.py"
 install -m 644 "$source_dir/host_metrics.py" "$install_dir/host_metrics.py"
 install -m 644 "$source_dir/version.py" "$install_dir/version.py"
 install -m 755 "$source_dir/remote-dev-terminal.py" "$install_dir/remote-dev-terminal.py"

@@ -112,9 +112,46 @@ public partial class MainWindow : Window
                 case "admin-user-save": _ = SaveAdminUserAsync(message); break;
                 case "admin-user-delete": _ = DeleteAdminUserAsync(Number(message, "user_id", 0)); break;
                 case "mcp-result": ResolveMcpCall(message); break;
+                case "jarvis-load-settings": HandleJarvisSettings(message, save: false); break;
+                case "jarvis-save-settings": HandleJarvisSettings(message, save: true); break;
+                case "jarvis-complete": _ = CompleteJarvisAsync(Text(message, "id"), message.GetProperty("messages").GetRawText()); break;
+                case "jarvis-dispatch": DispatchJarvis(message); break;
             }
         }
         catch (Exception ex) { Send(new { type = "notice", message = ex.Message }); }
+    }
+
+    private void HandleJarvisSettings(JsonElement message, bool save)
+    {
+        var id = Text(message, "id");
+        try
+        {
+            if (save) JarvisModel.Save(message.GetProperty("settings"));
+            Send(new { type = "jarvis-result", id, result = JarvisModel.Load() });
+        }
+        catch (Exception error) { Send(new { type = "jarvis-result", id, error = error.Message }); }
+    }
+
+    private async Task CompleteJarvisAsync(string id, string messages)
+    {
+        try
+        {
+            var result = await Task.Run(() => JarvisModel.CompleteAsync(messages));
+            Send(new { type = "jarvis-result", id, result });
+        }
+        catch (Exception error) { Send(new { type = "jarvis-result", id, error = error.Message }); }
+    }
+
+    private void DispatchJarvis(JsonElement message)
+    {
+        var id = Text(message, "id");
+        try
+        {
+            if (!_sessions.TryGetValue(Text(message, "session_id"), out var session) || !session.TryWrite(Text(message, "data")))
+                throw new InvalidOperationException("终端连接已断开。");
+            Send(new { type = "jarvis-result", id, result = true });
+        }
+        catch (Exception error) { Send(new { type = "jarvis-result", id, error = error.Message }); }
     }
 
     private void SendConfig()

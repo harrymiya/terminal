@@ -193,11 +193,7 @@ internal sealed class SshTerminalSession : IDisposable
         }
     }
 
-    public void Write(string text)
-    {
-        if (_disposed || _closed || _input is null || _input.IsInvalid) return;
-        Write(Encoding.UTF8.GetBytes(text));
-    }
+    public void Write(string text) => TryWrite(text);
 
     internal static string ResolveSshExecutable()
     {
@@ -221,11 +217,12 @@ internal sealed class SshTerminalSession : IDisposable
             bundled);
     }
 
-    private void Write(byte[] bytes)
+    public bool TryWrite(string text)
     {
+        var bytes = Encoding.UTF8.GetBytes(text);
         lock (_writeLock)
         {
-            if (_disposed || _closed || _input is null || _input.IsInvalid) return;
+            if (_disposed || _closed || _input is null || _input.IsInvalid) return false;
             var offset = 0;
             while (offset < bytes.Length)
             {
@@ -235,11 +232,12 @@ internal sealed class SshTerminalSession : IDisposable
                 {
                     var error = Marshal.GetLastWin32Error();
                     if (error is not 6 and not 109) throw new Win32Exception(error, "写入终端失败");
-                    return;
+                    return false;
                 }
-                if (written == 0) return;
+                if (written == 0) return false;
                 offset += (int)written;
             }
+            return true;
         }
     }
 

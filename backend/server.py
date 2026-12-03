@@ -651,7 +651,7 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                 "/web/web.css": ("web-terminal", "style.css", "text/css"),
                 "/web/app.js": ("windows/native/www", "app.js", "application/javascript"),
                 **{f"/web/{name}.css": ("windows/native/www", f"{name}.css", "text/css")
-                   for name in ("app", "layout", "scale", "xterm")},
+                   for name in ("app", "layout", "scale", "xterm", "jarvis")},
             }
             asset = web_assets.get(path) if web_terminals else None
             if web_terminals and not asset and (icon := re.fullmatch(r"/web/agent-icons/([a-z0-9-]+\.png)", path)):
@@ -676,7 +676,8 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
             self.send_header("X-Content-Type-Options", "nosniff")
             styles = "'self' 'unsafe-inline'" if is_web else "'self'"
             images = "'self' data: blob:" if is_web else "'self' data:"
-            self.send_header("Content-Security-Policy", f"default-src 'self'; script-src 'self'; style-src {styles}; connect-src 'self'; img-src {images}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            connections = "'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*" if is_web else "'self'"
+            self.send_header("Content-Security-Policy", f"default-src 'self'; script-src 'self'; style-src {styles}; connect-src {connections}; img-src {images}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(body)
             return True

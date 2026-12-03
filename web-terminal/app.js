@@ -35,6 +35,7 @@
   let lastSync = 0;
   let scheduledSync = false;
   let polling = false;
+  let jarvisKey = '';
 
   if (!crypto.randomUUID) {
     crypto.randomUUID = () => {
@@ -95,6 +96,7 @@
 
   async function start(profile) {
     account = profile;
+    jarvisKey = '';
     try { preferences = JSON.parse(localStorage.getItem('rdt-web-prefs:' + profile.username) || '{}') || {}; }
     catch { preferences = {}; }
     config = accountConfig([]);
@@ -422,9 +424,85 @@
     }
   }
 
+  function jarvisEndpoint(value) {
+    let endpoint;
+    try { endpoint = new URL(value); } catch { throw new Error('请填写 Chat Completions API 地址。'); }
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
+    if (endpoint.username || endpoint.password || endpoint.hash ||
+        (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local))) {
+      throw new Error('请填写 HTTPS Chat Completions 地址。本机 API 可使用 HTTP。');
+    }
+    return endpoint.href;
+  }
+
+  async function jarvis(message) {
+    try {
+      if (!account) throw new Error('请先登录。');
+      const storageKey = 'rdt-web-jarvis:' + account.username;
+      let settings = JSON.parse(localStorage.getItem(storageKey) || '{"mode":"cli"}');
+      let result = settings;
+      if (message.action === 'jarvis-save-settings') {
+        const {mode, endpoint, model, key} = message.settings;
+        if (!['cli', 'api'].includes(mode)) throw new Error('请选择 CLI 或 API 驱动。');
+        const next = {mode, endpoint: endpoint.trim(), model: model.trim()};
+        if (mode === 'api') {
+          next.endpoint = jarvisEndpoint(next.endpoint);
+          if (!next.model) throw new Error('请填写 API 模型名称。');
+        }
+        localStorage.setItem(storageKey, JSON.stringify(next));
+        jarvisKey = key.trim() || (next.endpoint === settings.endpoint ? jarvisKey : '');
+        result = next;
+      }
+      if (message.action === 'jarvis-complete') {
+        if (settings.mode === 'cli') {
+          ({result} = await web('jarvis-complete', {messages: message.messages}));
+        } else {
+          const endpoint = jarvisEndpoint(settings.endpoint);
+          const headers = {'Content-Type': 'application/json'};
+          if (jarvisKey) headers.Authorization = 'Bearer ' + jarvisKey;
+          let response;
+          try {
+            response = await fetch(endpoint, {method: 'POST', headers, credentials: 'omit', redirect: 'error',
+              cache: 'no-store', signal: AbortSignal.timeout(60000),
+              body: JSON.stringify({model: settings.model, messages: message.messages})});
+          } catch {
+            throw new Error('模型 API 连接失败。请确认服务可访问，且允许本站 Origin 的 CORS 请求。');
+          }
+          if (!response.ok) throw new Error(`模型 API 返回 HTTP ${response.status}。`);
+          result = (await response.json())?.choices?.[0]?.message?.content;
+        }
+      }
+      emit('jarvis-result', {id: message.id, result});
+    } catch (error) {
+      emit('jarvis-result', {id: message.id, error: error.message});
+    }
+  }
+
+  async function dispatchJarvis(message) {
+    const item = connections.get(message.session_id);
+    try {
+      if (!item?.ready || item.ending) throw new Error('终端连接已断开。');
+      if (item.sending) throw new Error('终端正在处理输入，请稍后重试。');
+      item.sending = true;
+      try { await web('input', {channel: item.channel, data: message.data}); }
+      finally {
+        item.sending = false;
+        if (item.pending) void sendInput(item);
+      }
+      emit('jarvis-result', {id: message.id, result: true});
+    } catch (error) {
+      emit('jarvis-result', {id: message.id, error: error.message});
+    }
+  }
+
   async function handle(message) {
     switch (message.action) {
       case 'load-config': return load();
+      case 'jarvis-load-settings':
+      case 'jarvis-save-settings':
+      case 'jarvis-complete':
+        return jarvis(message);
+      case 'jarvis-dispatch': return dispatchJarvis(message);
       case 'sync-auth':
         if (message.mode === 'logout') {
           try {

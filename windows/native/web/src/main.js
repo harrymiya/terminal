@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import THEMES from './themes.json';
 import AGENT_ICONS from '../../../../assets/agent-icons/catalog.json';
 import { createAutoConfirmState, observeAutoConfirm, resetAutoConfirm } from './auto-confirm.js';
+import { agentAvailable, createJarvis } from './jarvis.js';
 import {
   buildSessionSyncItem,
   findExistingSession,
@@ -288,6 +289,8 @@ function normalizeConfig(raw) {
   const previousViewMode = viewMode;
   const previousTileLayout = tileLayout;
   config = raw && typeof raw === 'object' ? raw : { hosts: [], agents: [] };
+  if (previous && ((previous.sync_username || '') !== (config.sync_username || '')
+      || Boolean(previous.offline_mode) !== Boolean(config.offline_mode))) jarvis.reset();
   if (!Array.isArray(config.local_sessions)) config.local_sessions=[];
   if (!Array.isArray(config.hosts)) config.hosts=[];
   if (!Array.isArray(config.agents)) config.agents=[];
@@ -921,7 +924,7 @@ function renderSessions({ focus = true } = {}) {
       floatingObservers.push(observer);
     }
   }
-  if (focus && !document.querySelector('dialog[open]')) sessions.get(activeSession)?.term.focus();
+  if (focus && !jarvis?.isOpen() && !document.querySelector('dialog[open]')) sessions.get(activeSession)?.term.focus();
   $('session-count').textContent=`${all.length} / ${MAX_SESSIONS}`;
   updateRunningHeaders();
   renderInstances();
@@ -1298,10 +1301,15 @@ function openSession(workspaceIndex) {
     }
   }
   if(sessions.size>=MAX_SESSIONS){showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);return '';}
+  if (jarvis?.isOpen()) jarvis.showMenu();
+  return startSession(host, workspace, agent, true);
+}
+
+function startSession(host, workspace, agent, activate) {
   const id=makeId(), title=formatSessionTitle({workspace,agent});
-  const session=createTerminalSession({id,title,host,workspace,agent,restoreOnly:false,activate:true});
+  const session=createTerminalSession({id,title,host,workspace,agent,restoreOnly:false,activate});
   recordOperationLog({ sessionId: id, sessionName: title, host, workspace, agent, action: 'open' });
-  renderSessions();
+  renderSessions({ focus: activate });
   if(host.is_local)sendConfig();
   if(!host.is_local)post({action:'session-sync',method:'PUT',host:session.host,id,item:buildSessionSyncItem(session)});
   connectSession(session);
@@ -1534,6 +1542,7 @@ function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
 }
 function handleNativeMessage(event) {
   const msg=event.data;
+  if (msg.type === 'jarvis-result') { jarvis?.receive(msg); return; }
   if(msg.type==='config'){normalizeConfig(msg.config);restoreLocalSessions();return;}
   if(msg.type==='operation-logs'){config.operation_logs=Array.isArray(msg.logs)?msg.logs:[];if($('operation-logs-dialog')?.open)renderOperationLogs();return;}
   if(msg.type==='sync-sessions'){reconcileSyncedSessions(msg.hosts||{},msg.remapped_hosts||{});return;}
@@ -1722,6 +1731,27 @@ async function executeMcpTool(name,a){
   if(name==='get_ssh_public_key'){return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'get-ssh-public-key',request_id,generate_if_missing:Boolean(a.generate_if_missing)});});}
   throw new Error(`未知 MCP 工具：${name}`);
 }
+
+const jarvis = createJarvis({
+  $, post,
+  inventory: () => [
+    ...allHosts().filter(host => !host.hidden).flatMap(host => (host.directories || []).flatMap(workspace =>
+      agentsForHost(host).filter(agentAvailable).map(agent => ({ host: { ...host }, workspace: { ...workspace }, agent: { ...agent } })))),
+    ...[...sessions.values()].map(session => ({ host: session.host, workspace: session.workspace, agent: session.agent, session })),
+  ],
+  start(target) {
+    const host = allHosts().find(item => item.id === target.host.id && !item.hidden);
+    const workspace = host?.directories?.find(item => item.path === target.workspace.path && item.name === target.workspace.name);
+    const agent = host && agentsForHost(host).find(item => item.command === target.agent.command && item.name === target.agent.name);
+    if (!host || !workspace || !agent || !agentAvailable(agent)) throw new Error('目标配置已变更，请重新向 Jarvis 派发。');
+    if (sessions.size >= MAX_SESSIONS) throw new Error(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
+    return startSession(host, workspace, agent, false);
+  },
+  open: restoreSession,
+  lookup: id => sessions.get(id),
+  copy: text => post({ action: 'write-clipboard-text', text }),
+  fit: fitSessions,
+});
 
 $('add-host').addEventListener('click',()=>editHost());
 $('add-agent').addEventListener('click',()=>editAgent());

@@ -174,6 +174,7 @@ class WebTerminals:
         self.stopped = threading.Event()
         self.pending = {}
         self.temp = None
+        self.jarvis_slots = threading.BoundedSemaphore(2)
         threading.Thread(target=self._maintain, daemon=True).start()
 
     def _maintain(self):
@@ -386,6 +387,8 @@ class WebTerminals:
         return handler.reply(200, result)
 
     def action(self, owner, action, data):
+        if action == "jarvis-complete":
+            return self.jarvis_complete(data.get("messages"))
         if action == "detach":
             channels = data.get("channels")
             if not isinstance(channels, list) or len(channels) > 8 or any(
@@ -471,6 +474,34 @@ class WebTerminals:
             title = output.decode("utf-8", "replace").strip()
             return {"title": title.removeprefix("RDT_TITLE:")[:512] if title.startswith("RDT_TITLE:") else ""}
         return self.quota(owner, host, data)
+
+    def jarvis_complete(self, messages):
+        try:
+            command = json.loads(os.environ.get("RDT_WEB_JARVIS_CLI", "null"))
+        except ValueError:
+            command = None
+        if not isinstance(command, list) or not command or any(not isinstance(arg, str) or not arg for arg in command):
+            raise ValueError("服务管理员尚未配置 Jarvis CLI。可在系统设置中选择 API 驱动。")
+        if (not isinstance(messages, list) or not 1 <= len(messages) <= 12
+                or any(not isinstance(message, dict) or message.get("role") not in ("system", "user", "assistant")
+                       or not isinstance(message.get("content"), str) for message in messages)):
+            raise ValueError("无效的 Jarvis 对话请求。")
+        prompt = json.dumps([{"role": message["role"], "content": message["content"]} for message in messages], ensure_ascii=False)
+        if not self.jarvis_slots.acquire(blocking=False):
+            raise ValueError("Jarvis CLI 正忙，请稍后重试。")
+        try:
+            with tempfile.TemporaryDirectory(prefix="rdt-web-jarvis-") as directory:
+                process = subprocess.run(command, cwd=directory, input=prompt, encoding="utf-8", errors="replace",
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("服务端 Jarvis CLI 响应超时。") from error
+        except OSError as error:
+            raise ValueError("无法启动服务端 Jarvis CLI，请联系服务管理员。") from error
+        finally:
+            self.jarvis_slots.release()
+        if process.returncode or len(process.stdout) > 65536:
+            raise ValueError("服务端 Jarvis CLI 返回失败或响应过长。")
+        return {"result": process.stdout}
 
     def quota(self, owner, host, data):
         kind, executable = core.quota_agent(string(data, "command"))
