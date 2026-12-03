@@ -48,23 +48,33 @@ object AppUpdateClient {
                 return@withContext Result.success(null)
             }
             runCatching {
-                val connection = openGet(
-                    BuildConfig.APP_UPDATE_MANIFEST_URL,
-                    allowedHost = BuildConfig.APP_UPDATE_MANIFEST_HOST,
-                )
-                val manifest = try {
+                val manifestUrl = Uri.parse(BuildConfig.APP_UPDATE_MANIFEST_URL)
+                    .buildUpon()
+                    .appendQueryParameter("version_code", BuildConfig.VERSION_CODE.toString())
+                    .build()
+                    .toString()
+                val connection = openGet(manifestUrl, allowedHost = BuildConfig.APP_UPDATE_MANIFEST_HOST)
+                val envelope = try {
                     if (connection.responseCode !in 200..299) error("版本检查失败（HTTP ${connection.responseCode}）")
                     JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
                 } finally {
                     connection.disconnect()
                 }
                 prefs.edit().putLong(CHECKED_AT, now).apply()
+                require(!envelope.has("code") || envelope.optInt("code") == 0) { envelope.optString("msg", "版本检查失败") }
+                val manifest = envelope.optJSONObject("data") ?: envelope
+                if (manifest.optString("action") == "latest") return@runCatching null
                 val packageName = manifest.optString("packageName", manifest.optString("package_name")).trim()
                 require(packageName.isBlank() || packageName == context.packageName) { "更新清单中的应用包名不匹配" }
                 val versionCode = manifest.optInt("versionCode", manifest.optInt("version_code", 0))
                 if (versionCode <= BuildConfig.VERSION_CODE) return@runCatching null
                 val versionName = manifest.optString("versionName", manifest.optString("version_name")).trim()
-                val apkUrl = manifest.optString("apkUrl", manifest.optString("apk_url")).trim()
+                val apkUrlValue = manifest.optString("apkUrl", manifest.optString("apk_url", manifest.optString("download_url"))).trim()
+                val apkUrl = if (apkUrlValue.startsWith("/")) {
+                    BuildConfig.APP_UPDATE_BASE_URL + apkUrlValue
+                } else {
+                    apkUrlValue
+                }
                 val sha256 = manifest.optString("sha256").trim().lowercase(Locale.ROOT)
                 val size = manifest.optLong("size", 0L)
                 require(versionName.isNotBlank()) { "更新清单缺少版本名称" }
@@ -209,20 +219,24 @@ object AppUpdateClient {
 
     private fun isAllowedHttpsUrl(raw: String, allowedHost: String): Boolean = runCatching {
         val uri = URI(raw)
+        val expectedPort = if (allowedHost == BuildConfig.APP_UPDATE_CDN_HOST) 443 else BuildConfig.APP_UPDATE_PORT
+        val validPort = if (uri.port == -1) expectedPort == 443 else uri.port == expectedPort
         uri.scheme.equals("https", ignoreCase = true) &&
             uri.host.equals(allowedHost, ignoreCase = true) &&
-            uri.userInfo == null && uri.port in listOf(-1, 443)
+            uri.userInfo == null && validPort
     }.getOrDefault(false)
 
     private fun isAllowedDownloadUrl(raw: String): Boolean =
-        isAllowedHttpsUrl(raw, BuildConfig.APP_UPDATE_DOWNLOAD_HOST)
+        isAllowedHttpsUrl(raw, BuildConfig.APP_UPDATE_DOWNLOAD_HOST) ||
+            isAllowedHttpsUrl(raw, BuildConfig.APP_UPDATE_CDN_HOST)
 
     private fun openGet(
         rawUrl: String,
         rangeStart: Long? = null,
-        allowedHost: String = BuildConfig.APP_UPDATE_DOWNLOAD_HOST,
+        allowedHost: String? = null,
     ): HttpURLConnection {
-        require(isAllowedHttpsUrl(rawUrl, allowedHost)) { "仅允许从配置的 Wish HTTPS 地址获取更新" }
+        val allowed = if (allowedHost == null) isAllowedDownloadUrl(rawUrl) else isAllowedHttpsUrl(rawUrl, allowedHost)
+        require(allowed) { "仅允许从配置的 Wish HTTPS 地址获取更新" }
         return (URL(rawUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false

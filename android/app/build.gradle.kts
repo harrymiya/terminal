@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -12,14 +14,22 @@ android {
         applicationId = "dev.remote.terminal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 185
-        versionName = "1.2.53"
-        val updateDownloadHost = providers.gradleProperty("appUpdateDownloadHost")
-            .orElse("rxapp.ruixinjiankang.com.cn")
+        versionCode = 186
+        versionName = "1.2.54"
+        val updateBaseUrl = providers.gradleProperty("appUpdateBaseUrl")
+            .orElse("https://rxtest.shdmu-ch.com:18801")
             .get()
-        buildConfigField("String", "APP_UPDATE_MANIFEST_URL", "\"https://$updateDownloadHost/downloads/remote-dev-terminal/version.json\"")
-        buildConfigField("String", "APP_UPDATE_MANIFEST_HOST", "\"$updateDownloadHost\"")
-        buildConfigField("String", "APP_UPDATE_DOWNLOAD_HOST", "\"$updateDownloadHost\"")
+            .trimEnd('/')
+        val updateOrigin = URI(updateBaseUrl)
+        require(updateOrigin.scheme == "https" && !updateOrigin.host.isNullOrBlank() && updateOrigin.userInfo == null)
+        val updateHost = updateOrigin.host
+        val updatePort = if (updateOrigin.port == -1) 443 else updateOrigin.port
+        buildConfigField("String", "APP_UPDATE_BASE_URL", "\"$updateBaseUrl\"")
+        buildConfigField("String", "APP_UPDATE_MANIFEST_URL", "\"$updateBaseUrl/api/app/wish/remote-dev-terminal/version/latest\"")
+        buildConfigField("String", "APP_UPDATE_MANIFEST_HOST", "\"$updateHost\"")
+        buildConfigField("String", "APP_UPDATE_DOWNLOAD_HOST", "\"$updateHost\"")
+        buildConfigField("int", "APP_UPDATE_PORT", "$updatePort")
+        buildConfigField("String", "APP_UPDATE_CDN_HOST", "\"cdn.ruixinjiankang.com.cn\"")
         val apkBuildTime = providers.gradleProperty("apkBuildTime").orElse("").get()
         buildConfigField("String", "APP_BUILD_TIME", "\"$apkBuildTime\"")
         ndk {

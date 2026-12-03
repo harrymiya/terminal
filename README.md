@@ -85,7 +85,7 @@ Set `APK_RELEASE_TOKEN` or store the token in the ignored file
 APK_RELEASE_UPDATE_LOG="Remote Dev Terminal update" bash scripts/release-test.sh
 ```
 
-The upload creates a non-forced draft on the APP test management endpoint. Publishing remains a separate step in Wish Admin. See
+The upload creates a non-forced draft on the APP test management endpoint. Android update checks use the APP Test dev endpoint and select only `RemoteDevTerminal-*.apk` records, including drafts, so they do not offer another Android app's release. Publishing remains a separate step in Wish Admin. See
 [`remote-dev-terminal-apk`](.agents/skills/remote-dev-terminal-apk/SKILL.md)
 for the full packaging workflow.
 

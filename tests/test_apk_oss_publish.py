@@ -14,7 +14,7 @@ class AppUpdateReleaseTests(unittest.TestCase):
     def test_release_constants_match_android_client(self):
         build_file = (ROOT / "android/app/build.gradle.kts").read_text()
         client = (ROOT / "android/app/src/main/java/dev/remote/terminal/update/AppUpdateClient.kt").read_text()
-        self.assertIn("/downloads/remote-dev-terminal/version.json", build_file)
+        self.assertIn("/api/app/wish/remote-dev-terminal/version/latest", build_file)
         self.assertIn("RemoteDevTerminal-update.apk", client)
         self.assertIn("MessageDigest.getInstance(\"SHA-256\")", client)
         self.assertIn("FileProvider.getUriForFile", client)
@@ -22,10 +22,10 @@ class AppUpdateReleaseTests(unittest.TestCase):
         self.assertIn("APP_UPDATE_DOWNLOAD_HOST", client)
         self.assertIn("APP_UPDATE_MANIFEST_HOST", build_file)
         self.assertIn("APP_UPDATE_MANIFEST_HOST", client)
-        self.assertNotIn("APP_UPDATE_CDN_HOST", build_file + client)
+        self.assertIn("APP_UPDATE_CDN_HOST", build_file + client)
         build_script = (ROOT / "scripts/build-apk.sh").read_text()
-        self.assertIn("appUpdateDownloadHost=$UPDATE_DOWNLOAD_HOST", build_script)
-        self.assertNotIn("appUpdateManifestHost", build_script)
+        self.assertIn("appUpdateBaseUrl=$UPDATE_BASE_URL", build_script)
+        self.assertNotIn("appUpdateDownloadHost", build_script)
 
     def test_build_record_tracks_version_time_and_apk_bytes(self):
         info_script = ROOT / "scripts/apk-build-info.py"
