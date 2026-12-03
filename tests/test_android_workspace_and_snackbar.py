@@ -9,15 +9,14 @@ TASK_TRACKER = ROOT / "android/app/src/main/java/dev/remote/terminal/jarvis/watc
 
 
 class AndroidWorkspaceAndSnackbarTests(unittest.TestCase):
-    def test_no_white_snackbar_or_watch_alert_popup(self):
+    def test_no_snackbar_or_watch_alert_popup(self):
         main_src = MAIN_ACTIVITY.read_text(encoding="utf-8")
         watch_src = WATCH_NOTIFICATIONS.read_text(encoding="utf-8")
         self.assertNotIn("WatchNotifications.alerts", main_src)
         self.assertNotIn("WatchAlert", watch_src)
-        self.assertIn("inverseSurface = PanelRaised", main_src)
-        self.assertIn("inverseOnSurface = White", main_src)
-        self.assertIn("inversePrimary = Mint", main_src)
-        self.assertIn("containerColor = PanelRaised", main_src)
+        self.assertNotIn("SnackbarHost", main_src)
+        self.assertNotIn("SnackbarHostState", main_src)
+        self.assertNotIn("showSnackbar", main_src)
 
     def test_initial_connecting_not_marked_disconnected(self):
         tracker_src = TASK_TRACKER.read_text(encoding="utf-8")

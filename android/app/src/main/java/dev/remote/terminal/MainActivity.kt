@@ -148,9 +148,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -725,7 +722,6 @@ private fun RemoteTerminalApp(
         AutoConfirmEngine.globalEnabled = autoEnterEnabled
         AutoConfirmEngine.globalDelaySeconds = autoEnterDelaySeconds
 
-        val snackbars = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
 
         fun showWatchedSession(id: String): Boolean {
@@ -745,8 +741,8 @@ private fun RemoteTerminalApp(
                         }
                     }
                     requestedWatchSession.compareAndSet(id, null)
-                    if (!showWatchedSession(id)) launch {
-                        snackbars.showSnackbar("这条提醒对应的终端已关闭。")
+                    if (!showWatchedSession(id)) {
+                        Toast.makeText(appContext, "这条提醒对应的终端已关闭。", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -849,7 +845,7 @@ private fun RemoteTerminalApp(
                 store.saveJarvisEnabled(false)
                 dev.remote.terminal.jarvis.coordinator.JarvisCoordinator.toggleEnabled(false)
                 scope.launch {
-                    snackbars.showSnackbar("需要麦克风权限才能开启 Jarvis 语音助手")
+                    Toast.makeText(appContext, "需要麦克风权限才能开启 Jarvis 语音助手", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -1142,7 +1138,7 @@ private fun RemoteTerminalApp(
                         }
                     }
                 }.onFailure { error ->
-                    snackbars.showSnackbar("主机配置同步失败，将自动重试：${error.message}")
+                    android.util.Log.w("SyncHosts", "主机配置同步失败：${error.message}")
                 }
             }
         }
@@ -1202,7 +1198,7 @@ private fun RemoteTerminalApp(
                         if (workspaceVersions[host.id] != version && latestHost != null) {
                             syncWorkspaceList(latestHost, latestHost.directories)
                         } else {
-                            snackbars.showSnackbar("工作区同步失败，将自动重试：${it.message}")
+                            android.util.Log.w("SyncWorkspaces", "工作区同步失败：${it.message}")
                         }
                     }
             }
@@ -1260,7 +1256,7 @@ private fun RemoteTerminalApp(
                             replaceAgents(SyncClient.agentsFromSnapshot(response))
                         }
                     }
-                    .onFailure { snackbars.showSnackbar("Agent 同步失败：${it.message}") }
+                    .onFailure { android.util.Log.w("SyncAgents", "Agent 同步失败：${it.message}") }
             }
         }
 
@@ -1648,7 +1644,9 @@ private fun RemoteTerminalApp(
                 return
             }
             runCatching { TerminalKeepAliveService.start(appContext) }
-                .onFailure { error -> scope.launch { snackbars.showSnackbar("后台 SSH 保活未能启动：${error.message ?: "系统拒绝启动服务"}") } }
+                .onFailure { error ->
+                    Toast.makeText(appContext, "后台 SSH 保活未能启动：${error.message ?: "系统拒绝启动服务"}", Toast.LENGTH_SHORT).show()
+                }
             val same = sessions.count { it.task.host.id == host.id && it.task.directory.id == directory.id && it.task.agent.id == agent.id }
             val agentLabel = if (same == 0) agent.name else "${agent.name} ${same + 1}"
             val baseDisplayName = if (directory.name.isNotBlank()) "${directory.name} · $agentLabel" else agentLabel
@@ -1741,7 +1739,7 @@ private fun RemoteTerminalApp(
             val host = hosts.firstOrNull { it.id == entry.hostId }
                 ?: hosts.firstOrNull { it.name == entry.hostName }
             if (host == null) {
-                scope.launch { snackbars.showSnackbar("未找到主机 ${entry.hostName}，请先添加主机") }
+                Toast.makeText(appContext, "未找到主机 ${entry.hostName}，请先添加主机", Toast.LENGTH_SHORT).show()
                 return
             }
             val dir = host.directories.firstOrNull { it.path == entry.directoryPath || it.id == entry.directoryId }
@@ -1779,7 +1777,7 @@ private fun RemoteTerminalApp(
                 return
             }
             val currentHost = hosts.firstOrNull { it.id == host.id } ?: run {
-                scope.launch { snackbars.showSnackbar("找不到远端实例对应的主机，请先同步或重新添加主机") }
+                Toast.makeText(appContext, "找不到远端实例对应的主机，请先同步或重新添加主机", Toast.LENGTH_SHORT).show()
                 return
             }
             val effectiveHost = if (currentHost.password.isNotBlank()) currentHost else currentHost.copy(password = store.loadHostPassword(currentHost.id))
@@ -1830,7 +1828,7 @@ private fun RemoteTerminalApp(
             if (!offlineMode && autoSyncEnabled) {
                 scope.launch {
                     runCatching { syncSharedSessions(host) }
-                        .onFailure { snackbars.showSnackbar("${host.name} 同步失败：${it.message}") }
+                        .onFailure { android.util.Log.w("SyncShared", "${host.name} 同步失败：${it.message}") }
                 }
             }
         }
@@ -4010,7 +4008,7 @@ private fun RemoteTerminalApp(
                             syncToken = ""
                             store.saveSyncSettings(syncUrl, "")
                         } else {
-                            snackbars.showSnackbar("${host.name} 同步失败：$message")
+                            android.util.Log.w("SyncHosts", "${host.name} 同步失败：$message")
                         }
                     }
                     runCatching { syncSharedSessions(host) }
@@ -4018,7 +4016,6 @@ private fun RemoteTerminalApp(
                         .onFailure { error ->
                             val message = error.message ?: "网络请求失败"
                             sessionSyncErrors[host.id] = "${host.name} 会话同步失败：$message"
-                            snackbars.showSnackbar("${host.name} 会话同步失败：$message")
                         }
                 }
                 runCatching { syncOperationLogs() }
@@ -4107,7 +4104,7 @@ private fun RemoteTerminalApp(
                         onRefresh = {
                             scope.launch {
                                 runCatching { syncOperationLogs() }
-                                    .onFailure { snackbars.showSnackbar("日志同步失败：${it.message}") }
+                                    .onFailure { Toast.makeText(appContext, "日志同步失败：${it.message}", Toast.LENGTH_SHORT).show() }
                             }
                         },
                         onRestore = { entry -> restoreFromLog(entry) },
@@ -4290,7 +4287,7 @@ private fun RemoteTerminalApp(
                         onRefresh = {
                             scope.launch {
                                 runCatching { syncOperationLogs() }
-                                    .onFailure { snackbars.showSnackbar("日志同步失败：${it.message}") }
+                                    .onFailure { Toast.makeText(appContext, "日志同步失败：${it.message}", Toast.LENGTH_SHORT).show() }
                             }
                         },
                         onRestore = { entry -> restoreFromLog(entry) },
@@ -4367,19 +4364,6 @@ private fun RemoteTerminalApp(
                 }
             }
             dev.remote.terminal.jarvis.ui.JarvisVoiceprintOverlay(modifier = Modifier.align(Alignment.BottomCenter))
-            SnackbarHost(
-                snackbars,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 8.dp),
-            ) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = PanelRaised,
-                    contentColor = White,
-                    actionColor = Mint,
-                    dismissActionContentColor = Muted,
-                    shape = RoundedCornerShape(12.dp),
-                )
-            }
         }
 
         contactToConfirm?.let { contact ->
