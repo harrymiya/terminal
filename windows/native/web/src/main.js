@@ -51,6 +51,7 @@ const floatingObservers = [];
 let activeFloatDragCleanup = null;
 const pendingMcp = new Map();
 const sessions = new Map();
+const MAX_SESSIONS = 20;
 const metricsByHost = new Map();
 const quotaByAgent = new Map();
 const sshEndpoints = new Map();
@@ -921,7 +922,7 @@ function renderSessions({ focus = true } = {}) {
     }
   }
   if (focus && !document.querySelector('dialog[open]')) sessions.get(activeSession)?.term.focus();
-  $('session-count').textContent=`${all.length} / 8`;
+  $('session-count').textContent=`${all.length} / ${MAX_SESSIONS}`;
   updateRunningHeaders();
   renderInstances();
   renderMinimized();
@@ -1296,7 +1297,7 @@ function openSession(workspaceIndex) {
       return existing.id;
     }
   }
-  if(sessions.size>=8){showError('最多同时打开 8 个终端。');return '';}
+  if(sessions.size>=MAX_SESSIONS){showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);return '';}
   const id=makeId(), title=formatSessionTitle({workspace,agent});
   const session=createTerminalSession({id,title,host,workspace,agent,restoreOnly:false,activate:true});
   recordOperationLog({ sessionId: id, sessionName: title, host, workspace, agent, action: 'open' });
@@ -1308,7 +1309,7 @@ function openSession(workspaceIndex) {
 }
 
 function openSyncedSession(host, item) {
-  if (!host || !isValidSessionId(item?.id) || sessions.size >= 8) return null;
+  if (!host || !isValidSessionId(item?.id) || sessions.size >= MAX_SESSIONS) return null;
   const id = normalizeSessionId(item.id);
   const existing = findExistingSession(sessions.values(), {
     id,
@@ -1343,11 +1344,11 @@ function openSyncedSession(host, item) {
 
 function restoreLocalSessions() {
   const host = config.local_host;
-  if (!host?.is_local || sessions.size >= 8) return;
+  if (!host?.is_local || sessions.size >= MAX_SESSIONS) return;
   let changed = false;
   for (const item of config.local_sessions) {
     const id = normalizeSessionId(item?.id);
-    if (!isValidSessionId(id) || sessions.has(id) || sessions.size >= 8) continue;
+    if (!isValidSessionId(id) || sessions.has(id) || sessions.size >= MAX_SESSIONS) continue;
     if (!item.directory_path || !item.agent_command) continue;
     const workspace = (host.directories || []).find(entry => entry.path === item.directory_path) || {
       name: item.directory_name || item.directory_path,
@@ -1704,7 +1705,7 @@ async function executeMcpTool(name,a){
   if(['add_agent','edit_agent','delete_agent'].includes(name)){const [hostIndex,host]=resolveMcpHost(a),list=mutableAgents(host);let index=a.agent_index!==undefined?Number(a.agent_index):a.agent_name?list.findIndex(x=>x.name===a.agent_name):-1;if(name==='add_agent'){const agent={name:argText(a,'name').trim(),command:argText(a,'command').trim()};if(!agent.name||!agent.command)throw new Error('Agent 名称和命令不能为空');list.push(agent);host.selected_agent=list.length-1;sendConfig();render();return {host_index:hostIndex,agent_index:list.length-1,agent};}if(index<0||index>=list.length)throw new Error('未找到指定 Agent');if(name==='delete_agent'){const [deleted]=list.splice(index,1);host.selected_agent=Math.min(index,Math.max(0,list.length-1));sendConfig();render();return {host_index:hostIndex,deleted_agent:deleted};}const updated={...list[index],name:argText(a,'name',list[index].name).trim(),command:argText(a,'command',list[index].command).trim()};if(!updated.name||!updated.command)throw new Error('Agent 名称和命令不能为空');list[index]=updated;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent:updated};}
   if(['add_workspace','edit_workspace','delete_workspace','move_workspace'].includes(name)){const [hostIndex,host]=resolveMcpHost(a);host.directories||=[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?host.directories.findIndex(w=>w.path===a.workspace_path):a.workspace_name?host.directories.findIndex(w=>w.name===a.workspace_name):-1;if(name==='add_workspace'){const workspace={name:argText(a,'name').trim(),path:argText(a,'path').trim()};if(!workspace.name||!isWorkspacePathValid(host,workspace.path))throw new Error('工作区需要名称和当前系统格式的绝对路径');host.directories.push(workspace);sendConfig();render();return {host_index:hostIndex,workspace_index:host.directories.length-1,workspace};}if(index<0||index>=host.directories.length)throw new Error('未找到指定工作区');if(name==='delete_workspace'){const [deleted]=host.directories.splice(index,1);sendConfig();render();return {host_index:hostIndex,deleted_workspace:deleted};}if(name==='move_workspace'){const target=Math.max(0,Math.min(host.directories.length-1,index+Number(a.offset||0)));[host.directories[index],host.directories[target]]=[host.directories[target],host.directories[index]];sendConfig();render();return {host_index:hostIndex,directories:host.directories};}const updated={...host.directories[index],name:argText(a,'name',host.directories[index].name).trim(),path:argText(a,'path',host.directories[index].path).trim()};if(!updated.name||!isWorkspacePathValid(host,updated.path))throw new Error('工作区名称和绝对路径无效');host.directories[index]=updated;sendConfig();render();return {host_index:hostIndex,workspace_index:index,workspace:updated};}
   if(name==='browse_remote_directory'){const [,host]=resolveMcpHost(a);if(host.is_local)throw new Error('本机工作区请在 Windows 文件选择器中添加');return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'browse-directories',request_id,host,path:argText(a,'path','~')});});}
-  if(name==='open_terminal'){const [,host]=resolveMcpHost(a);const [,agent]=resolveMcpAgent(host,a);const [,workspace]=resolveMcpWorkspace(host,a);activeHost=host.id;host.selected_agent=agentsForHost(host).indexOf(agent);sendConfig();render();const id=openSession(host.directories.indexOf(workspace));if(!id)throw new Error('无法打开终端，可能已达到 8 个会话上限');return {session:sessionState(sessions.get(id),[...sessions.keys()].indexOf(id))};}
+  if(name==='open_terminal'){const [,host]=resolveMcpHost(a);const [,agent]=resolveMcpAgent(host,a);const [,workspace]=resolveMcpWorkspace(host,a);activeHost=host.id;host.selected_agent=agentsForHost(host).indexOf(agent);sendConfig();render();const id=openSession(host.directories.indexOf(workspace));if(!id)throw new Error(`无法打开终端，可能已达到 ${MAX_SESSIONS} 个会话上限`);return {session:sessionState(sessions.get(id),[...sessions.keys()].indexOf(id))};}
   if(name==='focus_terminal'){const [index,s]=resolveMcpSession(a);activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();return {session:sessionState(s,index)};}
   if(name==='close_terminal'){const [index,s]=resolveMcpSession(a);closeSession(s.id);return {closed_session_id:s.id,closed_index:index,remaining_sessions:sessions.size};}
   if(name==='reconnect_terminal'){const [index,s]=resolveMcpSession(a);return {reconnecting_session_id:s.id,session_index:index,reconnecting:connectSession(s)};}
@@ -2135,8 +2136,8 @@ function restoreFromOperationLog(entry) {
   if (host.id !== activeHost) {
     activeHost = host.id;
   }
-  if (sessions.size >= 8) {
-    showError('最多同时打开 8 个终端。');
+  if (sessions.size >= MAX_SESSIONS) {
+    showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
     return;
   }
   const workspace = (host.directories || []).find((d) => d.path === entry.directory_path || d.id === entry.directory_id) || {
