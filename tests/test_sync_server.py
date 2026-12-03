@@ -801,6 +801,68 @@ class SyncServerTest(unittest.TestCase):
             self.assertEqual(result.stdout, "RDT_TITLE:Recovered AGY title")
             self.assertEqual((session_store / legacy_agy_session_id).read_text(encoding="utf-8"), legacy_agy_id)
 
+    def test_workspace_reorder_persists_and_merges_concurrent_edits(self):
+        host_id = "workspace-order-host"
+        endpoint = f"/v1/workspaces/{host_id}"
+        a = {"id": "1", "name": "Alpha", "path": "/srv/alpha", "icon": "📁"}
+        b = {"id": "2", "name": "Beta", "path": "/srv/beta", "icon": "📁"}
+        c = {"id": "3", "name": "Gamma", "path": "/srv/gamma", "icon": "📁"}
+        d = {"id": "4", "name": "Delta", "path": "/srv/delta", "icon": "📁"}
+
+        status, rev1 = self.request("PUT", endpoint, {"workspaces": [a, b, c], "base_revision": 0})
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in rev1["workspaces"]], ["Alpha", "Beta", "Gamma"])
+
+        # Direct reorder persists across subsequent GETs.
+        status, rev2 = self.request("PUT", endpoint, {
+            "workspaces": [rev1["workspaces"][2], rev1["workspaces"][0], rev1["workspaces"][1]],
+            "base_revision": rev1["revision"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in self.request("GET", endpoint)[1]["workspaces"]],
+                         ["Gamma", "Alpha", "Beta"])
+
+        # Client 1 adds Delta while Client 2 concurrently reorders [Beta, Gamma, Alpha] from rev2.
+        status, rev3 = self.request("PUT", endpoint, {
+            "workspaces": rev2["workspaces"] + [d],
+            "base_revision": rev2["revision"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in rev3["workspaces"]], ["Gamma", "Alpha", "Beta", "Delta"])
+
+        status, rev4 = self.request("PUT", endpoint, {
+            "workspaces": [rev2["workspaces"][2], rev2["workspaces"][0], rev2["workspaces"][1]],
+            "base_revision": rev2["revision"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in rev4["workspaces"]], ["Beta", "Gamma", "Alpha", "Delta"])
+        self.assertEqual([item["name"] for item in self.request("GET", endpoint)[1]["workspaces"]],
+                         ["Beta", "Gamma", "Alpha", "Delta"])
+
+        # Client 1 deletes Alpha while Client 2 concurrently moves Delta before Gamma from rev4.
+        without_alpha = [item for item in rev4["workspaces"] if item["name"] != "Alpha"]
+        status, rev5 = self.request("PUT", endpoint, {"workspaces": without_alpha, "base_revision": rev4["revision"]})
+        self.assertEqual(status, 200)
+        status, rev6 = self.request("PUT", endpoint, {
+            "workspaces": [rev4["workspaces"][0], rev4["workspaces"][3], rev4["workspaces"][1], rev4["workspaces"][2]],
+            "base_revision": rev4["revision"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in rev6["workspaces"]], ["Beta", "Delta", "Gamma"])
+
+        # Concurrent reorder from same base favors the latest incoming reorder.
+        status, rev7 = self.request("PUT", endpoint, {
+            "workspaces": [rev6["workspaces"][2], rev6["workspaces"][1], rev6["workspaces"][0]],
+            "base_revision": rev6["revision"],
+        })
+        self.assertEqual(status, 200)
+        status, rev8 = self.request("PUT", endpoint, {
+            "workspaces": [rev6["workspaces"][1], rev6["workspaces"][0], rev6["workspaces"][2]],
+            "base_revision": rev6["revision"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in rev8["workspaces"]], ["Delta", "Beta", "Gamma"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -593,18 +593,58 @@ function renderWorkspaces() {
   const host=currentHost(), workspaces=host?.directories || [];
   workspaceList.replaceChildren();
   $('empty-workspaces').style.display=workspaces.length?'none':'block';
+  let dragFromIndex = -1;
   workspaces.forEach((workspace,index)=>{
     const row=document.createElement('div'); row.className='workspace-row';
+    if (editing) {
+      row.draggable = true;
+      row.addEventListener('dragstart', (event) => {
+        if (event.target instanceof HTMLElement && event.target.closest('.workspace-edit button')) {
+          event.preventDefault();
+          return;
+        }
+        dragFromIndex = index;
+        row.classList.add('is-dragging');
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', String(index));
+        }
+      });
+      row.addEventListener('dragover', (event) => {
+        if (dragFromIndex < 0 || dragFromIndex === index) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        row.classList.add('is-drop-target');
+      });
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('is-drop-target');
+      });
+      row.addEventListener('drop', (event) => {
+        row.classList.remove('is-drop-target');
+        const raw = event.dataTransfer?.getData('text/plain');
+        const from = dragFromIndex >= 0 ? dragFromIndex : Number(raw);
+        dragFromIndex = -1;
+        if (!Number.isInteger(from) || from < 0 || from === index) return;
+        event.preventDefault();
+        reorderWorkspace(from, index);
+      });
+      row.addEventListener('dragend', () => {
+        dragFromIndex = -1;
+        row.classList.remove('is-dragging');
+        for (const item of workspaceList.querySelectorAll('.is-drop-target')) item.classList.remove('is-drop-target');
+      });
+    }
     const open=document.createElement('button'); open.className='workspace-button';
     open.innerHTML=`<span class="workspace-icon" aria-hidden="true">📁</span><span class="workspace-name">${escapeHtml(workspace.name || workspace.path)}</span>`;
     open.title=workspace.path || ''; open.addEventListener('click',()=>openSession(index)); row.append(open);
     const actions=document.createElement('span'); actions.className='workspace-edit';
-    const bindMove=(button,offset,toTop)=>{let timer=0;button.addEventListener('click',()=>{clearTimeout(timer);timer=setTimeout(()=>{timer=0;moveWorkspace(index,offset);},220);});button.addEventListener('dblclick',(event)=>{event.preventDefault();clearTimeout(timer);timer=0;moveWorkspaceToEdge(index,toTop);});};
-    const up=document.createElement('button'); up.textContent='↑';up.title='上移工作区（双击置顶）';up.disabled=index===0;bindMove(up,-1,true);
-    const down=document.createElement('button'); down.textContent='↓';down.title='下移工作区（双击置底）';down.disabled=index===workspaces.length-1;bindMove(down,1,false);
-    const edit=document.createElement('button'); edit.textContent='✎'; edit.title='编辑工作区'; edit.addEventListener('click',()=>editWorkspace(index));
-    const remove=document.createElement('button'); remove.textContent='×'; remove.title='删除工作区'; remove.addEventListener('click',()=>deleteWorkspace(index));
-    actions.append(up,down,edit,remove); row.append(actions); workspaceList.append(row);
+    const grip=document.createElement('span'); grip.className='workspace-drag-handle'; grip.textContent='⋮⋮'; grip.title='拖动调整工作区排序'; grip.setAttribute('aria-hidden','true');
+    const pin=document.createElement('button'); pin.type='button'; pin.textContent='⤒'; pin.title='置顶工作区'; pin.disabled=index===0; pin.addEventListener('click',()=>moveWorkspaceToEdge(index,true));
+    const up=document.createElement('button'); up.type='button'; up.textContent='↑'; up.title='上移工作区（Shift+点击置顶）'; up.disabled=index===0; up.addEventListener('click',(event)=>event.shiftKey?moveWorkspaceToEdge(index,true):moveWorkspace(index,-1));
+    const down=document.createElement('button'); down.type='button'; down.textContent='↓'; down.title='下移工作区（Shift+点击置底）'; down.disabled=index===workspaces.length-1; down.addEventListener('click',(event)=>event.shiftKey?moveWorkspaceToEdge(index,false):moveWorkspace(index,1));
+    const edit=document.createElement('button'); edit.type='button'; edit.textContent='✎'; edit.title='编辑工作区'; edit.addEventListener('click',()=>editWorkspace(index));
+    const remove=document.createElement('button'); remove.type='button'; remove.textContent='×'; remove.title='删除工作区'; remove.addEventListener('click',()=>deleteWorkspace(index));
+    actions.append(grip,pin,up,down,edit,remove); row.append(actions); workspaceList.append(row);
   });
   $('add-workspace').disabled=!host;
 }
@@ -1296,8 +1336,9 @@ function editWorkspace(index=-1) {
   if(!host.is_local)$('form-browse').onclick=()=>openDirectoryBrowser(host,controls.path);
 }
 function deleteWorkspace(index){const host=currentHost(), item=host?.directories[index];if(!item||!confirm(`删除工作区“${item.name}”？`))return;host.directories.splice(index,1);sendConfig();render();}
-function moveWorkspace(index,offset){const host=currentHost(),items=host?.directories;if(!items||index<0||index+offset<0||index+offset>=items.length)return;[items[index],items[index+offset]]=[items[index+offset],items[index]];sendConfig();render();}
-function moveWorkspaceToEdge(index,toTop){const host=currentHost(),items=host?.directories;if(!items||index<0||index>=items.length)return;const target=toTop?0:items.length-1;if(index===target)return;const[item]=items.splice(index,1);if(toTop)items.unshift(item);else items.push(item);sendConfig();render();}
+function reorderWorkspace(fromIndex,toIndex){const host=currentHost(),items=host?.directories;if(!items||fromIndex<0||fromIndex>=items.length||toIndex<0||toIndex>=items.length||fromIndex===toIndex)return;const[item]=items.splice(fromIndex,1);items.splice(toIndex,0,item);sendConfig();render();}
+function moveWorkspace(index,offset){const host=currentHost(),items=host?.directories;if(!items||index<0||index>=items.length)return;const target=Math.max(0,Math.min(items.length-1,index+offset));reorderWorkspace(index,target);}
+function moveWorkspaceToEdge(index,toTop){const host=currentHost(),items=host?.directories;if(!items||index<0||index>=items.length)return;reorderWorkspace(index,toTop?0:items.length-1);}
 function moveAgentAt(index,offset){const host=currentHost(),items=mutableAgents(host),target=index+offset;if(index<0||target<0||target>=items.length)return;[items[index],items[target]]=[items[target],items[index]];if(host)host.selected_agent=target;sendConfig();render();}
 
 function createTerminalSession({ id, remoteId = id, title, titleSource = 'default', host, workspace, agent, restoreOnly = false, activate = true }) {
@@ -1966,7 +2007,7 @@ async function executeMcpTool(name,a){
   }
   if(name==='select_agent'){const [hostIndex,host]=resolveMcpHost(a);activeHost=host.id;const [index,agent]=resolveMcpAgent(host,a);host.selected_agent=index;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent};}
   if(['add_agent','edit_agent','delete_agent','move_agent'].includes(name)){const [hostIndex,host]=resolveMcpHost(a),list=mutableAgents(host);let index=a.agent_index!==undefined?Number(a.agent_index):a.agent_name?list.findIndex(x=>x.name===a.agent_name):-1;if(name==='add_agent'){const agent={name:argText(a,'name').trim(),command:argText(a,'command').trim()};if(!agent.name||!agent.command)throw new Error('Agent 名称和命令不能为空');list.push(agent);host.selected_agent=list.length-1;sendConfig();render();return {host_index:hostIndex,agent_index:list.length-1,agent};}if(index<0||index>=list.length)throw new Error('未找到指定 Agent');if(name==='delete_agent'){const [deleted]=list.splice(index,1);host.selected_agent=Math.min(index,Math.max(0,list.length-1));sendConfig();render();return {host_index:hostIndex,deleted_agent:deleted};}if(name==='move_agent'){const target=Math.max(0,Math.min(list.length-1,index+Number(a.offset||0)));[list[index],list[target]]=[list[target],list[index]];host.selected_agent=target;sendConfig();render();return {host_index:hostIndex,agents:list};}const updated={...list[index],name:argText(a,'name',list[index].name).trim(),command:argText(a,'command',list[index].command).trim()};if(!updated.name||!updated.command)throw new Error('Agent 名称和命令不能为空');list[index]=updated;sendConfig();render();return {host_index:hostIndex,agent_index:index,agent:updated};}
-  if(['add_workspace','edit_workspace','delete_workspace','move_workspace'].includes(name)){const [hostIndex,host]=resolveMcpHost(a);host.directories||=[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?host.directories.findIndex(w=>w.path===a.workspace_path):a.workspace_name?host.directories.findIndex(w=>w.name===a.workspace_name):-1;if(name==='add_workspace'){const workspace={name:argText(a,'name').trim(),path:argText(a,'path').trim()};if(!workspace.name||!isWorkspacePathValid(host,workspace.path))throw new Error('工作区需要名称和当前系统格式的绝对路径');host.directories.push(workspace);sendConfig();render();return {host_index:hostIndex,workspace_index:host.directories.length-1,workspace};}if(index<0||index>=host.directories.length)throw new Error('未找到指定工作区');if(name==='delete_workspace'){const [deleted]=host.directories.splice(index,1);sendConfig();render();return {host_index:hostIndex,deleted_workspace:deleted};}if(name==='move_workspace'){const target=Math.max(0,Math.min(host.directories.length-1,index+Number(a.offset||0)));[host.directories[index],host.directories[target]]=[host.directories[target],host.directories[index]];sendConfig();render();return {host_index:hostIndex,directories:host.directories};}const updated={...host.directories[index],name:argText(a,'name',host.directories[index].name).trim(),path:argText(a,'path',host.directories[index].path).trim()};if(!updated.name||!isWorkspacePathValid(host,updated.path))throw new Error('工作区名称和绝对路径无效');host.directories[index]=updated;sendConfig();render();return {host_index:hostIndex,workspace_index:index,workspace:updated};}
+  if(['add_workspace','edit_workspace','delete_workspace','move_workspace'].includes(name)){const [hostIndex,host]=resolveMcpHost(a);host.directories||=[];let index=a.workspace_index!==undefined?Number(a.workspace_index):a.workspace_path?host.directories.findIndex(w=>w.path===a.workspace_path):a.workspace_name?host.directories.findIndex(w=>w.name===a.workspace_name):-1;if(name==='add_workspace'){const workspace={name:argText(a,'name').trim(),path:argText(a,'path').trim()};if(!workspace.name||!isWorkspacePathValid(host,workspace.path))throw new Error('工作区需要名称和当前系统格式的绝对路径');host.directories.push(workspace);sendConfig();render();return {host_index:hostIndex,workspace_index:host.directories.length-1,workspace};}if(index<0||index>=host.directories.length)throw new Error('未找到指定工作区');if(name==='delete_workspace'){const [deleted]=host.directories.splice(index,1);sendConfig();render();return {host_index:hostIndex,deleted_workspace:deleted};}if(name==='move_workspace'){const target=Math.max(0,Math.min(host.directories.length-1,index+Number(a.offset||0)));if(index!==target){const[moved]=host.directories.splice(index,1);host.directories.splice(target,0,moved);sendConfig();render();}return {host_index:hostIndex,directories:host.directories};}const updated={...host.directories[index],name:argText(a,'name',host.directories[index].name).trim(),path:argText(a,'path',host.directories[index].path).trim()};if(!updated.name||!isWorkspacePathValid(host,updated.path))throw new Error('工作区名称和绝对路径无效');host.directories[index]=updated;sendConfig();render();return {host_index:hostIndex,workspace_index:index,workspace:updated};}
   if(name==='browse_remote_directory'){const [,host]=resolveMcpHost(a);if(host.is_local)throw new Error('本机工作区请在 Windows 文件选择器中添加');return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'browse-directories',request_id,host,path:argText(a,'path','~')});});}
   if(name==='open_terminal'){
     const [,host]=resolveMcpHost(a);

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import sys
 import os
+import hashlib
 import json
 import shlex
 import signal
@@ -1095,6 +1096,8 @@ def build_theme_css(theme_name):
         .tile-drop-target {{ border: 1px solid {t["drop_border"]}; background: {t["drop_bg"]}; }}
         .tile-drop-target .tile-header {{ background: {t["drop_header"]}; }}
         .tile-drop-target > * {{ opacity: 0.88; }}
+        .workspace-row-dragging {{ opacity: 0.5; }}
+        .workspace-row-drop-target {{ border-radius: 6px; border: 1px solid {t["drop_border"]}; background: {t["drop_bg"]}; }}
         paned.sidebar-paned > separator {{ background-color: {t["border_subtle"]}; min-width: 4px; }}
         paned.sidebar-paned > separator:hover {{ background-color: {t["accent"]}; }}
         paned.tile-paned > separator {{ background-color: {t["border_subtle"]}; margin: 0; padding: 0; }}
@@ -1283,9 +1286,9 @@ class App(Gtk.Window):
         self.data.setdefault("auto_sync_enabled", False)
         self.data.setdefault("offline_mode", False)
         self.data.setdefault("sync_interval_seconds", 5)
-        self.dirty_host_profiles = set(self.data.get("dirty_host_profiles", []))
-        self.dirty_host_credentials = set(self.data.get("dirty_host_credentials", []))
-        self.workspace_dirty = set(self.data.get("dirty_workspaces", []))
+        self.dirty_host_profiles = set(item for item in self.data.get("dirty_host_profiles", []) if isinstance(item, str))
+        self.dirty_host_credentials = set(item for item in self.data.get("dirty_host_credentials", []) if isinstance(item, str))
+        self.workspace_dirty = self._load_dirty_workspaces(self.data.get("dirty_workspaces", []))
         self.tiled = self.data.get("tiled", True)
         self.scale = self.data.get("ui_scale", 100)
         if not isinstance(self.scale, int) or isinstance(self.scale, bool) or not 50 <= self.scale <= 200:
@@ -3896,18 +3899,15 @@ class App(Gtk.Window):
             button.connect("clicked", self.open_directory, index)
             row.pack_start(button, True, True, 0)
             if self.edit_mode:
+                self.enable_workspace_drag_and_drop(row, button, index)
                 actions = Gtk.Box(spacing=4)
                 actions.set_halign(Gtk.Align.END)
-                for symbol, offset, tooltip in (("↑", -1, "上移工作区（双击置顶）"), ("↓", 1, "下移工作区（双击置底）")):
+                for symbol, offset, tooltip in (("↑", -1, "上移工作区（拖拽可自由排序，Shift+点击置顶）"), ("↓", 1, "下移工作区（拖拽可自由排序，Shift+点击置底）")):
                     move = Gtk.Button(label=symbol)
                     move.set_tooltip_text(tooltip)
                     move.set_sensitive(0 <= index + offset < len(directories))
                     move.get_style_context().add_class("manage-button")
                     move.connect("clicked", self.on_move_directory_clicked, index, offset)
-                    gesture = Gtk.GestureMultiPress.new(move)
-                    gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-                    gesture.connect("pressed", self.on_move_directory_gesture_pressed, move, index, offset < 0)
-                    move._move_gesture = gesture
                     actions.pack_start(move, False, False, 0)
                 for label, action in [("✎", "edit"), ("×", "delete")]:
                     edit = Gtk.Button(label=label)
@@ -3924,33 +3924,82 @@ class App(Gtk.Window):
             self.directories_list.pack_start(hint, False, False, 0)
         self.directories_list.show_all()
 
-    def _cancel_pending_move_directory(self):
-        timer_id = getattr(self, "_pending_move_directory_timer", 0)
-        if timer_id:
-            GLib.source_remove(timer_id)
-            self._pending_move_directory_timer = 0
+    def enable_workspace_drag_and_drop(self, row, button, index):
+        targets = [Gtk.TargetEntry.new("RDT_WORKSPACE_ROW", Gtk.TargetFlags.SAME_APP, 0)]
+        button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.MOVE)
+        row.drag_dest_set(0, targets, Gdk.DragAction.MOVE)
+        button.drag_dest_set(0, targets, Gdk.DragAction.MOVE)
+        hover_widgets = set()
+
+        def on_drag_begin(_widget, context):
+            self._dragging_workspace_index = index
+            row.get_style_context().add_class("workspace-row-dragging")
+            alloc = row.get_allocation()
+            win = row.get_window()
+            if win is not None and alloc.width > 0 and alloc.height > 0:
+                pixbuf = Gdk.pixbuf_get_from_window(win, alloc.x, alloc.y, alloc.width, alloc.height)
+                if pixbuf is not None:
+                    Gtk.drag_set_icon_pixbuf(context, pixbuf, min(24, alloc.width // 2), alloc.height // 2)
+
+        def on_drag_end(_widget, _context):
+            hover_widgets.clear()
+            row.get_style_context().remove_class("workspace-row-dragging")
+            row.get_style_context().remove_class("workspace-row-drop-target")
+            if getattr(self, "_dragging_workspace_index", None) == index:
+                self._dragging_workspace_index = None
+
+        def on_drag_motion(widget, context, _x, _y, time_ms):
+            source_index = getattr(self, "_dragging_workspace_index", None)
+            if source_index is None or source_index == index:
+                Gdk.drag_status(context, 0, time_ms)
+                return False
+            hover_widgets.add(widget)
+            row.get_style_context().add_class("workspace-row-drop-target")
+            Gdk.drag_status(context, Gdk.DragAction.MOVE, time_ms)
+            return True
+
+        def on_drag_leave(widget, _context, _time_ms):
+            hover_widgets.discard(widget)
+            if not hover_widgets:
+                row.get_style_context().remove_class("workspace-row-drop-target")
+
+        def on_drag_drop(_widget, context, _x, _y, time_ms):
+            source_index = getattr(self, "_dragging_workspace_index", None)
+            hover_widgets.clear()
+            row.get_style_context().remove_class("workspace-row-drop-target")
+            if source_index is None or source_index == index:
+                Gtk.drag_finish(context, False, False, time_ms)
+                return False
+            self._dragging_workspace_index = None
+            Gtk.drag_finish(context, True, True, time_ms)
+            self.reorder_directory(source_index, index)
+            return True
+
+        button.connect("drag-begin", on_drag_begin)
+        button.connect("drag-end", on_drag_end)
+        for target in (row, button):
+            target.connect("drag-motion", on_drag_motion)
+            target.connect("drag-leave", on_drag_leave)
+            target.connect("drag-drop", on_drag_drop)
 
     def on_move_directory_clicked(self, button, index, offset):
-        if getattr(button, "_suppress_click", False):
-            button._suppress_click = False
+        ok, state = Gtk.get_current_event_state()
+        if ok and (state & Gdk.ModifierType.SHIFT_MASK):
+            self.move_directory_to_edge(index, offset < 0)
             return
-        self._cancel_pending_move_directory()
+        self.move_directory(button, index, offset)
 
-        def run():
-            self._pending_move_directory_timer = 0
-            self.move_directory(button, index, offset)
-            return False
-
-        settings = Gtk.Settings.get_default()
-        delay = int(settings.get_property("gtk-double-click-time")) if settings else 400
-        delay = max(250, min(delay, 400))
-        self._pending_move_directory_timer = GLib.timeout_add(delay, run)
-
-    def on_move_directory_gesture_pressed(self, _gesture, n_press, _x, _y, button, index, to_top):
-        if n_press >= 2:
-            self._cancel_pending_move_directory()
-            button._suppress_click = True
-            self.move_directory_to_edge(index, to_top)
+    def reorder_directory(self, from_index, to_index):
+        host = self.current_host()
+        directories = host.get("directories", []) if host else []
+        if not (0 <= from_index < len(directories) and 0 <= to_index < len(directories)) or from_index == to_index:
+            return
+        item = directories.pop(from_index)
+        directories.insert(to_index, item)
+        self.persist()
+        self.refresh_directories()
+        self.directories.set_active(to_index)
+        self.push_workspace_list(host)
 
     def move_directory_to_edge(self, index, to_top):
         host = self.current_host()
@@ -3958,26 +4007,15 @@ class App(Gtk.Window):
         if not (0 <= index < len(directories)):
             return
         target = 0 if to_top else len(directories) - 1
-        if index == target:
-            return
-        item = directories.pop(index)
-        directories.insert(target, item)
-        self.persist()
-        self.refresh_directories()
-        self.directories.set_active(target)
-        self.push_workspace_list(host)
+        self.reorder_directory(index, target)
 
     def move_directory(self, _button, index, offset):
         host = self.current_host()
         directories = host.get("directories", []) if host else []
-        target = index + offset
-        if not (0 <= index < len(directories) and 0 <= target < len(directories)):
+        target = max(0, min(len(directories) - 1, index + offset)) if directories else -1
+        if not (0 <= index < len(directories) and 0 <= target < len(directories)) or index == target:
             return
-        directories[index], directories[target] = directories[target], directories[index]
-        self.persist()
-        self.refresh_directories()
-        self.directories.set_active(target)
-        self.push_workspace_list(host)
+        self.reorder_directory(index, target)
 
     def open_directory(self, _button, index):
         self.directories.set_active(index)
@@ -4452,6 +4490,24 @@ class App(Gtk.Window):
         dialog.show_all()
 
     @staticmethod
+    def _load_dirty_workspaces(raw_items):
+        dirty = set()
+        for item in raw_items or ():
+            if isinstance(item, str) and item:
+                dirty.add(item)
+            elif isinstance(item, (list, tuple)) and len(item) == 2 and item[0] == "manual" and item[1]:
+                dirty.add(hashlib.sha256(("manual:" + str(item[1])).encode("utf-8")).hexdigest())
+        return dirty
+
+    @staticmethod
+    def workspace_dirty_key(host):
+        return sync_host_key(host)
+
+    def workspace_sync_identity(self, host):
+        username = str(self.data.get("sync_username", "")).strip().casefold()
+        return f"{username}:{sync_host_key(host)}"
+
+    @staticmethod
     def shared_host_key(host):
         sync_id = str(host.get("sync_id", "")).strip()
         if sync_id:
@@ -4520,9 +4576,9 @@ class App(Gtk.Window):
                            "directories": [dict(item) for item in self.data.get("local_directories", [{"name": "主目录", "path": str(Path.home())}])]}
         self.data["hosts"] = with_single_local_host(self.data.get("hosts", []), self.local_host)
         self.active_host_id = self.data.get("default_host_id")
-        self.dirty_host_profiles = set(self.data.get("dirty_host_profiles", []))
-        self.dirty_host_credentials = set(self.data.get("dirty_host_credentials", []))
-        self.workspace_dirty = set(self.data.get("dirty_workspaces", []))
+        self.dirty_host_profiles = set(item for item in self.data.get("dirty_host_profiles", []) if isinstance(item, str))
+        self.dirty_host_credentials = set(item for item in self.data.get("dirty_host_credentials", []) if isinstance(item, str))
+        self.workspace_dirty = self._load_dirty_workspaces(self.data.get("dirty_workspaces", []))
         self.apply_theme()
         self.refresh()
         self.persist()
@@ -4534,6 +4590,7 @@ class App(Gtk.Window):
             return
         host = self.canonical_session_host(host)
         key = self.shared_host_key(host)
+        dirty_key = self.workspace_dirty_key(host)
         fingerprint = ssh_host_fingerprint(host)
         if fingerprint: host["_sync_fingerprint"] = fingerprint
         snapshot = dict(host)
@@ -4542,9 +4599,9 @@ class App(Gtk.Window):
         if pending_key in self.sync_pending:
             return
         pending_mutations = self.pending_session_sync_for(host)
-        if key in self.workspace_dirty:
+        if dirty_key in self.workspace_dirty:
             self.push_workspace_list(host)
-        workspace_version = self.workspace_versions.get(key, 0)
+        workspace_version = self.workspace_versions.get(dirty_key, 0)
         self.sync_pending.add(pending_key)
         completed_mutations = []
         def worker():
@@ -4574,11 +4631,13 @@ class App(Gtk.Window):
                         sessions, workspaces, agents, profile, applicable_mutations = result
                         changed = False
                         local_host = next((h for h in self.data["hosts"] if self.shared_host_key(h) == key), None)
-                        if (local_host is not None and key not in self.workspace_dirty
-                                and workspace_version == self.workspace_versions.get(key, 0)):
+                        local_dirty_key = self.workspace_dirty_key(local_host or snapshot)
+                        if (local_host is not None and local_dirty_key not in self.workspace_dirty
+                                and workspace_version == self.workspace_versions.get(local_dirty_key, 0)):
                             revisions = self.data.setdefault("workspace_sync_revisions", {})
-                            identity = self.data.get("sync_username", "") + ":" + sync_host_key(snapshot)
-                            local_revision = revisions.get(identity, 0)
+                            identity = self.workspace_sync_identity(local_host)
+                            legacy_identity = self.data.get("sync_username", "") + ":" + sync_host_key(snapshot)
+                            local_revision = revisions.get(identity, revisions.get(legacy_identity, 0))
                             remote_revision = workspaces.get("revision", 0)
                             if workspaces.get("configured") and local_revision < remote_revision:
                                 local_host["directories"] = workspaces["workspaces"]
@@ -4665,22 +4724,38 @@ class App(Gtk.Window):
     def push_workspace_list(self, host):
         if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"): return
         key = self.shared_host_key(host)
-        version = self.workspace_versions.get(key, 0) + 1
-        self.workspace_versions[key] = version
-        self.workspace_dirty.add(key)
+        dirty_key = self.workspace_dirty_key(host)
+        version = self.workspace_versions.get(dirty_key, 0) + 1
+        self.workspace_versions[dirty_key] = version
+        self.workspace_dirty.add(dirty_key)
         self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
         self.persist()
-        if key in self.workspace_sync_in_flight:
+        if not self.data.get("sync_token") or dirty_key in self.workspace_sync_in_flight:
             return
-        self.workspace_sync_in_flight.add(key)
-        items = [{"id": d.get("id") or __import__("hashlib").sha256(d["path"].encode()).hexdigest()[:32], "name": d["name"], "path": d["path"], "icon": d.get("icon", "📁")} for d in host.get("directories", [])]
+        self.workspace_sync_in_flight.add(dirty_key)
+        items = [{"id": d.get("id") or hashlib.sha256(d["path"].encode("utf-8")).hexdigest()[:32],
+                  "name": d["name"], "path": d["path"], "icon": d.get("icon") or "📁"}
+                 for d in host.get("directories", []) if d.get("path")]
         path = "/v1/workspaces/" + sync_host_key(host)
-        identity = self.data.get("sync_username", "") + ":" + sync_host_key(host)
-        base_revision = self.data.setdefault("workspace_sync_revisions", {}).get(identity, 0)
+        identity = self.workspace_sync_identity(host)
+        legacy_identity = self.data.get("sync_username", "") + ":" + sync_host_key(host)
+        revisions = self.data.setdefault("workspace_sync_revisions", {})
+        has_revision = identity in revisions or legacy_identity in revisions
+        base_revision = revisions.get(identity, revisions.get(legacy_identity, 0))
         def worker():
             revision = base_revision
             response = None
             error = False
+            if not has_revision:
+                try:
+                    remote = sync_data_request(self.data, "GET", path)
+                    if remote.get("configured"):
+                        remote_ids = {item.get("id") for item in remote.get("workspaces", []) if item.get("id")}
+                        local_ids = {hashlib.sha256(item["path"].encode("utf-8")).hexdigest()[:32] for item in items}
+                        if remote_ids.issubset(local_ids):
+                            revision = int(remote.get("revision", 0))
+                except Exception:
+                    pass
             for attempt in range(3):
                 try:
                     response = sync_data_request(self.data, "PUT", path, {"workspaces": items, "base_revision": revision})
@@ -4696,18 +4771,20 @@ class App(Gtk.Window):
                         error = True
                         break
             def finish():
-                self.workspace_sync_in_flight.discard(key)
+                self.workspace_sync_in_flight.discard(dirty_key)
                 if not error and response is not None:
                     self.data.setdefault("workspace_sync_revisions", {})[identity] = response.get("revision", revision)
-                local_host = next((h for h in self.data["hosts"] if self.shared_host_key(h) == key), None)
-                if self.workspace_versions.get(key) != version:
+                local_host = next((h for h in self.data["hosts"] if self.workspace_dirty_key(h) == dirty_key), None)
+                if local_host is None:
+                    local_host = next((h for h in self.data["hosts"] if self.shared_host_key(h) == key), None)
+                if self.workspace_versions.get(dirty_key) != version:
                     if local_host is not None:
                         self.push_workspace_list(local_host)
                 elif error:
                     self.shared_by_host[key] = "工作区同步失败，将自动重试"
                     self.persist()
                 else:
-                    self.workspace_dirty.discard(key)
+                    self.workspace_dirty.discard(dirty_key)
                     self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
                     merged = response.get("workspaces", items)
                     if local_host is not None and local_host.get("directories", []) != merged:
@@ -5123,6 +5200,22 @@ class App(Gtk.Window):
                                 session["key"] = (canonical_id, *session["key"][1:])
                             session["host"] = current_by_id[canonical_id]
                     if remapped_ids:
+                        revisions = self.data.setdefault("workspace_sync_revisions", {})
+                        username_prefix = str(self.data.get("sync_username", "")).strip().casefold()
+                        raw_username = self.data.get("sync_username", "")
+                        for old_id, canonical_id in remapped_ids.items():
+                            if old_id and canonical_id and old_id != canonical_id:
+                                if old_id in self.workspace_dirty:
+                                    self.workspace_dirty.discard(old_id)
+                                    self.workspace_dirty.add(canonical_id)
+                                if old_id in self.workspace_versions:
+                                    self.workspace_versions[canonical_id] = max(self.workspace_versions.get(canonical_id, 0), self.workspace_versions.pop(old_id))
+                                for prefix in {username_prefix, raw_username}:
+                                    old_rev_key = f"{prefix}:{old_id}"
+                                    new_rev_key = f"{username_prefix}:{canonical_id}"
+                                    if old_rev_key in revisions:
+                                        revisions[new_rev_key] = max(revisions.get(new_rev_key, 0), revisions.pop(old_rev_key))
+                        self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
                         for entry in self.data.get("pending_session_sync", []):
                             old_h = entry.get("host_id")
                             if old_h in remapped_ids:

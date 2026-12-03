@@ -417,6 +417,19 @@ class UbuntuWindowAndTabsTest(unittest.TestCase):
             push.assert_called_once_with(host)
             self.app.move_directory(None, 0, -1)
             self.assertEqual([d['name'] for d in host['directories']], ['B', 'A', 'C'])
+            self.app.reorder_directory(2, 0)
+            self.assertEqual([d['name'] for d in host['directories']], ['C', 'B', 'A'])
+            self.assertEqual(self.app.directories.get_active(), 0)
+
+    def test_dirty_workspaces_with_sync_id_stays_string_keyed(self):
+        host = {'name': 'host', 'address': 'host', 'port': 22, 'username': 'user', 'sync_id': 'team-box',
+                'directories': [{'name': 'A', 'path': '/a'}, {'name': 'B', 'path': '/b'}]}
+        self.app.data.update(hosts=[host], sync_url='http://example', sync_token='', auto_sync_enabled=True)
+        with patch.object(self.app, 'persist'):
+            self.app.refresh()
+            self.app.reorder_directory(1, 0)
+        self.assertTrue(all(isinstance(item, str) for item in self.app.workspace_dirty))
+        self.assertTrue(all(isinstance(item, str) for item in self.app.data['dirty_workspaces']))
 
     def test_stale_workspace_fetch_cannot_overwrite_local_reorder(self):
         from unittest.mock import Mock

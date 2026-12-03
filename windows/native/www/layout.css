@@ -876,10 +876,31 @@ body.view-tabs .terminal-quota:not([hidden]) {
   white-space: nowrap;
 }
 
+.workspace-drag-handle {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 24px;
+  color: var(--muted);
+  cursor: grab;
+  user-select: none;
+  font-size: 11px;
+}
+
+.workspace-row.is-dragging {
+  opacity: 0.48;
+}
+
+.workspace-row.is-drop-target {
+  border-radius: 6px;
+  outline: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
 .workspace-edit button {
   display: inline-grid;
-  width: 21px;
-  min-width: 21px;
+  width: 20px;
+  min-width: 20px;
   height: 24px;
   padding: 0;
   place-items: center;

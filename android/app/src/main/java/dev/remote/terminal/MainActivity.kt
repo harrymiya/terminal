@@ -99,6 +99,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -117,7 +118,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Wifi
 import dev.remote.terminal.jarvis.watcher.JarvisWatchOverseer
@@ -161,8 +164,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -188,6 +193,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -972,6 +980,7 @@ private fun RemoteTerminalApp(
         val dirtyHostProfiles = remember { store.loadDirtyHostProfiles().toMutableSet() }
         val workspaceVersions = remember { mutableMapOf<String, Int>() }
         val workspaceSyncInFlight = remember { mutableSetOf<String>() }
+        var isDraggingDirectories by remember { mutableStateOf(false) }
         val agentVersions = remember { mutableMapOf<String, Int>() }
         val agentSaves = remember { mutableSetOf<String>() }
         val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -1157,7 +1166,22 @@ private fun RemoteTerminalApp(
             scope.launch {
                 runCatching {
                     withContext(SyncClient.dispatcher) {
-                        val baseRevision = store.loadWorkspaceRevision(identity).coerceAtLeast(0)
+                        val storedRevision = store.loadWorkspaceRevision(identity)
+                        val baseRevision = if (storedRevision >= 0) {
+                            storedRevision
+                        } else {
+                            val remote = runCatching { SyncClient.getWorkspacesSnapshot(host) }.getOrNull()
+                            if (remote != null && remote.optBoolean("configured", false)) {
+                                val remoteArray = remote.optJSONArray("workspaces") ?: JSONArray()
+                                val remotePaths = (0 until remoteArray.length()).mapNotNull { idx ->
+                                    remoteArray.optJSONObject(idx)?.optString("path")?.takeIf { it.isNotBlank() }
+                                }.toSet()
+                                val localPaths = directories.map { it.path }.toSet()
+                                if (remotePaths.all { it in localPaths }) remote.optInt("revision", 0) else 0
+                            } else {
+                                0
+                            }
+                        }
                         val response = SyncClient.saveWorkspaces(host, directories, baseRevision)
                         response to baseRevision
                     }
@@ -1364,6 +1388,8 @@ private fun RemoteTerminalApp(
                     idRemaps[oldSelected]?.let { selectedHostId = it }
                 }
                 var dirtyProfilesChanged = false
+                var dirtyWorkspacesChanged = false
+                val syncAccountPrefix = store.loadSyncUsername().lowercase()
                 idRemaps.forEach { (oldId, canonicalId) ->
                     if (oldId != canonicalId) {
                         HostRouteResolver.invalidate(oldId)
@@ -1372,10 +1398,24 @@ private fun RemoteTerminalApp(
                             dirtyHostProfiles.add(canonicalId)
                             dirtyProfilesChanged = true
                         }
+                        if (dirtyWorkspaces.remove(oldId)) {
+                            dirtyWorkspaces.add(canonicalId)
+                            dirtyWorkspacesChanged = true
+                        }
+                        workspaceVersions.remove(oldId)?.let { oldVersion ->
+                            workspaceVersions[canonicalId] = maxOf(workspaceVersions[canonicalId] ?: 0, oldVersion)
+                        }
+                        val oldRevKey = "$syncAccountPrefix:$oldId"
+                        val newRevKey = "$syncAccountPrefix:$canonicalId"
+                        val oldRev = store.loadWorkspaceRevision(oldRevKey)
+                        if (oldRev >= 0 && oldRev > store.loadWorkspaceRevision(newRevKey)) {
+                            store.saveWorkspaceRevision(newRevKey, oldRev)
+                        }
                     }
                 }
                 successfullyUploadedIds.forEach { if (dirtyHostProfiles.remove(it)) dirtyProfilesChanged = true }
                 if (dirtyProfilesChanged) store.saveDirtyHostProfiles(dirtyHostProfiles)
+                if (dirtyWorkspacesChanged) store.saveDirtyWorkspaces(dirtyWorkspaces)
                 if (idRemaps.isNotEmpty()) store.remapPendingSessionSyncHostIds(idRemaps)
                 val canonicalById = reconciled.associateBy { it.id }
                 sessions.toList().forEach { session ->
@@ -3848,6 +3888,16 @@ private fun RemoteTerminalApp(
                                         store.saveWorkspaceRevision(revisionIdentity, response.optInt("revision", baseRevision))
                                         dirtyWorkspaces.remove(host.id)
                                         store.saveDirtyWorkspaces(dirtyWorkspaces)
+                                        val array = response.optJSONArray("workspaces")
+                                        if (array != null && !isDraggingDirectories) {
+                                            val merged = (0 until array.length()).map { idx ->
+                                                array.getJSONObject(idx).let { ProjectDirectory(it.getString("id"), it.getString("name"), it.getString("path"), it.optString("icon", "📁")) }
+                                            }
+                                            val latest = hosts.firstOrNull { it.id == host.id }
+                                            if (latest != null && latest.directories != merged) {
+                                                saveHosts(hosts.map { if (it.id == host.id) it.copy(directories = merged) else it })
+                                            }
+                                        }
                                     }
                                 }
                         }
@@ -3870,7 +3920,7 @@ private fun RemoteTerminalApp(
                         val (configuredWorkspaces, remoteWorkspaces, workspaceSnapshot) = workspaceState
                         val (configuredAgents, remoteAgents, agentsSnapshot) = agentState
                         val localHost = hosts.firstOrNull { it.id == host.id } ?: host
-                        if (host.id !in dirtyWorkspaces && (workspaceVersions[host.id] ?: 0) == workspaceVersion) {
+                        if (host.id !in dirtyWorkspaces && !isDraggingDirectories && (workspaceVersions[host.id] ?: 0) == workspaceVersion) {
                             val identity = SyncClient.hostIdentity(localHost)
                             val revisionIdentity = "${store.loadSyncUsername().lowercase()}:$identity"
                             val localRevision = store.loadWorkspaceRevision(revisionIdentity)
@@ -3878,7 +3928,20 @@ private fun RemoteTerminalApp(
                             if (!configuredWorkspaces && localHost.directories.isNotEmpty()) {
                                 syncWorkspaceList(localHost, localHost.directories)
                             } else if (configuredWorkspaces && localRevision < 0 && localHost.directories.isNotEmpty() && remoteRevision > 0) {
-                                syncWorkspaceList(localHost, localHost.directories)
+                                val remotePaths = remoteWorkspaces.mapTo(mutableSetOf()) { it.path }
+                                val localOnly = localHost.directories.filter { it.path !in remotePaths }
+                                if (localOnly.isEmpty()) {
+                                    if (localHost.directories != remoteWorkspaces) {
+                                        saveHosts(hosts.map { if (it.id == host.id) it.copy(directories = remoteWorkspaces) else it })
+                                    }
+                                    store.saveWorkspaceRevision(revisionIdentity, remoteRevision)
+                                } else {
+                                    val mergedInitial = remoteWorkspaces + localOnly
+                                    val updatedHost = localHost.copy(directories = mergedInitial)
+                                    saveHosts(hosts.map { if (it.id == host.id) updatedHost else it })
+                                    store.saveWorkspaceRevision(revisionIdentity, remoteRevision)
+                                    syncWorkspaceList(updatedHost, mergedInitial)
+                                }
                             } else if (configuredWorkspaces) {
                                 if (remoteRevision > localRevision || localHost.directories != remoteWorkspaces) {
                                     if (localHost.directories != remoteWorkspaces) {
@@ -3961,10 +4024,15 @@ private fun RemoteTerminalApp(
                         onManage = { route = AppRoute.MANAGE }, onAddHost = { addingHost = true },
                         onDownloadHost = { downloadingHost = it },
                         onAddDirectory = { selectedHost?.let { editingDirectory = it.id to null } },
+                        onPreviewReorderDirectories = { host, ordered ->
+                            saveHosts(hosts.map { if (it.id == host.id) it.copy(directories = ordered) else it })
+                        },
                         onReorderDirectories = { host, ordered ->
                             saveHosts(hosts.map { if (it.id == host.id) it.copy(directories = ordered) else it })
                             syncWorkspaceList(host, ordered)
                         },
+                        onDirectoryDragStateChanged = { isDraggingDirectories = it },
+                        onMoveDirectory = ::moveDirectory,
                         onOpenAgents = { route = AppRoute.AGENTS },
                         onOpenLogs = {
                             route = AppRoute.LOGS
@@ -4514,10 +4582,16 @@ private fun HomeScreen(
     onStartTask: (HostProfile, ProjectDirectory, AgentPreset) -> Unit, onResumeSession: (Int) -> Unit,
     onRenameSession: (TerminalSessionState) -> Unit,
     syncLoading: Boolean,
+    onPreviewReorderDirectories: (HostProfile, List<ProjectDirectory>) -> Unit,
     onReorderDirectories: (HostProfile, List<ProjectDirectory>) -> Unit,
+    onDirectoryDragStateChanged: (Boolean) -> Unit,
+    onMoveDirectory: (HostProfile, Int, Int) -> Unit,
 ) {
     var draggingDirectoryId by remember(selectedHost?.id) { mutableStateOf<String?>(null) }
     var dragOffsetY by remember(selectedHost?.id) { mutableStateOf(0f) }
+    var dragReordered by remember(selectedHost?.id) { mutableStateOf(false) }
+    var sortMode by remember(selectedHost?.id) { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     val hostEndpointsKey = remember(hosts.map { it.id to it.endpoints() }) {
         hosts.joinToString(";") { "${it.id}:${it.endpoints().joinToString(",") { ep -> "${ep.address}:${ep.port}" }}" }
@@ -4897,22 +4971,33 @@ private fun HomeScreen(
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     SectionTitle("开发目录", "${host.directories.size} 个")
                     Spacer(Modifier.weight(1f))
+                    if (host.directories.size > 1) {
+                        TextButton(onClick = { sortMode = !sortMode }) {
+                            Icon(Icons.Default.SwapVert, null, tint = if (sortMode) Blue else Muted, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(if (sortMode) "完成" else "排序", color = if (sortMode) Blue else Muted, fontSize = 12.sp)
+                        }
+                    }
                     TextButton(onClick = onAddDirectory) { Icon(Icons.Default.Add, null, tint = Mint, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(3.dp)); Text("添加目录", color = Mint) }
                 }
                 if (host.directories.isEmpty()) {
                     EmptyRow("保存你的第一个项目目录", "例如 /workspace/my-app", onAddDirectory, "添加目录")
                 } else {
+                    if (host.directories.size <= 1 && sortMode) sortMode = false
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 20.dp)) {
                         val latestHost by rememberUpdatedState(host)
                         val latestDirectories by rememberUpdatedState(host.directories)
-                        host.directories.forEach { dir ->
-                            val isDragging = draggingDirectoryId == dir.id
-                            val rowHeightPx = with(LocalDensity.current) { 90.dp.toPx() }
-                            ProjectRow(
-                                directory = dir, selectedAgent = selectedAgent,
-                                enabled = selectedAgent != null,
-                                onClick = { if (selectedAgent != null) onStartTask(latestHost, dir, selectedAgent) },
-                                modifier = Modifier
+                        val rowHeights = remember(host.id) { mutableStateMapOf<String, Int>() }
+                        var pendingDraggedList by remember(host.id) { mutableStateOf<List<ProjectDirectory>?>(null) }
+                        val rowSpacingPx = with(LocalDensity.current) { 8.dp.toPx() }
+                        val fallbackRowHeightPx = with(LocalDensity.current) { 84.dp.toPx() }
+                        host.directories.forEachIndexed { index, dir ->
+                            key(dir.id) {
+                                val isDragging = draggingDirectoryId == dir.id
+                                val stepSpan = ((rowHeights[dir.id]?.toFloat() ?: fallbackRowHeightPx) + rowSpacingPx).coerceAtLeast(48f)
+                                val dragModifier = Modifier
+                                    .zIndex(if (isDragging) 1f else 0f)
+                                    .onSizeChanged { rowHeights[dir.id] = it.height }
                                     .graphicsLayer {
                                         translationY = if (isDragging) dragOffsetY else 0f
                                         scaleX = if (isDragging) 1.025f else 1f
@@ -4921,26 +5006,108 @@ private fun HomeScreen(
                                     }
                                     .pointerInput(host.id, dir.id) {
                                         detectDragGesturesAfterLongPress(
-                                            onDragStart = { draggingDirectoryId = dir.id; dragOffsetY = 0f },
+                                            onDragStart = {
+                                                draggingDirectoryId = dir.id
+                                                dragOffsetY = 0f
+                                                dragReordered = false
+                                                pendingDraggedList = null
+                                                onDirectoryDragStateChanged(true)
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
                                             onDrag = { change, amount ->
                                                 change.consume()
                                                 dragOffsetY += amount.y
-                                                val currentIndex = latestDirectories.indexOfFirst { it.id == dir.id }
+                                                val currentList = pendingDraggedList ?: latestDirectories
+                                                val currentIndex = currentList.indexOfFirst { it.id == dir.id }
                                                 if (currentIndex >= 0) {
-                                                    val delta = (dragOffsetY / rowHeightPx).toInt()
-                                                    val target = (currentIndex + delta).coerceIn(0, latestDirectories.lastIndex)
-                                                    if (target != currentIndex) {
-                                                        val reordered = latestDirectories.toMutableList().apply { add(target, removeAt(currentIndex)) }
-                                                        onReorderDirectories(latestHost, reordered)
-                                                        dragOffsetY -= (target - currentIndex) * rowHeightPx
+                                                    var moved = false
+                                                    val nextList = currentList.toMutableList()
+                                                    var curIdx = currentIndex
+                                                    while (dragOffsetY > stepSpan * 0.55f && curIdx < nextList.lastIndex) {
+                                                        val nextStep = ((rowHeights[nextList[curIdx + 1].id]?.toFloat() ?: fallbackRowHeightPx) + rowSpacingPx).coerceAtLeast(48f)
+                                                        if (dragOffsetY < nextStep * 0.55f) break
+                                                        val item = nextList.removeAt(curIdx)
+                                                        nextList.add(curIdx + 1, item)
+                                                        curIdx += 1
+                                                        dragOffsetY -= nextStep
+                                                        moved = true
+                                                    }
+                                                    while (dragOffsetY < -stepSpan * 0.55f && curIdx > 0) {
+                                                        val prevStep = ((rowHeights[nextList[curIdx - 1].id]?.toFloat() ?: fallbackRowHeightPx) + rowSpacingPx).coerceAtLeast(48f)
+                                                        if (-dragOffsetY < prevStep * 0.55f) break
+                                                        val item = nextList.removeAt(curIdx)
+                                                        nextList.add(curIdx - 1, item)
+                                                        curIdx -= 1
+                                                        dragOffsetY += prevStep
+                                                        moved = true
+                                                    }
+                                                    if (moved) {
+                                                        dragReordered = true
+                                                        pendingDraggedList = nextList
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onPreviewReorderDirectories(latestHost, nextList)
                                                     }
                                                 }
                                             },
-                                            onDragEnd = { draggingDirectoryId = null; dragOffsetY = 0f },
-                                            onDragCancel = { draggingDirectoryId = null; dragOffsetY = 0f },
+                                            onDragEnd = {
+                                                val finalOrder = pendingDraggedList ?: latestDirectories.takeIf { dragReordered }
+                                                pendingDraggedList = null
+                                                draggingDirectoryId = null
+                                                dragOffsetY = 0f
+                                                dragReordered = false
+                                                onDirectoryDragStateChanged(false)
+                                                if (finalOrder != null) onReorderDirectories(latestHost, finalOrder)
+                                            },
+                                            onDragCancel = {
+                                                val finalOrder = pendingDraggedList ?: latestDirectories.takeIf { dragReordered }
+                                                pendingDraggedList = null
+                                                draggingDirectoryId = null
+                                                dragOffsetY = 0f
+                                                dragReordered = false
+                                                onDirectoryDragStateChanged(false)
+                                                if (finalOrder != null) onReorderDirectories(latestHost, finalOrder)
+                                            },
                                         )
-                                    },
-                            )
+                                    }
+                                if (sortMode) {
+                                    Surface(
+                                        modifier = dragModifier,
+                                        color = if (isDragging) PanelRaised else Panel,
+                                        shape = RoundedCornerShape(15.dp),
+                                        border = BorderStroke(1.dp, if (isDragging) Blue else Edge),
+                                    ) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Default.DragHandle, "长按拖动排序", tint = Muted, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(dir.icon, fontSize = 18.sp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(dir.name, color = White, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(dir.path, color = Muted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            IconButton(enabled = index > 0, onClick = { onMoveDirectory(latestHost, index, -index) }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Default.VerticalAlignTop, "置顶 ${dir.name}", tint = if (index > 0) Mint else Muted.copy(alpha = 0.35f), modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(enabled = index > 0, onClick = { onMoveDirectory(latestHost, index, -1) }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Default.KeyboardArrowUp, "上移 ${dir.name}", tint = if (index > 0) White else Muted.copy(alpha = 0.35f))
+                                            }
+                                            IconButton(enabled = index < host.directories.lastIndex, onClick = { onMoveDirectory(latestHost, index, 1) }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Default.KeyboardArrowDown, "下移 ${dir.name}", tint = if (index < host.directories.lastIndex) White else Muted.copy(alpha = 0.35f))
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    ProjectRow(
+                                        directory = dir, selectedAgent = selectedAgent,
+                                        enabled = selectedAgent != null,
+                                        onClick = { if (selectedAgent != null) onStartTask(latestHost, dir, selectedAgent) },
+                                        modifier = dragModifier,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -5076,21 +5243,26 @@ private fun ManageScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     host.directories.forEachIndexed { index, dir ->
-                        Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Edge)) {
-                            Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 4.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(dir.icon, fontSize = 19.sp, modifier = Modifier.padding(horizontal = 4.dp))
-                                Column(Modifier.weight(1f).padding(start = 9.dp)) {
-                                    Text(dir.name, color = White, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                    Text(dir.path, color = Muted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1)
+                        key(dir.id) {
+                            Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Edge)) {
+                                Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 4.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(dir.icon, fontSize = 19.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                                    Column(Modifier.weight(1f).padding(start = 9.dp)) {
+                                        Text(dir.name, color = White, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(dir.path, color = Muted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(enabled = index > 0, onClick = { onMoveDirectory(host, index, -index) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.VerticalAlignTop, "置顶 ${dir.name}", tint = if (index > 0) Mint else Muted.copy(alpha = 0.35f), modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(enabled = index > 0, onClick = { onMoveDirectory(host, index, -1) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.KeyboardArrowUp, "上移 ${dir.name}", tint = if (index > 0) White else Muted.copy(alpha = 0.35f))
+                                    }
+                                    IconButton(enabled = index < host.directories.lastIndex, onClick = { onMoveDirectory(host, index, 1) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.KeyboardArrowDown, "下移 ${dir.name}", tint = if (index < host.directories.lastIndex) White else Muted.copy(alpha = 0.35f))
+                                    }
+                                    IconButton(onClick = { onEditDirectory(host, dir) }) { Icon(Icons.Default.Edit, "编辑目录", tint = Muted, modifier = Modifier.size(17.dp)) }
+                                    IconButton(onClick = { onDeleteDirectory(host, dir) }) { Icon(Icons.Default.DeleteOutline, "删除目录", tint = Muted, modifier = Modifier.size(18.dp)) }
                                 }
-                                IconButton(enabled = index > 0, onClick = { onMoveDirectory(host, index, -1) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.KeyboardArrowUp, "上移 ${dir.name}", tint = if (index > 0) White else Muted.copy(alpha = 0.35f))
-                                }
-                                IconButton(enabled = index < host.directories.lastIndex, onClick = { onMoveDirectory(host, index, 1) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.KeyboardArrowDown, "下移 ${dir.name}", tint = if (index < host.directories.lastIndex) White else Muted.copy(alpha = 0.35f))
-                                }
-                                IconButton(onClick = { onEditDirectory(host, dir) }) { Icon(Icons.Default.Edit, "编辑目录", tint = Muted, modifier = Modifier.size(17.dp)) }
-                                IconButton(onClick = { onDeleteDirectory(host, dir) }) { Icon(Icons.Default.DeleteOutline, "删除目录", tint = Muted, modifier = Modifier.size(18.dp)) }
                             }
                         }
                     }

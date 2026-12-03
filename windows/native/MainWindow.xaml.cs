@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private bool _ready;
     private volatile bool _disposed;
     private volatile bool _syncInFlight;
+    private volatile bool _syncPending;
     private bool _metricsInFlight;
     private bool _quotaInFlight;
     private readonly DispatcherTimer _syncTimer = new();
@@ -477,8 +478,14 @@ public partial class MainWindow : Window
 
     private async Task SyncNowAsync(bool manual)
     {
-        if (_disposed || (!manual && _syncInFlight)) return;
+        if (_disposed) return;
+        if (!manual && _syncInFlight)
+        {
+            _syncPending = true;
+            return;
+        }
         await _syncLock.WaitAsync().ConfigureAwait(false);
+        _syncPending = false;
         _syncInFlight = true;
         var syncUrl = "";
         var syncToken = "";
@@ -538,7 +545,14 @@ public partial class MainWindow : Window
                 });
             }
         }
-        finally { _syncInFlight = false; _syncLock.Release(); }
+        finally
+        {
+            var rerun = _syncPending && !_disposed;
+            _syncPending = false;
+            _syncInFlight = false;
+            _syncLock.Release();
+            if (rerun) _ = SyncNowAsync(manual: false);
+        }
     }
 
     private static async Task<string> SyncRequestAsync(string url, string method, string? token, object? payload)
@@ -970,6 +984,14 @@ public partial class MainWindow : Window
                         dirtyWorkspaces.Add(canonicalId);
                         config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
                     }
+                    var workspaceRevs = GetObject(config, "workspace_sync_revisions");
+                    var oldWorkspaceRevKey = username + ":" + id;
+                    var newWorkspaceRevKey = username + ":" + canonicalId;
+                    if (workspaceRevs.ContainsKey(oldWorkspaceRevKey))
+                    {
+                        workspaceRevs[newWorkspaceRevKey] = Math.Max(Int(workspaceRevs[newWorkspaceRevKey], 0), Int(workspaceRevs[oldWorkspaceRevKey], 0));
+                        workspaceRevs.Remove(oldWorkspaceRevKey);
+                    }
                 }
             }
             if (remote is null || isDirty)
@@ -989,6 +1011,14 @@ public partial class MainWindow : Window
                         {
                             dirtyWorkspaces.Add(newId);
                             config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
+                        }
+                        var workspaceRevs = GetObject(config, "workspace_sync_revisions");
+                        var oldWorkspaceRevKey = username + ":" + id;
+                        var newWorkspaceRevKey = username + ":" + newId;
+                        if (workspaceRevs.ContainsKey(oldWorkspaceRevKey))
+                        {
+                            workspaceRevs[newWorkspaceRevKey] = Math.Max(Int(workspaceRevs[newWorkspaceRevKey], 0), Int(workspaceRevs[oldWorkspaceRevKey], 0));
+                            workspaceRevs.Remove(oldWorkspaceRevKey);
                         }
                     }
                     remote = JsonNode.Parse(canonical.GetRawText()) as JsonObject;
@@ -1368,18 +1398,39 @@ public partial class MainWindow : Window
         var revision = Int(remote["revision"], 0);
         var identity = username + ":" + hostId;
         var revisions = GetObject(config, "workspace_sync_revisions");
-        var baseRevision = Int(revisions[identity], revision);
         var local = new JsonArray();
+        var localIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var directory in (host["directories"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
         {
+            var itemId = Hash(Text(directory, "path"));
             var item = new JsonObject
             {
-                ["id"] = Hash(Text(directory, "path")),
+                ["id"] = itemId,
                 ["name"] = Text(directory, "name"),
                 ["path"] = Text(directory, "path"),
                 ["icon"] = Text(directory, "icon") is { Length: > 0 } icon ? icon : "📁"
             };
-            if (item["name"]?.ToString().Length > 0 && item["path"]?.ToString().StartsWith("/") == true) local.Add(item);
+            if (item["name"]?.ToString().Length > 0 && item["path"]?.ToString().StartsWith("/") == true)
+            {
+                local.Add(item);
+                localIds.Add(itemId);
+            }
+        }
+        int baseRevision;
+        if (revisions.ContainsKey(identity))
+        {
+            baseRevision = Int(revisions[identity], revision);
+        }
+        else if (!Bool(remote, "configured"))
+        {
+            baseRevision = 0;
+        }
+        else
+        {
+            var remoteIds = (remote["workspaces"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+                .Select(item => Text(item, "id"))
+                .Where(id => id.Length > 0);
+            baseRevision = remoteIds.All(localIds.Contains) ? revision : 0;
         }
         var shouldPush = !Bool(remote, "configured") || StringSet(config["dirty_workspaces"]).Contains(hostId);
         JsonArray result;

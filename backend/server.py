@@ -490,12 +490,21 @@ def merge_workspaces(base, current, incoming):
     base_order = [item["id"] for item in base if item["id"] in merged]
     remote_order = [item["id"] for item in current if item["id"] in merged]
     local_order = [item["id"] for item in incoming if item["id"] in merged]
-    if remote_order == base_order:
-        order = local_order
-    elif local_order == base_order:
-        order = remote_order
+    base_ids = set(base_order)
+    remote_ids = set(remote_order)
+    local_ids = set(local_order)
+    remote_existing = [item_id for item_id in remote_order if item_id in base_ids]
+    local_existing = [item_id for item_id in local_order if item_id in base_ids]
+    remote_reordered = remote_existing != base_order
+    local_reordered = local_existing != base_order
+    if not remote_reordered and local_reordered:
+        order = local_order + [item_id for item_id in remote_order if item_id not in local_ids]
+    elif remote_reordered and not local_reordered:
+        order = remote_order + [item_id for item_id in local_order if item_id not in remote_ids]
+    elif local_reordered and remote_reordered:
+        order = local_order + [item_id for item_id in remote_order if item_id not in local_ids]
     else:
-        order = remote_order + [item_id for item_id in local_order if item_id not in remote_order]
+        order = remote_order + [item_id for item_id in local_order if item_id not in remote_ids]
     order += [item_id for item_id in merged if item_id not in order]
     return [merged[item_id] for item_id in order]
 
