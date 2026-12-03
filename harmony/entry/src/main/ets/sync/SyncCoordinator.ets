@@ -135,6 +135,7 @@ export class SyncCoordinator {
   private generation: number = 0;
   private initialized: boolean = false;
   private activeRun: Promise<SyncSnapshot | undefined> | undefined = undefined;
+  private syncRequestedAfterActiveRun: boolean = false;
   private state: SyncState = {
     status: 'idle', account: 'local', lastSyncAt: 0, errorMessage: '', failedSessionMutations: 0
   };
@@ -186,6 +187,7 @@ export class SyncCoordinator {
     this.stopPolling();
     this.generation++;
     this.activeRun = undefined;
+    this.syncRequestedAfterActiveRun = false;
     this.client.clearCredentials();
     await localStore.switchAccount(account);
     await this.reloadAccountConfiguration();
@@ -209,8 +211,27 @@ export class SyncCoordinator {
     });
   }
 
+  async markHostDirty(hostId: string): Promise<void> {
+    await localStore.markHostDirty(hostId);
+  }
+
+  async markHostDeleted(hostId: string): Promise<void> {
+    await localStore.markHostDeleted(hostId);
+  }
+
+  async markWorkspaceDirty(hostId: string): Promise<void> {
+    await localStore.markWorkspaceDirty(hostId);
+  }
+
+  async markAgentsDirty(): Promise<void> {
+    await localStore.markAgentsDirty();
+  }
+
   async syncNow(): Promise<SyncSnapshot | undefined> {
-    if (this.activeRun !== undefined) return this.activeRun;
+    if (this.activeRun !== undefined) {
+      this.syncRequestedAfterActiveRun = true;
+      return this.activeRun;
+    }
     if (this.settings.offlineMode) {
       this.publishState({ status: 'offline', account: this.account, lastSyncAt: this.state.lastSyncAt,
         errorMessage: '', failedSessionMutations: this.state.failedSessionMutations });
@@ -245,6 +266,12 @@ export class SyncCoordinator {
       throw new Error(this.errorText(error));
     } finally {
       if (this.activeRun === run) this.activeRun = undefined;
+      if (this.syncRequestedAfterActiveRun) {
+        this.syncRequestedAfterActiveRun = false;
+        this.syncNow().catch((error: Error) => {
+          console.warn(`Queued sync failed: ${error.message}`);
+        });
+      }
     }
   }
 
@@ -301,12 +328,47 @@ export class SyncCoordinator {
   }
 
   private async performSync(runGeneration: number, runAccount: string): Promise<SyncSnapshot> {
-    const localHosts = await localStore.loadHosts();
+    let localHosts = await localStore.loadHosts();
     const localAgents = await localStore.loadAgents();
     this.ensureCurrent(runGeneration, runAccount);
 
-    const remoteHosts = await this.client.listHosts();
+    let remoteHosts = await this.client.listHosts();
     this.ensureCurrent(runGeneration, runAccount);
+
+    let managementQueue = await localStore.loadPendingManagementSync();
+    for (const hostId of managementQueue.hostDeletes) {
+      this.ensureCurrent(runGeneration, runAccount);
+      await this.client.deleteHost(hostId);
+      await localStore.clearPendingHostDelete(hostId);
+    }
+    for (const hostId of managementQueue.hostUpserts) {
+      this.ensureCurrent(runGeneration, runAccount);
+      const local: HostProfile | undefined = localHosts.find((candidate: HostProfile): boolean => candidate.id === hostId);
+      if (local === undefined) {
+        await localStore.clearPendingHostUpsert(hostId);
+        continue;
+      }
+      const saved = await this.client.saveHost(local, local.selectedAgentCommand ?? localAgents[0]?.command ?? '');
+      this.ensureCurrent(runGeneration, runAccount);
+      const canonicalId: string = this.idFromResponse(saved.responseBody, local.id);
+      if (canonicalId !== local.id) {
+        const oldId: string = local.id;
+        await localStore.remapHostSecrets(oldId, canonicalId);
+        local.id = canonicalId;
+        await localStore.remapHostId(oldId, canonicalId);
+        await localStore.remapPendingManagementHostId(oldId, canonicalId);
+        localHosts = localHosts.map((candidate: HostProfile): HostProfile =>
+          candidate.id === oldId ? local : candidate);
+        await localStore.saveHosts(localHosts);
+        managementQueue = await localStore.loadPendingManagementSync();
+      }
+      await localStore.clearPendingHostUpsert(canonicalId);
+    }
+    if (managementQueue.hostDeletes.length > 0 || managementQueue.hostUpserts.length > 0) {
+      remoteHosts = await this.client.listHosts();
+      this.ensureCurrent(runGeneration, runAccount);
+    }
+
     const reconciliation = await this.reconcileHosts(localHosts, remoteHosts, localAgents, runGeneration, runAccount);
     const hosts = reconciliation.hosts;
     this.ensureCurrent(runGeneration, runAccount);
@@ -320,7 +382,19 @@ export class SyncCoordinator {
     const remoteAgents = await this.client.getAgents();
     this.ensureCurrent(runGeneration, runAccount);
     let agents = localAgents;
-    if (remoteAgents.configured) {
+    managementQueue = await localStore.loadPendingManagementSync();
+    if (managementQueue.agentsDirty) {
+      try {
+        await this.client.saveAgents(localAgents, remoteAgents.revision);
+      } catch (error) {
+        if (!(error instanceof SyncConflictError)) throw new Error(this.errorText(error));
+        const latest = await this.client.getAgents();
+        this.ensureCurrent(runGeneration, runAccount);
+        await this.client.saveAgents(localAgents, latest.revision);
+      }
+      await localStore.clearPendingAgents();
+      agents = localAgents;
+    } else if (remoteAgents.configured) {
       agents = remoteAgents.items;
     } else if (localAgents.length > 0) {
       try {
@@ -343,7 +417,22 @@ export class SyncCoordinator {
       const workspaceSnapshot = await this.client.getWorkspaces(host.id);
       this.ensureCurrent(runGeneration, runAccount);
       let directories: ProjectDirectory[] = host.directories;
-      if (workspaceSnapshot.configured) {
+      managementQueue = await localStore.loadPendingManagementSync();
+      if (managementQueue.workspaceHostIds.includes(host.id)) {
+        try {
+          const saved = await this.client.saveWorkspaces(host.id, host.directories, workspaceSnapshot.revision);
+          this.ensureCurrent(runGeneration, runAccount);
+          directories = saved.items;
+        } catch (error) {
+          if (!(error instanceof SyncConflictError)) throw new Error(this.errorText(error));
+          const latest = await this.client.getWorkspaces(host.id);
+          this.ensureCurrent(runGeneration, runAccount);
+          const saved = await this.client.saveWorkspaces(host.id, host.directories, latest.revision);
+          this.ensureCurrent(runGeneration, runAccount);
+          directories = saved.items;
+        }
+        await localStore.clearPendingWorkspace(host.id);
+      } else if (workspaceSnapshot.configured) {
         directories = workspaceSnapshot.items;
       } else if (host.directories.length > 0) {
         try {
@@ -373,6 +462,7 @@ export class SyncCoordinator {
       });
     }
     this.ensureCurrent(runGeneration, runAccount);
+    await localStore.saveHosts(hosts);
 
     const localLogs = await localStore.loadOperationLogs(runAccount, 200);
     let remoteLogs: OperationLogEntry[];

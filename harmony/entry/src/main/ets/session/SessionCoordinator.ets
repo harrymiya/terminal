@@ -48,9 +48,16 @@ export interface SessionPersistence {
   loadHosts(): Promise<HostProfile[]>;
   loadAgents(): Promise<AgentPreset[]>;
   loadTasks(hosts: HostProfile[], agents: AgentPreset[]): Promise<TerminalTask[]>;
+  loadHostCredentials(host: HostProfile): Promise<SessionHostCredentials>;
   saveTask(task: TerminalTask): Promise<void>;
   removeTask(id: string): Promise<void>;
   enqueueSessionMutation(task: TerminalTask, method: SessionMutationMethod, item?: SyncSessionItem): Promise<void>;
+}
+
+export interface SessionHostCredentials {
+  password?: string;
+  privateKey?: string;
+  privateKeyPassphrase?: string;
 }
 
 export type SessionListListener = (sessions: TerminalSessionState[], activeId: string) => void;
@@ -197,6 +204,21 @@ export class SessionCoordinator {
     this.publish();
   }
 
+  invalidateHostRoute(hostId: string): void {
+    this.routeResolver.invalidate(hostId);
+  }
+
+  async updateHostProfile(host: HostProfile): Promise<void> {
+    this.invalidateHostRoute(host.id);
+    for (const state of this.sessions) {
+      if (state.task.host.id !== host.id) continue;
+      const task: TerminalTask = copyTaskWithHost(state.task, host);
+      state.updateTask(task);
+      await this.persistence.saveTask(task);
+    }
+    this.publish();
+  }
+
   async rename(id: string, title: string): Promise<void> {
     const state: TerminalSessionState | undefined = this.sessionsById.get(id);
     if (state === undefined) return;
@@ -285,11 +307,14 @@ export class SessionCoordinator {
       if (route.address.trim().length === 0 || route.port < 1 || route.port > 65535) {
         throw new Error('主机没有有效的 SSH 地址或端口');
       }
+      const credentials: SessionHostCredentials = await this.persistence.loadHostCredentials(state.task.host);
       const options: SessionConnectOptions = {
         address: route.address,
         port: route.port,
         username: state.task.host.username,
-        password: state.task.host.password,
+        password: credentials.password,
+        privateKey: credentials.privateKey,
+        privateKeyPassphrase: credentials.privateKeyPassphrase,
         timeoutMs: 12000
       };
       connectionId = await this.ssh.connect(options, this.hostKeyApproval);
@@ -440,5 +465,16 @@ function copyTaskWithTitle(task: TerminalTask, title: string, titleSource: strin
     agent: task.agent,
     displayName: title,
     titleSource
+  };
+}
+
+function copyTaskWithHost(task: TerminalTask, host: HostProfile): TerminalTask {
+  return {
+    id: task.id,
+    host,
+    directory: task.directory,
+    agent: task.agent,
+    displayName: task.displayName,
+    titleSource: task.titleSource
   };
 }

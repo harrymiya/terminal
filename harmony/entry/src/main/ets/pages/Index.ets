@@ -8,6 +8,8 @@ import { HostKeyChallenge } from '../ssh/SshNative';
 import { HomePage, HomePageCallbacks } from './HomePage';
 import { WorkspacePage } from './WorkspacePage';
 import { WorkspacePageCallbacks } from '../components/WorkspaceCallbacks';
+import { ManagePage, ManagePageCallbacks } from './ManagePage';
+import { AgentsPage, AgentsPageCallbacks } from './AgentsPage';
 
 interface AppRouteItem {
   id: string;
@@ -39,6 +41,8 @@ struct Index {
   private unsubscribe: (() => void) | undefined = undefined;
   private readonly homeCallbacks: HomePageCallbacks = new HomePageCallbacks();
   private readonly workspaceCallbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
+  private readonly manageCallbacks: ManagePageCallbacks = new ManagePageCallbacks();
+  private readonly agentsCallbacks: AgentsPageCallbacks = new AgentsPageCallbacks();
 
   aboutToAppear(): void {
     this.unsubscribe = sessionCoordinator.subscribe((sessions: TerminalSessionState[]): void => {
@@ -54,6 +58,15 @@ struct Index {
     };
     this.workspaceCallbacks.onNavigateHome = (): void => { this.currentRoute = 'home'; };
     this.workspaceCallbacks.onToggleTiled = (): void => { void this.toggleTiledMode(); };
+    this.manageCallbacks.onHostsChanged = (hosts: HostProfile[]): void => { this.hosts = hosts.slice(); };
+    this.manageCallbacks.onAgentsChanged = (agents: AgentPreset[]): void => { this.agents = agents.slice(); };
+    this.manageCallbacks.onOpenTask = (host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): void => {
+      void this.openTask(host, directory, agent);
+    };
+    this.manageCallbacks.onHostKeyApproval = (challenge: HostKeyChallenge): Promise<boolean> =>
+      this.confirmHostKey(challenge);
+    this.agentsCallbacks.onAgentsChanged = (agents: AgentPreset[]): void => { this.agents = agents.slice(); };
+    this.agentsCallbacks.onHostsChanged = (hosts: HostProfile[]): void => { this.hosts = hosts.slice(); };
     void this.loadSavedData();
   }
 
@@ -150,6 +163,10 @@ struct Index {
           tiledMode: this.tiledMode,
           callbacks: this.workspaceCallbacks
         }).layoutWeight(1);
+      } else if (this.currentRoute === 'manage') {
+        ManagePage({ hosts: this.hosts, agents: this.agents, callbacks: this.manageCallbacks }).layoutWeight(1);
+      } else if (this.currentRoute === 'agents') {
+        AgentsPage({ agents: this.agents, callbacks: this.agentsCallbacks }).layoutWeight(1);
       } else {
         this.placeholderPage();
       }

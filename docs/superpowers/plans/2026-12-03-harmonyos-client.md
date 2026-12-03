@@ -173,15 +173,24 @@
 - Create: `harmony/entry/src/main/ets/files/RemoteFileTransfer.ets`
 - Create: `harmony/entry/src/main/ets/files/FilePreview.ets`
 - Create: `harmony/entry/src/main/ets/files/SystemShare.ets`
+- Create: `harmony/entry/src/main/ets/management/ManagementPolicy.ets`
+- Create: `harmony/entry/src/main/ets/files/RemoteFilePolicy.ets`
+- Create: `harmony/entry/src/main/ets/sync/ManagementMutationQueue.ets`
+- Create: `harmony/entry/src/main/ets/ssh/HostCredentials.ets`
+- Modify: `harmony/entry/src/main/ets/sync/SyncCoordinator.ets`
+- Modify: `harmony/entry/src/main/ets/storage/LocalStore.ets`
+- Modify: `harmony/entry/src/main/ets/session/SessionCoordinator.ets`
+- Modify: `harmony/entry/src/main/ets/pages/Index.ets`
+- Modify: `harmony/entry/src/main/ets/components/TerminalTile.ets`
 
 **Interfaces:**
 - Consumes: Tasks 2–6 and Task 4 SFTP APIs.
-- Produces: CRUD flows for `HostProfile`, `ProjectDirectory`, and `AgentPreset`; `RemoteFileBrowser.list(path)`, `RemoteFileTransfer.upload(localUri, isImage)`, `download(remotePath, onProgress)`, and `FilePreview.open(record)`.
+- Produces: CRUD flows for `HostProfile`, `ProjectDirectory`, and `AgentPreset`; `RemoteFileBrowser.list(path)`, `RemoteFileTransfer.upload(localUri, onProgress)`, `download(remotePath, onProgress)`, and `FilePreview.open(record)`.
 
-- [ ] Implement host editor (LAN/external endpoint, ports, user, icon, sync identity, credential and key selection), agent/workspace CRUD and ordering, per-host/global agents, remote directory picker, and launch action.
-- [ ] Browse remote directories; upload image/files up to 20 MB into `~/.remote-dev-terminal/` and send the remote path to the active agent; download with byte-count verification and progress.
-- [ ] Implement preview for supported image, text, HTML, and PDF files; retain download records; preserve WeChat friend/OpenID settings and hand text/files to the Harmony system share UI, which remains responsible for recipient selection and final send.
-- [ ] Build the HAP and manually verify host edits, workspace selection, upload/download, preview, and share handoff; commit and push.
+- [x] Implement host editor (LAN/external endpoint, ports, user, icon, sync identity, credential and key selection), agent/workspace CRUD and ordering, per-host/global agents, remote directory picker, and launch action.
+- [x] Browse remote directories; upload image/files up to 20 MiB into `~/.remote-dev-terminal/` and send the remote path to the active session on the same host; download with byte-count verification and progress.
+- [x] Implement preview for supported image, text, HTML, and PDF files; retain account-scoped download records; preserve WeChat friend/OpenID settings and hand text/files to the Harmony system share UI, which remains responsible for recipient selection and final send.
+- [x] Build the unsigned debug HAP and run 53 local ArkTS tests (0 failures). Device checks for host editing, remote SFTP transfer, preview, and system share are deferred to Task 11 because `hdc list targets` is empty; commit and push this task.
 
 ### Task 8: History, quota, auto-confirm, settings, and updater
 

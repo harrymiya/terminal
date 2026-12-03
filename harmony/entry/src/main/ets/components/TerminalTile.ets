@@ -1,8 +1,10 @@
+import { common } from '@kit.AbilityKit';
 import { TerminalCanvas, TerminalCanvasCallbacks } from '../terminal/TerminalCanvas';
 import { TerminalInputBar, TerminalInputCallbacks } from '../terminal/TerminalInputBar';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { SessionCoordinator } from '../session/SessionCoordinator';
 import { TerminalSnapshot } from '../terminal/TerminalTypes';
+import { SystemShare } from '../files/SystemShare';
 
 @Component
 export struct TerminalTile {
@@ -10,6 +12,7 @@ export struct TerminalTile {
   @Prop coordinator: SessionCoordinator;
   @Prop compact: boolean = false;
   @State private selectionText: string = '';
+  @State private shareError: string = '';
   @State private snapshot: TerminalSnapshot = {
     columns: 80, rows: 24, screen: [], scrollback: [], scrollbackBase: 0,
     cursor: { column: 0, row: 0, visible: true }, alternateScreen: false
@@ -57,6 +60,9 @@ export struct TerminalTile {
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
+        if (this.selectionText.length > 0) {
+          Button('分享选中文本').fontSize(10).height(30).onClick((): void => { void this.shareSelection(); });
+        }
         if (this.compact) {
           Button('激活').fontSize(10).height(30).onClick((): void => this.coordinator.focus(this.session.task.id));
         }
@@ -87,6 +93,7 @@ export struct TerminalTile {
         .border({ width: 1, color: '#293952', radius: 8 });
 
       TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText, callbacks: this.inputCallbacks });
+      if (this.shareError.length > 0) Text(this.shareError).fontSize(10).fontColor('#F1A2A2');
     }
     .width('100%')
     .height('100%')
@@ -100,6 +107,17 @@ export struct TerminalTile {
       await this.coordinator.send(this.session.task.id, text);
     } catch (error) {
       this.session.setStatus(`未发送 · ${errorText(error)}`, 'disconnected');
+    }
+  }
+
+  private async shareSelection(): Promise<void> {
+    if (this.selectionText.length === 0) return;
+    try {
+      const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await SystemShare.shareText(context, this.selectionText);
+      this.shareError = '';
+    } catch (error) {
+      this.shareError = errorText(error);
     }
   }
 

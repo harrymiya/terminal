@@ -24,6 +24,20 @@ import { SecretVault } from './SecretVault';
 import { SessionStore } from './SessionStore';
 import { PendingSessionMutation, SessionMutationMethod, SyncSessionItem } from '../sync/SyncConflict';
 import { sha256Hex } from '../util/Utf8';
+import {
+  PendingManagementSync,
+  emptyManagementSync,
+  markAgentsDirty,
+  markHostDeleted,
+  markHostDirty,
+  markWorkspaceDirty,
+  normalizeManagementSync,
+  remapPendingHostId,
+  clearHostUpsert,
+  clearHostDelete,
+  clearWorkspaceMutation,
+  clearAgentsMutation
+} from '../sync/ManagementMutationQueue';
 
 interface LegacySettingsWithSecrets {
   sync_token?: string;
@@ -84,6 +98,8 @@ export class LocalStore {
       nextIds.add(host.id);
       if (host.password !== undefined && host.password.length > 0) {
         await this.saveSecret(this.activeAccount, this.hostPasswordKey(host.id), host.password);
+      } else {
+        await this.removeSecret(this.activeAccount, this.hostPasswordKey(host.id));
       }
     }
     for (const oldHost of previous) {
@@ -100,6 +116,54 @@ export class LocalStore {
 
   async saveAgents(agents: AgentPreset[]): Promise<void> {
     await this.writeAccountString(this.activeAccount, 'agents', serializeAgentPresets(agents));
+  }
+
+  async loadPendingManagementSync(): Promise<PendingManagementSync> {
+    const serialized: string = await this.readAccountString(this.activeAccount, 'management_sync_queue');
+    if (serialized.length === 0) return emptyManagementSync();
+    try {
+      return normalizeManagementSync(JSON.parse(serialized) as PendingManagementSync);
+    } catch (_) {
+      return emptyManagementSync();
+    }
+  }
+
+  async markHostDirty(hostId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => markHostDirty(queue, hostId));
+  }
+
+  async markHostDeleted(hostId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => markHostDeleted(queue, hostId));
+  }
+
+  async markWorkspaceDirty(hostId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => markWorkspaceDirty(queue, hostId));
+  }
+
+  async markAgentsDirty(): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => markAgentsDirty(queue));
+  }
+
+  async remapPendingManagementHostId(oldId: string, newId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync =>
+      remapPendingHostId(queue, oldId, newId));
+  }
+
+  async clearPendingHostUpsert(hostId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => clearHostUpsert(queue, hostId));
+  }
+
+  async clearPendingHostDelete(hostId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => clearHostDelete(queue, hostId));
+  }
+
+  async clearPendingWorkspace(hostId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync =>
+      clearWorkspaceMutation(queue, hostId));
+  }
+
+  async clearPendingAgents(): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => clearAgentsMutation(queue));
   }
 
   async loadAccountSettings(account: string): Promise<AccountSettings> {
@@ -132,6 +196,18 @@ export class LocalStore {
   async removeSecret(account: string, key: string): Promise<void> {
     await this.requirePreferences().delete(await this.secretPreferenceKey(account, key));
     await this.requirePreferences().flush();
+  }
+
+  async remapHostSecrets(oldHostId: string, newHostId: string): Promise<void> {
+    const account: string = this.activeAccount;
+    const secretSuffixes: string[] = ['privateKey', 'privateKeyPassphrase'];
+    for (const suffix of secretSuffixes) {
+      const oldKey: string = `ssh.host.${oldHostId}.${suffix}`;
+      const value: string | undefined = await this.loadSecret(account, oldKey);
+      if (value === undefined) continue;
+      await this.saveSecret(account, `ssh.host.${newHostId}.${suffix}`, value);
+      await this.removeSecret(account, oldKey);
+    }
   }
 
   async loadTasks(hosts: HostProfile[], agents: AgentPreset[]): Promise<TerminalTask[]> {
@@ -282,6 +358,13 @@ export class LocalStore {
     const hex = sha256Hex(normalized);
     this.accountIdCache.set(normalized, hex);
     return hex;
+  }
+
+  private async updateManagementSync(
+    update: (queue: PendingManagementSync) => PendingManagementSync
+  ): Promise<void> {
+    const next: PendingManagementSync = update(await this.loadPendingManagementSync());
+    await this.writeAccountString(this.activeAccount, 'management_sync_queue', JSON.stringify(next));
   }
 
   private async readAccountString(account: string, key: string): Promise<string> {

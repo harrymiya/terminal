@@ -6,6 +6,9 @@ import terminalTest from './ets/test/Terminal.test';
 import terminalScrollTest from './ets/test/TerminalScroll.test';
 import sessionPolicyTest from './ets/test/SessionPolicy.test';
 import sessionCoordinatorTest from './ets/test/SessionCoordinator.test';
+import managementPolicyTest from './ets/test/ManagementPolicy.test';
+import remoteFilePolicyTest from './ets/test/RemoteFilePolicy.test';
+import managementQueueTest from './ets/test/ManagementMutationQueue.test';
 
 export default function testsuite() {
   modelsTest();
@@ -16,4 +19,7 @@ export default function testsuite() {
   terminalScrollTest();
   sessionPolicyTest();
   sessionCoordinatorTest();
+  managementPolicyTest();
+  remoteFilePolicyTest();
+  managementQueueTest();
 }

@@ -7,7 +7,8 @@ import {
   SessionExecResult,
   SessionHostKeyApproval,
   SessionPersistence,
-  SessionTransport
+  SessionTransport,
+  SessionHostCredentials
 } from '../../../main/ets/session/SessionCoordinator';
 import { SessionMutationMethod, SyncSessionItem } from '../../../main/ets/sync/SyncConflict';
 
@@ -20,6 +21,16 @@ const testHost: HostProfile = {
 const testDirectory: ProjectDirectory = { id: 'work', name: 'Work', path: '/srv/work', icon: 'W' };
 const testAgent: AgentPreset = { id: 'codex', name: 'Codex', command: 'codex', icon: 'C' };
 
+class FakeSessionCredentials implements SessionHostCredentials {
+  password?: string;
+  privateKey?: string;
+  privateKeyPassphrase?: string;
+
+  constructor(password?: string) {
+    this.password = password;
+  }
+}
+
 class FakeSessionPersistence implements SessionPersistence {
   tasks: TerminalTask[] = [];
   saved: TerminalTask[] = [];
@@ -29,6 +40,9 @@ class FakeSessionPersistence implements SessionPersistence {
   loadHosts(): Promise<HostProfile[]> { return Promise.resolve([testHost]); }
   loadAgents(): Promise<AgentPreset[]> { return Promise.resolve([testAgent]); }
   loadTasks(_hosts: HostProfile[], _agents: AgentPreset[]): Promise<TerminalTask[]> { return Promise.resolve(this.tasks); }
+  loadHostCredentials(host: HostProfile): Promise<SessionHostCredentials> {
+    return Promise.resolve(new FakeSessionCredentials(host.password));
+  }
   saveTask(task: TerminalTask): Promise<void> { this.saved.push(task); return Promise.resolve(); }
   removeTask(id: string): Promise<void> { this.removed.push(id); return Promise.resolve(); }
   enqueueSessionMutation(_task: TerminalTask, method: SessionMutationMethod, _item?: SyncSessionItem): Promise<void> {
@@ -125,6 +139,26 @@ export default function sessionCoordinatorTest(): void {
       const restored = await coordinator.restoreTask(task);
       expect(restored === state).assertTrue();
       expect(restored.buffer.visibleTextTail()).assertEqual(state.buffer.visibleTextTail());
+    });
+
+    it('refreshes active saved tasks and invalidates cached routes after host edits', 0, async () => {
+      const storage = new FakeSessionPersistence();
+      const ssh = new FakeSessionTransport();
+      const coordinator = createCoordinator(storage, ssh);
+      const first = await coordinator.openTask(testHost, testDirectory, testAgent);
+      const updated: HostProfile = {
+        id: testHost.id, name: testHost.name, address: testHost.address, port: testHost.port,
+        username: testHost.username, password: 'new-secret', icon: testHost.icon, directories: testHost.directories,
+        syncFingerprint: testHost.syncFingerprint, syncId: testHost.syncId,
+        lanAddress: '192.168.1.99', externalAddress: testHost.externalAddress,
+        legacyAddress: testHost.legacyAddress, lanPort: testHost.lanPort, externalPort: testHost.externalPort
+      };
+      await coordinator.updateHostProfile(updated);
+      expect(first.task.host.lanAddress).assertEqual('192.168.1.99');
+      expect(storage.saved[storage.saved.length - 1].host.password).assertEqual('new-secret');
+
+      await coordinator.openTask(updated, testDirectory, testAgent);
+      expect(ssh.lastOptions?.address).assertEqual('192.168.1.99');
     });
   });
 }

@@ -5,6 +5,7 @@ import {
   TerminalTask
 } from '../model/Models';
 import { HostKeyApproval, HostKeyChallenge, SshConnectOptions, SshNative } from '../ssh/SshNative';
+import { HostSshCredentials, loadHostSshCredentials } from '../ssh/HostCredentials';
 import { LocalStore, localStore } from '../storage/LocalStore';
 import { SessionMutationMethod, SyncSessionItem } from '../sync/SyncConflict';
 import { syncCoordinator } from '../sync/SyncCoordinator';
@@ -15,6 +16,7 @@ import {
   SessionHostKeyApproval,
   SessionHostKeyChallenge,
   SessionPersistence,
+  SessionHostCredentials,
   SessionTransport
 } from './SessionCoordinator';
 
@@ -29,6 +31,10 @@ class LocalStoreSessionPersistence implements SessionPersistence {
   loadAgents(): Promise<AgentPreset[]> { return this.store.loadAgents(); }
   loadTasks(hosts: HostProfile[], agents: AgentPreset[]): Promise<TerminalTask[]> {
     return this.store.loadTasks(hosts, agents);
+  }
+  async loadHostCredentials(host: HostProfile): Promise<SessionHostCredentials> {
+    const credentials: HostSshCredentials = await loadHostSshCredentials(this.store, host);
+    return credentials;
   }
   saveTask(task: TerminalTask): Promise<void> { return this.store.saveTask(task); }
   removeTask(id: string): Promise<void> { return this.store.removeTask(id); }
