@@ -31,6 +31,15 @@ from jarvis import JarvisPanel
 
 
 @lru_cache(maxsize=1)
+def upload_icon_pixbuf():
+    svg = b'''<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#f1f5f9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13V3m0 0L6 7m4-4 4 4M3 12v5h14v-5"/></svg>'''
+    loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+    loader.write(svg)
+    loader.close()
+    return loader.get_pixbuf()
+
+
+@lru_cache(maxsize=1)
 def agent_icon_catalog():
     app_dir = Path(__file__).resolve().parent
     for icon_dir in (app_dir / "agent-icons", app_dir.parent / "assets" / "agent-icons"):
@@ -1377,7 +1386,9 @@ class App(Gtk.Window):
         brand_row.pack_start(brand, True, True, 0)
         self.edit_mode = False
         self.edit_actions = []
-        self.edit_toggle = Gtk.ToggleButton(label="编辑")
+        self.edit_toggle = Gtk.ToggleButton()
+        self.edit_toggle.set_image(Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.BUTTON))
+        self.edit_toggle.set_relief(Gtk.ReliefStyle.NONE)
         self.edit_toggle.set_tooltip_text("进入编辑模式，管理主机、开发者和工作区")
         self.edit_toggle.connect("toggled", self.toggle_sidebar_edit)
         brand_row.pack_start(self.edit_toggle, False, False, 0)
@@ -1386,7 +1397,9 @@ class App(Gtk.Window):
         refresh_button.set_tooltip_text("立即同步主机、开发者、工作区和共享会话")
         refresh_button.connect("clicked", lambda *_: self.refresh_all_shared())
         brand_row.pack_start(refresh_button, False, False, 0)
-        log_button = Gtk.Button(label="历史")
+        log_button = Gtk.Button()
+        log_button.set_image(Gtk.Image.new_from_icon_name("document-open-recent-symbolic", Gtk.IconSize.BUTTON))
+        log_button.set_relief(Gtk.ReliefStyle.NONE)
         log_button.set_tooltip_text("查看操作日志并一键重回现场")
         log_button.connect("clicked", self.show_operation_logs)
         brand_row.pack_start(log_button, False, False, 0)
@@ -1575,7 +1588,8 @@ class App(Gtk.Window):
         self.tab_header_quota_box.hide()
         self.tab_header_actions.pack_start(self.tab_header_quota_box, False, False, 0)
 
-        self.tab_header_image_button = Gtk.Button.new_from_icon_name("go-up-symbolic", Gtk.IconSize.MENU)
+        self.tab_header_image_button = Gtk.Button()
+        self.tab_header_image_button.set_image(Gtk.Image.new_from_pixbuf(upload_icon_pixbuf()))
         self.tab_header_image_button.set_relief(Gtk.ReliefStyle.NONE)
         self.tab_header_image_button.get_style_context().add_class("session-header-action")
         self.tab_header_image_button.set_tooltip_text("上传图片或文件并发送给此终端的 Agent")
@@ -3830,7 +3844,7 @@ class App(Gtk.Window):
             restore_width = self._edit_sidebar_width
             self._edit_sidebar_width = None
         self.edit_mode = button.get_active()
-        button.set_label("完成" if self.edit_mode else "编辑")
+        button.set_image(Gtk.Image.new_from_icon_name("emblem-ok-symbolic" if self.edit_mode else "document-edit-symbolic", Gtk.IconSize.BUTTON))
         button.set_tooltip_text("退出编辑模式" if self.edit_mode else "进入编辑模式，管理主机、开发者和工作区")
         for actions in self.edit_actions:
             actions.set_visible(self.edit_mode)
