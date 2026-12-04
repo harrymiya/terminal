@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import THEMES from './themes.json';
 import AGENT_ICONS from '../../../../assets/agent-icons/catalog.json';
 import { createAutoConfirmState, observeAutoConfirm, resetAutoConfirm } from './auto-confirm.js';
+import { createRemoteAutoConfirmState, createRemoteInputQueue, deliverRemoteEvents, remoteAutoConfirmMode, remoteMonitorPaneName } from './remote-auto-confirm.js';
 import { agentAvailable, createJarvis, promptReady } from './jarvis.js';
 import {
   annotateSessionGroups,
@@ -60,6 +61,7 @@ let floatZCounter = 5;
 const floatingObservers = [];
 let activeFloatDragCleanup = null;
 const pendingMcp = new Map();
+const pendingRemoteAutoConfirm = new Map();
 const sessions = new Map();
 const MAX_SESSIONS = 20;
 const metricsByHost = new Map();
@@ -75,6 +77,114 @@ let tileFitFrame = 0;
 function post(message) {
   if (window.chrome?.webview) window.chrome.webview.postMessage(message);
   else showError('请从 Remote Dev Terminal Windows 程序启动此界面。');
+}
+function requestRemoteAutoConfirm(session, operation, fields = {}) {
+  const requestId = makeId();
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      pendingRemoteAutoConfirm.delete(requestId);
+      reject(new Error('远端自动确认请求超时。'));
+    }, operation === 'sync' ? 45000 : 15000);
+    pendingRemoteAutoConfirm.set(requestId, { resolve, reject, timeout });
+    post({ action: 'remote-auto-confirm', request_id: requestId, id: session.id,
+      remote_session_id: session.remoteId || session.id,
+      attempt: session.attempt, operation, ...fields });
+  });
+}
+function remoteMode(session) {
+  return remoteAutoConfirmMode({ isRemote: !session.host?.is_local,
+    enabled: Boolean(config.auto_enter), state: session.remoteAutoConfirm });
+}
+function remoteInputError(session, error) {
+  if (!session || sessions.get(session.id) !== session) return;
+  const message = error instanceof Error ? error.message : String(error || '远端输入协调失败');
+  session.term.write(`\r\n\x1b[31m[远端输入未发送：${message}]\x1b[0m\r\n`);
+}
+function sendTerminalInput(session, data) {
+  const mode = remoteMode(session);
+  if (mode === 'remote') {
+    session.remoteInputQueue.enqueue(data);
+  } else if (mode === 'unavailable') {
+    if (!session.remoteUnavailableShown) {
+      session.remoteUnavailableShown = true;
+      remoteInputError(session, session.remoteAutoConfirm?.error || '远端监视器尚未就绪');
+    }
+  } else {
+    post({ action: 'input', id: session.id, data });
+  }
+}
+async function syncRemoteAutoConfirm(session) {
+  if (!session || session.host?.is_local || !session.connected) return;
+  const state = session.remoteAutoConfirm;
+  const revision = state.revision = (state.revision || 0) + 1;
+  state.syncPending = true;
+  state.error = '';
+  try {
+    const result = await requestRemoteAutoConfirm(session, 'sync', {
+      enabled: Boolean(config.auto_enter),
+      delay_seconds: Math.max(1, Math.min(30, Math.ceil((Number(config.auto_enter_delay) || 1000) / 1000))),
+    });
+    if (state.revision !== revision) return;
+    state.syncPending = false;
+    state.configureReply = result.configure_reply || null;
+    state.startReply = result.start_reply || null;
+    state.error = result.error || '';
+    state.ready = remoteMode(session) === 'remote';
+    session.remoteUnavailableShown = false;
+    if (state.ready && !session.remoteEventsTimer) {
+      session.remoteEventsTimer = setInterval(() => { void pollRemoteAutoConfirmEvents(session); }, 6000);
+      void pollRemoteAutoConfirmEvents(session);
+    } else if (!state.ready) {
+      clearInterval(session.remoteEventsTimer);
+      session.remoteEventsTimer = null;
+    }
+  } catch (error) {
+    if (state.revision !== revision) return;
+    state.syncPending = false;
+    state.error = error instanceof Error ? error.message : String(error);
+    state.ready = false;
+    remoteInputError(session, state.error);
+  }
+}
+function syncRemoteAutoConfirmSettings() {
+  for (const session of sessions.values()) {
+    if (!session.host?.is_local && session.connected) void syncRemoteAutoConfirm(session);
+  }
+}
+let taskEventAudioContext = null;
+function publishRemoteTaskEvent(session, event) {
+  if (!session || sessions.get(session.id) !== session) return false;
+  session.remoteAutoConfirm.eventsPublished ||= new Set();
+  if (session.remoteAutoConfirm.eventsPublished.has(event.event_id)) return true;
+  const failed = event.kind === 'failed';
+  const title = failed ? '任务执行失败' : '任务已完成';
+  const detail = String(event.detail || '').replace(/[\r\n\x00-\x1f]+/g, ' ').slice(-220);
+  session.term.write(`\r\n\x1b[1;${failed ? '31' : '32'}m[远端任务${title}] ${detail}\x07\x1b[0m\r\n`);
+  try {
+    taskEventAudioContext ||= new AudioContext();
+    if (taskEventAudioContext.state === 'suspended') void taskEventAudioContext.resume();
+    const oscillator = taskEventAudioContext.createOscillator();
+    const gain = taskEventAudioContext.createGain();
+    oscillator.frequency.value = failed ? 880 : 660;
+    gain.gain.setValueAtTime(0.12, taskEventAudioContext.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, taskEventAudioContext.currentTime + 0.32);
+    oscillator.connect(gain); gain.connect(taskEventAudioContext.destination);
+    oscillator.start(); oscillator.stop(taskEventAudioContext.currentTime + 0.33);
+  } catch {}
+  session.remoteAutoConfirm.eventsPublished.add(event.event_id);
+  return true;
+}
+async function pollRemoteAutoConfirmEvents(session) {
+  if (remoteMode(session) !== 'remote' || session.remoteEventsBusy) return;
+  session.remoteEventsBusy = true;
+  try {
+    const result = await requestRemoteAutoConfirm(session, 'events');
+    const pane = remoteMonitorPaneName(session.remoteId || session.id);
+    const events = (result.events || []).filter(event => event.session_id === pane);
+    await deliverRemoteEvents(events,
+      event => publishRemoteTaskEvent(session, event),
+      eventId => requestRemoteAutoConfirm(session, 'ack', { event_id: eventId }));
+  } catch {} finally { session.remoteEventsBusy = false; }
 }
 function copyTerminalSelection(session) {
   if (!session?.term?.hasSelection()) return false;
@@ -305,7 +415,7 @@ function autoEnterSignature(term) {
   return normalize([...clean.slice(Math.max(0,selected-2),selected),label].join('\n'));
 }
 function watchAutoEnter(session) {
-  if(!config.auto_enter||!session.connected||sessions.get(session.id)!==session){resetAutoConfirm(session.autoState);return;}
+  if(remoteMode(session)!=='local'||!config.auto_enter||!session.connected||sessions.get(session.id)!==session){resetAutoConfirm(session.autoState);return;}
   const signature=autoEnterSignature(session.term);
   if(observeAutoConfirm(session.autoState,signature,Date.now(),config.auto_enter_delay))post({action:'input',id:session.id,data:'\r'});
 }
@@ -1376,6 +1486,16 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     opened: false,
   };
   session.autoState = createAutoConfirmState();
+  const paneId = remoteMonitorPaneName(session.remoteId || normalizedId);
+  session.remoteAutoConfirm = createRemoteAutoConfirmState({ sessionId: paneId, hostId: session.host.id });
+  session.remoteOwner = makeId();
+  session.remoteInputQueue = createRemoteInputQueue({
+    acquire: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'acquire', owner: session.remoteOwner, ttl_seconds: 8 }),
+    renew: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'renew', owner: session.remoteOwner, ttl_seconds: 8 }),
+    release: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'release', owner: session.remoteOwner }),
+    send: data => post({ action: 'input', id: normalizedId, data }),
+    onError: error => remoteInputError(session, error),
+  });
   term.attachCustomKeyEventHandler((event) => {
     const key = String(event.key || '').toLowerCase();
     const copyShortcut = (event.ctrlKey || event.metaKey) && key === 'c';
@@ -1395,7 +1515,7 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     } catch {}
     session.term.write('\x1b]0;\x07');
   });
-  term.onData((data) => { resetAutoConfirm(session.autoState); post({ action: 'input', id: normalizedId, data }); });
+  term.onData((data) => { resetAutoConfirm(session.autoState); sendTerminalInput(session, data); });
   term.onResize(({ cols, rows }) => post({ action: 'resize', id: normalizedId, cols, rows }));
   session.autoTimer = setInterval(() => watchAutoEnter(session), 250);
   sessions.set(normalizedId, session);
@@ -1579,7 +1699,7 @@ function closeSession(id, { syncDeletion = true, terminateRemote = true, skipRen
   }
   post({action:'close',id,terminate_remote:Boolean(terminateRemote)});
   clearTimeout(session.retryTimer);
-  clearInterval(session.autoTimer);session.term.dispose();sessions.delete(id);
+  clearInterval(session.autoTimer);clearInterval(session.remoteEventsTimer);void session.remoteInputQueue?.close();session.term.dispose();sessions.delete(id);
   if(session.host?.is_local)sendConfig();
   if(activeSession===id)activeSession=sessions.keys().next().value||'';
   setBusy([...sessions.values()].some(s=>s.connecting));
@@ -1725,10 +1845,19 @@ function handleNativeMessage(event) {
     return;
   }
   const session=sessions.get(msg.id);
+  if (msg.type === 'remote-auto-confirm-result') {
+    const pending = pendingRemoteAutoConfirm.get(msg.request_id);
+    if (!pending) return;
+    pendingRemoteAutoConfirm.delete(msg.request_id);
+    clearTimeout(pending.timeout);
+    if (msg.error) pending.reject(new Error(msg.error));
+    else pending.resolve(msg.result || {});
+    return;
+  }
   if (msg.attempt !== undefined && msg.attempt !== session?.attempt) return;
   if(msg.type==='output'&&session){session.lastOutputAt=performance.now();session.card?.querySelector('.terminal-head')?.classList.add('running');const raw=atob(msg.data);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));const text=new TextDecoder().decode(bytes);session.outputProbe=(session.outputProbe+text).slice(-512);session.term.write(bytes,()=>watchAutoEnter(session));if(session.outputProbe.includes('RDT_TMUX_INSTALL_FAILED')){session.outputProbe=session.outputProbe.replace('RDT_TMUX_INSTALL_FAILED','').replace('RDT_TMUX_MISSING','');session.tmuxInstalling=false;session.tmuxPrompted=false;session.term.writeln('\r\n\x1b[31m[tmux 安装失败，请检查权限、网络和包管理器输出。]\x1b[0m');}if(!session.host.is_local&&!session.tmuxPrompted&&session.outputProbe.includes('RDT_TMUX_MISSING')){session.tmuxPrompted=true;if(confirm(`远程主机「${session.host.name||session.host.username}」未安装 tmux。现在通过 SSH Bash 和系统包管理器安装吗？安装需要 sudo 权限及网络连接。`)){const script='set -e; if command -v apt-get >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then apt-get update && apt-get install -y tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi; elif command -v pacman >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then pacman -Sy --noconfirm tmux; else sudo pacman -Sy --noconfirm tmux; fi; elif command -v dnf >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then dnf install -y tmux; else sudo dnf install -y tmux; fi; elif command -v yum >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then yum install -y tmux; else sudo yum install -y tmux; fi; elif command -v apk >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then apk add tmux; else sudo apk add tmux; fi; elif command -v zypper >/dev/null 2>&1; then if [ "$(id -u)" -eq 0 ]; then zypper --non-interactive install tmux; else sudo zypper --non-interactive install tmux; fi; else echo "未找到受支持的包管理器" >&2; exit 1; fi; command -v tmux';const quoted="'"+script.replaceAll("'","'\"'\"'")+"'";session.tmuxInstalling=true;post({action:'input',id:session.id,data:`bash -lc ${quoted}; install_status=$?; if [ "$install_status" -eq 0 ]; then printf '\\nRDT_TMUX_INSTALLED\\n'; exit; else printf '\\nRDT_TMUX_INSTALL_FAILED\\n'; fi\n`});session.term.writeln('\r\n\x1b[90m[正在安装 tmux…]\x1b[0m');}else{session.term.writeln('\r\n\x1b[90m[已取消 tmux 安装；可在此主机安装后重新连接。]\x1b[0m');}}}
   else if(msg.type==='endpoint-selected'&&session){const address=String(msg.address||'').replace(/[\x00-\x1f\x7f]/g,'');session.term.writeln(`\r\n\x1b[90m连接目标 ${address}:${Number(msg.port)||22} …\x1b[0m`);}
-  else if(msg.type==='connected'&&session){session.connecting=false;session.connected=true;session.canResume=Boolean(msg.can_resume);session.retryCount=0;updateConnectionControls(session);}
+  else if(msg.type==='connected'&&session){session.connecting=false;session.connected=true;session.canResume=Boolean(msg.can_resume);session.retryCount=0;updateConnectionControls(session);if(!session.host?.is_local)void syncRemoteAutoConfirm(session);}
   else if(msg.type==='closed'&&session){onConnectionClosed(session,msg);}
   else if(msg.type==='error'&&session){session.connecting=false;session.connected=false;updateConnectionControls(session);session.term.writeln(`\r\n\x1b[31m${msg.message}\x1b[0m`);}
   else if(msg.type==='saved'){ $('connection-status').title='配置已保存'; }
@@ -2106,15 +2235,15 @@ async function executeMcpTool(name,a){
   }
   if(name==='close_terminal'){const [index,s]=resolveMcpSession(a);closeSession(s.id,{terminateRemote:a.terminate_remote!==false});return {closed_session_id:s.id,closed_index:index,remaining_sessions:sessions.size};}
   if(name==='reconnect_terminal'){const [index,s]=resolveMcpSession(a);return {reconnecting_session_id:s.id,session_index:index,reconnecting:connectSession(s)};}
-  if(name==='send_terminal_text'){const [index,s]=resolveMcpSession(a);if(a.focus!==false){activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();}const text=String(a.text??'');const paste=a.use_paste??text.includes('\n');post({action:'input',id:s.id,data:paste?`\x1b[200~${text}\x1b[201~`:text});if(a.submit!==false)post({action:'input',id:s.id,data:'\r'});return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(text).length,submitted:a.submit!==false,index};}
-  if(name==='send_terminal_keys'){const [index,s]=resolveMcpSession(a),keys=Array.isArray(a.keys)?a.keys:[a.keys];const map={enter:'\r',return:'\r',tab:'\t','shift+tab':'\x1b[Z',escape:'\x1b',esc:'\x1b',backspace:'\x7f',delete:'\x1b[3~',space:' ',up:'\x1b[A',down:'\x1b[B',right:'\x1b[C',left:'\x1b[D',home:'\x1b[H',end:'\x1b[F',pageup:'\x1b[5~',page_up:'\x1b[5~',pagedown:'\x1b[6~',page_down:'\x1b[6~'};let payload='';for(const raw of keys){const key=String(raw).trim().toLowerCase();if(map[key])payload+=map[key];else if(/^ctrl\+[a-z]$/.test(key))payload+=String.fromCharCode(key.charCodeAt(5)-96);else throw new Error(`不支持的按键：${raw}`);}if(a.focus!==false){activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();}post({action:'input',id:s.id,data:payload});return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(payload).length,index};}
+  if(name==='send_terminal_text'){const [index,s]=resolveMcpSession(a);if(a.focus!==false){activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();}const text=String(a.text??'');const paste=a.use_paste??text.includes('\n');sendTerminalInput(s,paste?`\x1b[200~${text}\x1b[201~`:text);if(a.submit!==false)sendTerminalInput(s,'\r');return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(text).length,submitted:a.submit!==false,index};}
+  if(name==='send_terminal_keys'){const [index,s]=resolveMcpSession(a),keys=Array.isArray(a.keys)?a.keys:[a.keys];const map={enter:'\r',return:'\r',tab:'\t','shift+tab':'\x1b[Z',escape:'\x1b',esc:'\x1b',backspace:'\x7f',delete:'\x1b[3~',space:' ',up:'\x1b[A',down:'\x1b[B',right:'\x1b[C',left:'\x1b[D',home:'\x1b[H',end:'\x1b[F',pageup:'\x1b[5~',page_up:'\x1b[5~',pagedown:'\x1b[6~',page_down:'\x1b[6~'};let payload='';for(const raw of keys){const key=String(raw).trim().toLowerCase();if(map[key])payload+=map[key];else if(/^ctrl\+[a-z]$/.test(key))payload+=String.fromCharCode(key.charCodeAt(5)-96);else throw new Error(`不支持的按键：${raw}`);}if(a.focus!==false){activeSession=s.id;s.minimized=false;renderSessions();s.term.focus();}sendTerminalInput(s,payload);return {sent:true,session_id:s.id,bytes:new TextEncoder().encode(payload).length,index};}
   if(name==='read_terminal_screen'){const [index,s]=resolveMcpSession(a),buffer=s.term.buffer.active,max=Math.max(1,Math.min(5000,Number(a.max_lines)||200)),end=buffer.length,start=a.include_scrollback?Math.max(0,end-max):Math.max(0,buffer.viewportY??buffer.baseY??0),lines=[];for(let row=start;row<Math.min(end,start+max);row++)lines.push(buffer.getLine(row)?.translateToString(true)||'');while(lines.length&&!lines[lines.length-1])lines.pop();return {text:lines.join('\n'),cursor:{x:buffer.cursorX,y:buffer.cursorY},session:sessionState(s,index)};}
   if(name==='send_image_to_terminal'){if(browserClient)throw new Error('网页端不支持直接读取本机图片路径。');const [,s]=resolveMcpSession(a);return await new Promise((resolve,reject)=>{const request_id=makeId();pendingMcp.set(request_id,{resolve,reject});post({action:'upload-image-path',request_id,id:s.id,image_path:a.image_path,prompt_prefix:argText(a,'prompt_prefix','请查看这张图片：')});});}
   if(name==='set_view_mode'){viewMode=a.tiled?'grid':'tabs';config.tiled=Boolean(a.tiled);sendConfig();renderSessions();return {tiled:Boolean(a.tiled)};}
   if(name==='set_tile_layout'){if(!Object.hasOwn(tileLayouts,a.layout))throw new Error('layout 必须为 grid、columns 或 rows');tileLayout=a.layout;sendConfig();renderSessions();return {tile_layout:tileLayout};}
   if(name==='toggle_sidebar'){if(a.visible!==undefined){config.sidebar_hidden=!a.visible;document.body.classList.toggle('sidebar-hidden',!a.visible);fitSessions();sendConfig();}if(a.width!==undefined){config.sidebar_width=Math.max(sidebarMinimumWidth(),Math.min(2000,Number(a.width)));document.querySelector('.sidebar').style.width=`${config.sidebar_width}px`;fitSessions();sendConfig();}if(a.edit_mode!==undefined){editing=Boolean(a.edit_mode);updateEditing();}return {sidebar_visible:!document.body.classList.contains('sidebar-hidden'),sidebar_width:document.querySelector('.sidebar').getBoundingClientRect().width,edit_mode:editing};}
   if(name==='set_ui_scale'){const scale=Number(a.scale);if(!Number.isInteger(scale)||scale<uiScale.min||scale>uiScale.max)throw new Error('scale 必须在 50 到 200 之间');applyUiScale(scale);sendConfig();return {ui_scale:scale};}
-  if(name==='update_settings'){if(a.theme!==undefined){if(!Object.hasOwn(THEMES,a.theme))throw new Error(`未知主题：${a.theme}`);config.theme=a.theme;applyTheme();}for(const key of ['auto_enter','auto_sync_enabled'])if(a[key]!==undefined)config[key]=Boolean(a[key]);for(const key of ['auto_enter_delay','sync_interval_seconds'])if(a[key]!==undefined)config[key]=Number(a[key]);if(a.sync_url!==undefined)setSyncUrl(a.sync_url);renderSyncAccount();renderSyncStatus();sendConfig();return {theme:config.theme,auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||''};}
+  if(name==='update_settings'){if(a.theme!==undefined){if(!Object.hasOwn(THEMES,a.theme))throw new Error(`未知主题：${a.theme}`);config.theme=a.theme;applyTheme();}for(const key of ['auto_enter','auto_sync_enabled'])if(a[key]!==undefined)config[key]=Boolean(a[key]);for(const key of ['auto_enter_delay','sync_interval_seconds'])if(a[key]!==undefined)config[key]=Number(a[key]);if(a.sync_url!==undefined)setSyncUrl(a.sync_url);renderSyncAccount();renderSyncStatus();sendConfig();syncRemoteAutoConfirmSettings();return {theme:config.theme,auto_enter:Boolean(config.auto_enter),auto_enter_delay:Number(config.auto_enter_delay)||1000,auto_sync_enabled:Boolean(config.auto_sync_enabled),sync_interval_seconds:Number(config.sync_interval_seconds)||5,sync_url:config.sync_url||''};}
   if(name==='trigger_sync'){post({action:'sync-now'});return {triggered:true};}
   if(name==='get_operation_logs'){const limit=Math.max(1,Math.min(100,Number(a.limit)||20));const logs=(Array.isArray(config.operation_logs)?config.operation_logs:[]).slice(0,limit);return {logs};}
   if(name==='wait'){const ms=Math.max(200,Math.min(10000,Math.round((Number(a.seconds)||1)*1000)));await new Promise(resolve=>setTimeout(resolve,ms));return {waited_seconds:ms/1000};}
@@ -2183,7 +2312,7 @@ $('theme-select').addEventListener('change',()=>applyTheme($('theme-select').val
     }
     settingsThemeBeforePreview=null;
   });
-$('settings-save').addEventListener('click',(event)=>{event.preventDefault();config.theme=$('theme-select').value;applyTheme(config.theme);config.auto_enter=$('auto-enter').checked;config.auto_enter_delay=Math.max(50,Math.min(30000,Number($('auto-enter-delay').value)||1000));config.agent_quota_interval_seconds=Math.max(15,Math.min(300,Number($('quota-interval').value)||60));config.host_metrics_interval_seconds=Math.max(5,Math.min(300,Number($('metrics-interval').value)||5));config.sync_interval_seconds=Math.max(5,Math.min(300,Number($('sync-interval').value)||5));config.auto_sync_enabled=$('auto-sync').checked;config.offline_mode=$('offline-mode').checked;setSyncUrl($('sync-url').value);renderSyncAccount();renderSyncStatus();sendConfig();$('settings-dialog').close('save');});
+$('settings-save').addEventListener('click',(event)=>{event.preventDefault();config.theme=$('theme-select').value;applyTheme(config.theme);config.auto_enter=$('auto-enter').checked;config.auto_enter_delay=Math.max(50,Math.min(30000,Number($('auto-enter-delay').value)||1000));config.agent_quota_interval_seconds=Math.max(15,Math.min(300,Number($('quota-interval').value)||60));config.host_metrics_interval_seconds=Math.max(5,Math.min(300,Number($('metrics-interval').value)||5));config.sync_interval_seconds=Math.max(5,Math.min(300,Number($('sync-interval').value)||5));config.auto_sync_enabled=$('auto-sync').checked;config.offline_mode=$('offline-mode').checked;setSyncUrl($('sync-url').value);renderSyncAccount();renderSyncStatus();sendConfig();syncRemoteAutoConfirmSettings();$('settings-dialog').close('save');});
 $('sync-login').addEventListener('click', () => {
   if (syncAuthPending || hasSyncSession()) return;
   const url = normalizeSyncUrl(config.sync_url);

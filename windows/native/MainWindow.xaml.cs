@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _mcpCalls = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<(string Address, int Port, DateTime ExpiresAt)>> _sshEndpointCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _announcedSshEndpoints = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _remoteAutoConfirmLocks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _uploadedRemoteSidecars = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private McpServer? _mcpServer;
     private bool _ready;
@@ -99,6 +101,7 @@ public partial class MainWindow : Window
                 case "upload-file": _ = UploadFileAsync(message); break;
                 case "read-clipboard-image": ReadClipboardImage(message); break;
                 case "write-clipboard-text": WriteClipboardText(message); break;
+                case "remote-auto-confirm": _ = RemoteAutoConfirmAsync(message); break;
                 case "upload-image-path": _ = UploadImagePathAsync(message); break;
                 case "get-ssh-public-key": _ = GetSshPublicKeyAsync(message); break;
                 case "sync-auth": _ = SyncAuthAsync(message); break;
@@ -369,6 +372,143 @@ public partial class MainWindow : Window
     {
         var id = Text(message, "id");
         if (_sessions.TryGetValue(id, out var session)) session.Write(Text(message, "data"));
+    }
+
+    private async Task RemoteAutoConfirmAsync(JsonElement message)
+    {
+        var requestId = Text(message, "request_id");
+        var id = Text(message, "id");
+        var attempt = Number(message, "attempt", 0);
+        var operation = Text(message, "operation");
+        var enabled = message.TryGetProperty("enabled", out var enabledValue) && enabledValue.ValueKind == JsonValueKind.True;
+        var delaySeconds = Math.Min(30, Math.Max(1, Number(message, "delay_seconds", 3)));
+        var leaseAction = Text(message, "lease_action");
+        var owner = Text(message, "owner");
+        var ttlSeconds = Math.Min(30, Math.Max(2, Number(message, "ttl_seconds", 8)));
+        var eventId = Text(message, "event_id");
+        if (!_sessions.ContainsKey(id) || !_sessionHosts.TryGetValue(id, out var host) || Bool(host, "is_local"))
+        {
+            Send(new { type = "remote-auto-confirm-result", request_id = requestId, id, attempt, error = "远程终端会话已关闭。" });
+            return;
+        }
+
+        JsonObject? result = null;
+        string? errorMessage = null;
+        var hostClone = Clone(host);
+        var hostKey = Text(host, "id") + "|" + Text(host, "username");
+        var hostLock = _remoteAutoConfirmLocks.GetOrAdd(hostKey, _ => new SemaphoreSlim(1, 1));
+        try
+        {
+            await hostLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var pane = RemotePaneName(Text(message, "remote_session_id"));
+                switch (operation)
+                {
+                    case "sync":
+                        await EnsureRemoteAutoConfirmSidecarAsync(hostClone, hostKey).ConfigureAwait(false);
+                        if (enabled) await RunRemoteAutoConfirmRequestAsync(hostClone, "install", null).ConfigureAwait(false);
+                        var configuration = await RunRemoteAutoConfirmRequestAsync(hostClone, "configure", new Dictionary<string, object?>
+                        {
+                            ["enabled"] = enabled,
+                            ["delay_seconds"] = delaySeconds,
+                        }).ConfigureAwait(false);
+                        JsonElement? started = enabled
+                            ? await RunRemoteAutoConfirmRequestAsync(hostClone, "start", new Dictionary<string, object?>
+                            {
+                                ["session_id"] = pane,
+                            }).ConfigureAwait(false)
+                            : null;
+                        if (enabled && (started is not JsonElement startedReply || startedReply.GetProperty("status").GetString() != "running"))
+                            throw new InvalidOperationException("远端自动确认监视器未进入运行状态。");
+                        result = new JsonObject
+                        {
+                            ["configure_reply"] = JsonNode.Parse(configuration.GetRawText()),
+                            ["start_reply"] = started is { } startedValue ? JsonNode.Parse(startedValue.GetRawText()) : null,
+                        };
+                        break;
+                    case "input-lease":
+                        result = JsonNode.Parse((await RunRemoteAutoConfirmRequestAsync(hostClone, "input-lease", new Dictionary<string, object?>
+                        {
+                            ["session_id"] = pane,
+                            ["owner"] = owner,
+                            ["action"] = leaseAction,
+                            ["ttl_seconds"] = ttlSeconds,
+                        }).ConfigureAwait(false)).GetRawText()) as JsonObject;
+                        break;
+                    case "events":
+                        result = JsonNode.Parse((await RunRemoteAutoConfirmRequestAsync(hostClone, "events", null).ConfigureAwait(false)).GetRawText()) as JsonObject;
+                        break;
+                    case "ack":
+                        result = JsonNode.Parse((await RunRemoteAutoConfirmRequestAsync(hostClone, "ack", new Dictionary<string, object?>
+                        {
+                            ["event_id"] = eventId,
+                        }).ConfigureAwait(false)).GetRawText()) as JsonObject;
+                        break;
+                    default:
+                        throw new ArgumentException("不支持的远端自动确认操作。");
+                }
+            }
+            finally { hostLock.Release(); }
+        }
+        catch (Exception ex) { errorMessage = ex.Message; }
+        await Dispatcher.InvokeAsync(() => Send(new
+        {
+            type = "remote-auto-confirm-result",
+            request_id = requestId,
+            id,
+            attempt,
+            result,
+            error = errorMessage,
+        })).Task.ConfigureAwait(false);
+    }
+
+    private async Task EnsureRemoteAutoConfirmSidecarAsync(JsonObject host, string hostKey)
+    {
+        if (_uploadedRemoteSidecars.ContainsKey(hostKey)) return;
+        using var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("RemoteDevTerminal.rdt_auto_confirm.py")
+            ?? throw new InvalidOperationException("Windows 程序中没有打包远端自动确认组件。");
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer).ConfigureAwait(false);
+        var bytes = buffer.ToArray();
+        const string upload = "umask 077; d=\"$HOME/.cache/remote-dev-terminal/auto-confirm\"; mkdir -p \"$d\" && tmp=\"$d/.rdt_auto_confirm.py.tmp.$$\" && cat > \"$tmp\" && chmod 700 \"$tmp\" && mv -f \"$tmp\" \"$d/rdt_auto_confirm.py\"";
+        var (exitCode, _, stderr) = await RunSshCommandAsync(host, upload, bytes, 30_000).ConfigureAwait(false);
+        if (exitCode != 0) throw new InvalidOperationException(stderr.Trim().Length > 0 ? stderr.Trim() : "上传远端自动确认组件失败。");
+        _uploadedRemoteSidecars.TryAdd(hostKey, 0);
+    }
+
+    private async Task<JsonElement> RunRemoteAutoConfirmRequestAsync(JsonObject host, string operation, IDictionary<string, object?>? fields)
+    {
+        var request = new Dictionary<string, object?>
+        {
+            ["protocol_version"] = 1,
+            ["operation"] = operation,
+        };
+        if (fields is not null)
+            foreach (var (key, value) in fields) request[key] = value;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(request);
+        const string command = "python3 \"$HOME/.cache/remote-dev-terminal/auto-confirm/rdt_auto_confirm.py\"";
+        var (exitCode, output, error) = await RunSshCommandAsync(host, command, bytes, 20_000).ConfigureAwait(false);
+        var line = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .LastOrDefault(value => value.TrimStart().StartsWith("{", StringComparison.Ordinal));
+        if (line is null)
+            throw new InvalidOperationException(error.Trim().Length > 0 ? error.Trim() : $"远端自动确认操作失败，退出码 {exitCode}。");
+        using var document = JsonDocument.Parse(line);
+        var root = document.RootElement;
+        if (root.TryGetProperty("protocol_version", out var version) && version.GetInt32() != 1)
+            throw new InvalidOperationException("远端自动确认协议版本不兼容，请更新 Windows 客户端。");
+        if (!root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
+            throw new InvalidOperationException(root.TryGetProperty("error", out var remoteError)
+                ? remoteError.GetString() ?? "远端自动确认操作失败。"
+                : error.Trim().Length > 0 ? error.Trim() : "远端自动确认操作失败。");
+        return root.Clone();
+    }
+
+    private static string RemotePaneName(string sessionId)
+    {
+        var safe = new string(sessionId.Where(Uri.IsHexDigit).Take(18).ToArray()).ToLowerInvariant();
+        if (safe.Length < 8) throw new ArgumentException("终端会话 ID 无效，无法协调远端自动确认。");
+        return "rdt_" + safe;
     }
 
     private void Resize(JsonElement message)

@@ -4,7 +4,7 @@
 
 **Goal:** Deliver the approved HarmonyOS phone/Pad terminal improvements, shared remote auto-confirm and completion monitoring, and reliable Windows terminal selection copying.
 
-**Architecture:** A versioned Python sidecar in the shared SSH user's tmux server is the single auto-confirm worker for remote tasks. Android, HarmonyOS, and Windows clients share its host-scoped config, per-pane lock, manual-input lease, and durable event protocol. HarmonyOS keeps its native ArkUI/Canvas/SSH design, while Windows retains xterm and fixes selection capture across the WebView/native clipboard boundary.
+**Architecture:** A versioned Python sidecar in the shared SSH user's tmux server is the single auto-confirm worker for HarmonyOS and Windows remote tasks. Those clients share its host-scoped config, per-pane lock, manual-input lease, and durable event protocol. Android source is outside this change; its existing behavior remains unchanged. HarmonyOS keeps its native ArkUI/Canvas/SSH design, while Windows retains xterm and fixes selection capture across the WebView/native clipboard boundary.
 
 **Tech Stack:** Python 3, tmux, POSIX remote shell; Kotlin/JSch/Compose; ArkTS/ArkUI/HarmonyOS API 26; WPF/WebView2/C#/JavaScript/xterm; Python `unittest`, ArkTS tests, Node tests, Hvigor and Gradle builds.
 
@@ -55,17 +55,10 @@
 - [x] **Step 5: Run `python -m unittest tests.test_remote_auto_confirm tests.test_desktop_auto_confirm -v`** and verify the new protocol and existing local auto-confirm behavior pass. The full root Python suite is not a usable Windows gate because it includes POSIX-only scripts and teardown assumptions; this environment has no WSL distro.
 - [ ] **Step 6: Commit** the sidecar and tests as `feat: add remote tmux auto-confirm monitor`.
 
-### Task 2: Android and Windows remote-monitor clients
+### Task 2: Windows remote-monitor client
 
 **Files:**
-- Create: `android/app/src/main/java/dev/remote/terminal/ssh/RemoteAutoConfirm.kt`
-- Create: `android/app/src/test/java/dev/remote/terminal/ssh/RemoteAutoConfirmTest.kt`
 - Create: `assets/rdt_auto_confirm.py` (bundled copy of the shared sidecar)
-- Modify: `android/app/build.gradle.kts`
-- Modify: `android/app/src/main/java/dev/remote/terminal/ssh/SshTerminalController.kt`
-- Modify: `android/app/src/main/java/dev/remote/terminal/MainActivity.kt`
-- Modify: `android/app/src/main/java/dev/remote/terminal/jarvis/watcher/WorkspaceTaskTracker.kt`
-- Modify: `android/app/src/main/java/dev/remote/terminal/jarvis/watcher/WatchNotifications.kt`
 - Modify: `windows/native/MainWindow.xaml.cs`
 - Modify: `windows/native/RemoteDevTerminal.csproj`
 - Modify: `windows/native/web/src/main.js`
@@ -73,19 +66,19 @@
 - Create: `tests/test_windows_remote_auto_confirm.mjs`
 
 **Interfaces:**
-- Android and Windows use the Task 1 JSON-lines protocol and bundle the same sidecar source; protocol mismatch or missing remote prerequisites returns a user-visible error without local fallback.
-- Both clients disable local auto-confirm for a remote task only after remote monitor start is acknowledged; local-host sessions retain their current local behavior.
-- Both clients acquire and await a short remote manual-input lease before sending manual input and renew/release the lease while the terminal remains active.
+- Windows uses the Task 1 JSON-lines protocol and bundles the same sidecar source; protocol mismatch or missing remote prerequisites returns a user-visible error without local auto-confirm fallback.
+- Windows disables local auto-confirm for a remote task only after remote monitor start is acknowledged; local-host sessions retain their current local behavior.
+- Windows acquires and awaits a short remote manual-input lease before forwarding keyboard, paste, or MCP input, and renews/releases it while an input burst is active.
 - The host-level setting is read/written remotely and clearly labeled as affecting all tasks/devices for that SSH account.
-- The watcher/event client polls on foreground/connection and acknowledges stable event IDs after notification publication.
+- Windows polls durable events and acknowledges stable event IDs only after local terminal notification publication.
+- Android is explicitly outside this change and remains unchanged; its existing local auto-confirm is not coordinated by the new protocol.
 
-- [ ] **Step 1: Write failing Android and Node tests** for remote enable/disable synchronization, protocol mismatch, remote failure with no local fallback, input-lease ordering, multiple session events, and duplicate event acknowledgements.
-- [ ] **Step 2: Run focused tests and verify the missing client policy/adapter behavior fails.**
-- [ ] **Step 3: Implement Android remote monitor control and input leasing**; preserve local auto-confirm for local sessions and hook queued completion/failure events into existing sound/notification behavior.
-- [ ] **Step 4: Implement the Windows JS/C# remote protocol adapter** and package the shared Python sidecar as a linked app resource; keep current local-host behavior.
-- [ ] **Step 5: Run `python -m unittest tests.test_remote_auto_confirm tests.test_desktop_auto_confirm -v`, `& .\android\gradlew.bat -p .\android testDebugUnitTest`, and `node --test tests/test_windows_remote_auto_confirm.mjs`**; verify existing and new policy tests pass.
-- [ ] **Step 6: Build the Windows front end with `npm run build --prefix windows/native/web` and the Android app with `& .\android\gradlew.bat -p .\android assembleDebug`**; verify both builds succeed.
-- [ ] **Step 7: Commit** Android/Windows remote protocol support as `feat: coordinate remote auto-confirm across clients`.
+- [x] **Step 1: Write failing Node tests** for remote enable/disable synchronization, protocol mismatch, remote failure with no local fallback, input-lease ordering, multiple session events, and duplicate event acknowledgements.
+- [x] **Step 2: Run focused tests and verify the missing client policy/adapter behavior fails.**
+- [x] **Step 3: Implement the Windows JS/C# remote protocol adapter** and package the shared Python sidecar as an embedded app resource; keep current local-host behavior.
+- [x] **Step 4: Run `python -m unittest tests.test_remote_auto_confirm tests.test_desktop_auto_confirm -v` and `node --test tests/test_windows_remote_auto_confirm.mjs`**; verify sidecar, existing desktop local behavior, and new protocol tests pass.
+- [x] **Step 5: Build the Windows front end with `npm run build --prefix windows/native/web` and compile the Windows app where the local .NET Framework toolchain is available.** The frontend build passed; no .NET/MSBuild toolchain is installed in this environment, so native compilation remains a final environment gate.
+- [x] **Step 6: Commit** Windows remote protocol support as `feat(windows): coordinate remote auto-confirm`.
 
 ### Task 3: Harmony remote monitor, lifecycle, and task alerts
 
@@ -179,8 +172,8 @@
 **Interfaces:**
 - Consumes all components from Tasks 1–5; no additional behavior is added without a failing regression test.
 
-- [ ] **Step 1: Run `python -m unittest discover -s tests -p 'test_*.py'`, `node --test tests/*.mjs`, `& .\android\gradlew.bat -p .\android testDebugUnitTest`, and `hvigorw.bat test` from `harmony/`; capture exit codes and failure counts.**
-- [ ] **Step 2: Run `npm run build --prefix windows/native/web`, `& .\android\gradlew.bat -p .\android assembleDebug`, and the official DevEco HAP build command from `harmony/`.**
+- [ ] **Step 1: Run platform-compatible Python sidecar tests, `node --test tests/*.mjs`, Harmony ArkTS tests where the DevEco toolchain supports them, and capture exit codes and failure counts.**
+- [ ] **Step 2: Run `npm run build --prefix windows/native/web` and the official DevEco HAP build command from `harmony/`; compile the Windows app if its .NET Framework toolchain is available.**
 - [ ] **Step 3: Install the HAP on the connected MatePad and verify 1–5 panes, layouts, maximize, resize, Chinese IME, quotas, foreground alerts, remote monitor start, background/screen-lock survival, reconnect/event replay, and remote cleanup.**
 - [ ] **Step 4: Inspect final diff, verify no credentials or unrelated `.clang*` files are staged, and verify generated bundle matches current JS source.**
 - [ ] **Step 5: Commit remaining integration fixes, then fast-forward/merge into `main`, run the full relevant suites on the merged result, and push `main` as required by project instructions.**
