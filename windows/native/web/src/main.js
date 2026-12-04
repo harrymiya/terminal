@@ -46,6 +46,7 @@ let selectedFile = null;
 let imageUploadBusy = false;
 let clipboardReadPending = false;
 let config = { hosts: [], agents: [], tiled: true, ui_scale: 100 };
+let settingsThemeBeforePreview = null;
 let syncAuthPending = false;
 let activeHost = '';
 let activeSession = '';
@@ -387,6 +388,7 @@ function normalizeConfig(raw) {
 }
 
 function openSettings() {
+  settingsThemeBeforePreview=config.theme||'cyberpunk';
   $('theme-select').value=config.theme||'cyberpunk';
   $('auto-enter').checked = Boolean(config.auto_enter);
   $('auto-enter-delay').value=String(Math.min(30000,Math.max(50,Number(config.auto_enter_delay)||1000)));
@@ -2175,7 +2177,12 @@ $('settings').addEventListener('click',openSettings);
 $('operation-logs')?.addEventListener('click',openOperationLogsDialog);
 $('operation-logs-refresh')?.addEventListener('click',()=>post({action:'sync-operation-logs'}));
 $('theme-select').addEventListener('change',()=>applyTheme($('theme-select').value));
-$('settings-dialog').addEventListener('close',()=>{if($('settings-dialog').returnValue!=='save')applyTheme(config.theme||'cyberpunk');});
+  $('settings-dialog').addEventListener('close',()=>{
+    if($('settings-dialog').returnValue!=='save'&&settingsThemeBeforePreview){
+      applyTheme(settingsThemeBeforePreview);
+    }
+    settingsThemeBeforePreview=null;
+  });
 $('settings-save').addEventListener('click',(event)=>{event.preventDefault();config.theme=$('theme-select').value;applyTheme(config.theme);config.auto_enter=$('auto-enter').checked;config.auto_enter_delay=Math.max(50,Math.min(30000,Number($('auto-enter-delay').value)||1000));config.agent_quota_interval_seconds=Math.max(15,Math.min(300,Number($('quota-interval').value)||60));config.host_metrics_interval_seconds=Math.max(5,Math.min(300,Number($('metrics-interval').value)||5));config.sync_interval_seconds=Math.max(5,Math.min(300,Number($('sync-interval').value)||5));config.auto_sync_enabled=$('auto-sync').checked;config.offline_mode=$('offline-mode').checked;setSyncUrl($('sync-url').value);renderSyncAccount();renderSyncStatus();sendConfig();$('settings-dialog').close('save');});
 $('sync-login').addEventListener('click', () => {
   if (syncAuthPending || hasSyncSession()) return;
