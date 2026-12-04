@@ -4,6 +4,8 @@
 **/.kotlin/
 **/build/
 **/.hvigor/
+**/.sign/
+**/.idea/
 **/.test/
 **/.cxx/
 **/oh_modules/
