@@ -55,6 +55,7 @@ interface SshNativeError extends Error {
 /** ArkTS facade: native SSH always checks a server key before sending credentials. */
 export class SshNative {
   private readonly hostKeys: HostKeyStore;
+  private readonly pendingApprovals: Map<string, Promise<void>> = new Map<string, Promise<void>>();
 
   constructor(store: LocalStore) {
     this.hostKeys = new HostKeyStore(store);
@@ -67,13 +68,38 @@ export class SshNative {
       return await sshbridge.connect(nativeOptions);
     } catch (error) {
       const failure = error as SshNativeError;
-      if (failure.code !== 'HOST_KEY_APPROVAL_REQUIRED') throw new Error(failure.message);
+      if (failure.code !== 'HOST_KEY_APPROVAL_REQUIRED') throw this.describeFailure(error as Object);
       const challenge = this.parseChallenge(failure.message, options);
-      const approved = await onHostKey(challenge);
-      if (!approved) throw new Error('SSH host key was not approved');
-      await this.hostKeys.trust(challenge.address, challenge.port, challenge.fingerprint);
+      await this.approveHostKeyOnce(challenge, onHostKey);
       const updatedFingerprints = await this.hostKeys.getTrustedFingerprints(options.address, options.port);
-      return await sshbridge.connect(this.toNativeOptions(options, updatedFingerprints));
+      try {
+        return await sshbridge.connect(this.toNativeOptions(options, updatedFingerprints));
+      } catch (retryError) {
+        throw this.describeFailure(retryError);
+      }
+    }
+  }
+
+  private describeFailure(error: Object): Error {
+    const failure = error as SshNativeError;
+    return new Error(failure.code === undefined ? failure.message : `${failure.code}: ${failure.message}`);
+  }
+
+  private async approveHostKeyOnce(challenge: HostKeyChallenge, onHostKey: HostKeyApproval): Promise<void> {
+    const key: string = `${this.hostKeys.activeAccountName()}\u0000${challenge.address}\u0000${challenge.port}\u0000${challenge.fingerprint}`;
+    let approval: Promise<void> | undefined = this.pendingApprovals.get(key);
+    if (approval === undefined) {
+      approval = (async (): Promise<void> => {
+        const approved: boolean = await onHostKey(challenge);
+        if (!approved) throw new Error('SSH host key was not approved');
+        await this.hostKeys.trust(challenge.address, challenge.port, challenge.fingerprint);
+      })();
+      this.pendingApprovals.set(key, approval);
+    }
+    try {
+      await approval;
+    } finally {
+      if (this.pendingApprovals.get(key) === approval) this.pendingApprovals.delete(key);
     }
   }
 

@@ -99,10 +99,12 @@ export class LocalStore implements AccountSecretStore {
     const nextIds = new Set<string>();
     for (const host of hosts) {
       nextIds.add(host.id);
-      if (host.password !== undefined && host.password.length > 0) {
-        await this.saveSecret(this.activeAccount, this.hostPasswordKey(host.id), host.password);
-      } else {
-        await this.removeSecret(this.activeAccount, this.hostPasswordKey(host.id));
+      if (host.password !== undefined) {
+        if (host.password.length > 0) {
+          await this.saveSecret(this.activeAccount, this.hostPasswordKey(host.id), host.password);
+        } else {
+          await this.removeSecret(this.activeAccount, this.hostPasswordKey(host.id));
+        }
       }
     }
     for (const oldHost of previous) {
@@ -203,12 +205,14 @@ export class LocalStore implements AccountSecretStore {
 
   async remapHostSecrets(oldHostId: string, newHostId: string): Promise<void> {
     const account: string = this.activeAccount;
-    const secretSuffixes: string[] = ['privateKey', 'privateKeyPassphrase'];
+    const secretSuffixes: string[] = ['password', 'privateKey', 'privateKeyPassphrase'];
     for (const suffix of secretSuffixes) {
       const oldKey: string = `ssh.host.${oldHostId}.${suffix}`;
       const value: string | undefined = await this.loadSecret(account, oldKey);
       if (value === undefined) continue;
-      await this.saveSecret(account, `ssh.host.${newHostId}.${suffix}`, value);
+      const newKey: string = `ssh.host.${newHostId}.${suffix}`;
+      const current: string | undefined = await this.loadSecret(account, newKey);
+      if (current === undefined) await this.saveSecret(account, newKey, value);
       await this.removeSecret(account, oldKey);
     }
   }

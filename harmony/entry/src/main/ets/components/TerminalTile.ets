@@ -7,6 +7,7 @@ import { TerminalSnapshot } from '../terminal/TerminalTypes';
 import { SystemShare } from '../files/SystemShare';
 import { QuotaWindow } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
+import { readTerminalClipboard, TerminalClipboardReadResult, writeTerminalClipboard } from '../terminal/TerminalClipboard';
 
 @Component
 export struct TerminalTile {
@@ -18,8 +19,11 @@ export struct TerminalTile {
   @State private statusText: string = '';
   @State private autoConfirmSeconds: number = 0;
   @State private quotaWindows: QuotaWindow[] = [];
-  @State private terminalFontSize: number = 13;
+  @State private terminalFontSize: number = 11;
   @State private imeEnterSends: boolean = true;
+  @State private imeVisible: boolean = false;
+  @State private quickKeysVisible: boolean = false;
+  @State private clipboardNotice: string = '';
   @State private snapshot: TerminalSnapshot = {
     columns: 80, rows: 24, screen: [], scrollback: [], scrollbackBase: 0,
     cursor: { column: 0, row: 0, visible: true }, alternateScreen: false
@@ -41,6 +45,7 @@ export struct TerminalTile {
     this.inputCallbacks.onCopied = (_text: string): void => { this.selectionText = ''; };
     this.inputCallbacks.onSelectionClear = (): void => { this.selectionText = ''; };
     this.inputCallbacks.onPageScroll = (up: boolean): void => { void this.send(up ? '\u001b[5~' : '\u001b[6~'); };
+    this.inputCallbacks.onPaste = (): void => { void this.pasteFromClipboard(); };
     this.unsubscribe = this.session.subscribe((): void => {
       this.snapshot = this.session.snapshot;
       this.statusText = this.session.status;
@@ -56,17 +61,17 @@ export struct TerminalTile {
   }
 
   build() {
-    Column({ space: 5 }) {
-      Row({ space: 5 }) {
-        Column({ space: 2 }) {
+    Column({ space: 3 }) {
+      Row({ space: 3 }) {
+        Column({ space: 1 }) {
           Text(this.session.task.displayName)
-            .fontSize(this.compact ? 12 : 14)
+            .fontSize(this.compact ? 9 : 10)
             .fontWeight(FontWeight.Medium)
             .fontColor('#E9EFF8')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
           Text(this.autoConfirmSeconds > 0 ? `自动确认倒计时 ${this.autoConfirmSeconds}s` : this.statusText)
-            .fontSize(10)
+            .fontSize(7)
             .fontColor(this.session.connectionState === 'connected' ? '#52C8A0' : '#E4B36A')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -74,23 +79,22 @@ export struct TerminalTile {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
         if (this.selectionText.length > 0) {
-          Button('分享选中文本').fontSize(10).height(30).onClick((): void => { void this.shareSelection(); });
+          this.iconButton('↗', '#D8E1EF', (): void => { void this.shareSelection(); });
+          this.iconButton('⧉', '#D8E1EF', (): void => { void this.copySelection(); });
         }
+        this.iconButton('⌨', '#D8E1EF', (): void => this.toggleSystemKeyboard(), this.imeVisible);
+        this.iconButton('⌗', '#D8E1EF', (): void => {
+          this.quickKeysVisible = !this.quickKeysVisible;
+        }, this.quickKeysVisible);
+        this.iconButton('▣', '#D8E1EF', (): void => { void this.pasteFromClipboard(); });
         if (this.compact) {
-          Button('激活').fontSize(10).height(30).onClick((): void => this.coordinator.focus(this.session.task.id));
+          this.iconButton('⛶', '#D8E1EF', (): void => this.coordinator.focus(this.session.task.id));
         }
         if (this.session.connectionState === 'disconnected') {
-          Button('重连').fontSize(10).height(30).onClick((): void => { void this.coordinator.reconnect(this.session.task.id); });
+          this.iconButton('↻', '#D8E1EF', (): void => { void this.coordinator.reconnect(this.session.task.id); });
         }
-        Button('关闭标签')
-          .fontSize(10)
-          .height(30)
-          .onClick((): void => { void this.closeSession(false); });
-        Button('结束远端')
-          .fontSize(10)
-          .height(30)
-          .fontColor('#F2A6A6')
-          .onClick((): void => this.confirmRemoteTermination());
+        this.iconButton('×', '#D8E1EF', (): void => { void this.closeSession(false); });
+        this.iconButton('■', '#F2A6A6', (): void => this.confirmRemoteTermination());
       }
       .width('100%');
 
@@ -99,25 +103,66 @@ export struct TerminalTile {
         snapshot: this.snapshot,
         selectedText: this.selectionText,
         callbacks: this.canvasCallbacks,
-        fontSize: this.compact ? Math.max(9, this.terminalFontSize - 2) : this.terminalFontSize
+        fontSize: Math.max(8, this.terminalFontSize - (this.compact ? 4 : 2))
       })
         .width('100%')
         .layoutWeight(1)
-        .border({ width: 1, color: '#293952', radius: 8 });
+        .border({ width: 1, color: '#293952', radius: 4 });
 
       if (this.quotaWindows.length > 0) {
         Text(this.quotaSummary()).fontSize(9).fontColor('#91A4C0').maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
       }
-      TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText,
-        imeEnterSends: this.imeEnterSends, callbacks: this.inputCallbacks });
+      if (this.imeVisible || this.quickKeysVisible || this.clipboardNotice.length > 0) {
+        TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText,
+          imeEnterSends: this.imeEnterSends, imeVisible: this.imeVisible,
+          quickKeysVisible: this.quickKeysVisible, clipboardNotice: this.clipboardNotice,
+          inputId: `terminal-ime-input-${this.session.task.id}`, callbacks: this.inputCallbacks });
+      }
       if (this.shareError.length > 0) Text(this.shareError).fontSize(10).fontColor('#F1A2A2');
     }
     .width('100%')
     .height('100%')
-    .padding(7)
+    .padding(5)
     .backgroundColor('#0D1422')
     .border({ width: 1, color: '#24344B', radius: 10 });
+  }
+
+  @Builder
+  private iconButton(icon: string, color: string, action: () => void, active: boolean = false) {
+    Button() {
+      Text(icon).fontSize(icon === '■' ? 8 : 10).fontColor(color).width('100%').height('100%')
+        .textAlign(TextAlign.Center);
+    }
+    .width(18)
+    .height(18)
+    .padding(0)
+    .backgroundColor(active ? '#27453F' : (icon === '■' ? '#2B1A24' : '#172236'))
+    .border({ width: 1, color: active ? '#28D7D0' : '#26364D', radius: 3 })
+    .onClick(action);
+  }
+
+  private async copySelection(): Promise<void> {
+    if (this.selectionText.length === 0) return;
+    await writeTerminalClipboard(this.selectionText);
+    this.selectionText = '';
+  }
+
+  private async pasteFromClipboard(): Promise<void> {
+    const result: TerminalClipboardReadResult = await readTerminalClipboard(this);
+    if (!result.permissionGranted) {
+      this.clipboardNotice = '剪贴板读取未授权，请在系统设置中允许后重试。';
+      return;
+    }
+    this.clipboardNotice = '';
+    if (result.text.length > 0) {
+      await this.send(this.session.buffer.pasteSequence(result.text));
+    }
+  }
+
+  private toggleSystemKeyboard(): void {
+    this.imeVisible = !this.imeVisible;
+    if (!this.imeVisible) this.getUIContext().getFocusController().clearFocus();
   }
 
   private async send(text: string): Promise<void> {
@@ -131,7 +176,7 @@ export struct TerminalTile {
   private async loadTerminalSettings(): Promise<void> {
     try {
       const settings = await localStore.loadAccountSettings(localStore.activeAccountName());
-      this.terminalFontSize = Math.min(28, Math.max(9, settings.terminalFontSize));
+      this.terminalFontSize = Math.min(28, Math.max(8, settings.terminalFontSize));
       this.imeEnterSends = settings.imeEnterSends;
     } catch (error) {
       console.warn(`Terminal preferences unavailable: ${errorText(error)}`);

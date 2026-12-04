@@ -2,6 +2,7 @@ import { HostProfile, ProjectDirectory } from '../model/Models';
 import { normalizeWorkspace } from '../management/ManagementPolicy';
 import { HostKeyApproval } from '../ssh/SshNative';
 import { RemoteFilePanel, RemoteFilePanelCallbacks } from '../files/RemoteFilePanel';
+import { DARK_TEXT_INPUT } from './DarkTextInputModifier';
 
 export class WorkspaceEditorCallbacks {
   onSave: (host: HostProfile, directory: ProjectDirectory) => void =
@@ -46,15 +47,15 @@ export struct WorkspaceEditor {
         Column({ space: 10 }) {
           Text(this.directory === undefined ? '添加工作目录' : '编辑工作目录')
             .fontSize(20).fontWeight(FontWeight.Bold).fontColor('#F3F6FC');
-          TextInput({ text: this.name, placeholder: '显示名称' })
+          TextInput({ text: this.name, placeholder: '显示名称' }).attributeModifier(DARK_TEXT_INPUT)
             .onChange((value: string): void => { this.name = value; });
           Row({ space: 7 }) {
-            TextInput({ text: this.path, placeholder: '远端绝对路径，例如 /srv/work 或 ~/work' })
+            TextInput({ text: this.path, placeholder: '远端绝对路径，例如 /srv/work 或 ~/work' }).attributeModifier(DARK_TEXT_INPUT)
               .layoutWeight(1)
               .onChange((value: string): void => { this.path = value; });
             Button('浏览远端').fontSize(11).onClick((): void => { this.showRemotePicker = true; });
           }
-          TextInput({ text: this.icon, placeholder: '图标' }).onChange((value: string): void => { this.icon = value; });
+          TextInput({ text: this.icon, placeholder: '图标' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.icon = value; });
           Text('路径必须使用 / 开头的绝对路径或 ~/ 开头的用户目录路径。')
             .fontSize(10).fontColor('#879BB6');
           if (this.errorText.length > 0) Text(this.errorText).fontSize(12).fontColor('#F0A1A1');

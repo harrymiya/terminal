@@ -447,7 +447,7 @@ export function defaultAccountSettings(): AccountSettings {
     jarvisCloudAsrModel: 'FunAudioLLM/SenseVoiceSmall',
     jarvisWatchSpeakEnabled: true,
     jarvisStallRingtoneUri: '',
-    terminalFontSize: 13,
+    terminalFontSize: 11,
     imeEnterSends: true,
     monitorAlertsEnabled: true,
     meetingContinueInBackground: true,
@@ -485,7 +485,7 @@ function settingsToWire(settings: AccountSettings): SettingsWire {
     jarvis_cloud_asr_model: settings.jarvisCloudAsrModel,
     jarvis_watch_speak_enabled: settings.jarvisWatchSpeakEnabled,
     jarvis_stall_ringtone_uri: settings.jarvisStallRingtoneUri,
-    terminal_font_size: Math.min(28, Math.max(9, Math.round(settings.terminalFontSize))),
+    terminal_font_size: Math.min(28, Math.max(8, Math.round(settings.terminalFontSize))),
     ime_enter_sends: settings.imeEnterSends,
     monitor_alerts_enabled: settings.monitorAlertsEnabled,
     meeting_continue_in_background: settings.meetingContinueInBackground,
@@ -531,7 +531,7 @@ export function deserializeAccountSettings(serialized: string): AccountSettings 
     settings.jarvisCloudAsrModel = safeString(wire.jarvis_cloud_asr_model, settings.jarvisCloudAsrModel);
     settings.jarvisWatchSpeakEnabled = safeBoolean(wire.jarvis_watch_speak_enabled, settings.jarvisWatchSpeakEnabled);
     settings.jarvisStallRingtoneUri = safeString(wire.jarvis_stall_ringtone_uri, settings.jarvisStallRingtoneUri);
-    settings.terminalFontSize = Math.min(28, Math.max(9, safeNumber(wire.terminal_font_size, settings.terminalFontSize)));
+    settings.terminalFontSize = Math.min(28, Math.max(8, safeNumber(wire.terminal_font_size, settings.terminalFontSize)));
     settings.imeEnterSends = safeBoolean(wire.ime_enter_sends, settings.imeEnterSends);
     settings.monitorAlertsEnabled = safeBoolean(wire.monitor_alerts_enabled, settings.monitorAlertsEnabled);
     settings.meetingContinueInBackground = safeBoolean(wire.meeting_continue_in_background, settings.meetingContinueInBackground);

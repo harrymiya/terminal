@@ -354,6 +354,11 @@ export class SyncCoordinator {
     const reconciliation = await this.reconcileHosts(localHosts, remoteHosts, localAgents, runGeneration, runAccount);
     const hosts = reconciliation.hosts;
     this.ensureCurrent(runGeneration, runAccount);
+    for (const oldId of reconciliation.idRemaps.keys()) {
+      this.ensureCurrent(runGeneration, runAccount);
+      const newId = reconciliation.idRemaps.get(oldId);
+      if (newId !== undefined) await localStore.remapHostSecrets(oldId, newId);
+    }
     await localStore.saveHosts(hosts);
     for (const oldId of reconciliation.idRemaps.keys()) {
       this.ensureCurrent(runGeneration, runAccount);
@@ -518,7 +523,19 @@ export class SyncCoordinator {
       if (matchedRemoteIds.has(remote.id)) continue;
       result.push(this.localHostFromRemote(remote));
     }
-    const uniqueHosts = result.filter((host, index) => result.findIndex((candidate) => candidate.id === host.id) === index);
+    const uniqueHosts: HostProfile[] = [];
+    result.forEach((host: HostProfile): void => {
+      const existing: HostProfile | undefined = uniqueHosts.find((candidate: HostProfile): boolean => candidate.id === host.id);
+      if (existing === undefined) {
+        uniqueHosts.push(host);
+        return;
+      }
+      // Prefer a locally saved canonical credential, then retain a usable alias password.
+      const canonicalLocal: HostProfile | undefined = localHosts.find((candidate: HostProfile): boolean =>
+        candidate.id === host.id);
+      const preferredPassword: string | undefined = canonicalLocal?.password ?? existing.password ?? host.password;
+      if (preferredPassword !== undefined) existing.password = preferredPassword;
+    });
     return { hosts: uniqueHosts, idRemaps };
   }
 

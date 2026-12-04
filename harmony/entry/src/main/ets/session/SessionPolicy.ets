@@ -10,8 +10,14 @@ export function resolveWorkspaceLayout(mode: string, widthVp: number, smallestWi
   return smallestWidthVp >= 600 || widthVp >= 840 ? 'pad' : 'phone';
 }
 
-/** Keeps the stable task ID while removing characters that could alter a remote shell target. */
+/** Uses the same 18-character tmux suffix as Android so both clients attach to the same task. */
 export function tmuxSessionName(taskId: string): string {
+  const normalized: string = taskId.replace(/-/g, '').slice(0, 18);
+  return `rdt_${normalized.length > 0 ? normalized : 'unknown'}`;
+}
+
+/** Session names produced by earlier Harmony builds used the complete sanitized task ID. */
+export function legacyHarmonyTmuxSessionName(taskId: string): string {
   const normalized: string = taskId.replace(/[^A-Za-z0-9]/g, '').toLowerCase().slice(0, 36);
   return `rdt_${normalized.length > 0 ? normalized : 'unknown'}`;
 }
@@ -24,26 +30,38 @@ export function shellQuote(value: string): string {
 export function buildSessionAttachCommand(task: TerminalTask, restoreOnly: boolean): string {
   const directory: string = shellQuote(task.directory.path);
   const name: string = shellQuote(tmuxSessionName(task.id));
+  const legacyName: string = shellQuote(legacyHarmonyTmuxSessionName(task.id));
+  const hasLegacyName: boolean = legacyName !== name;
   const shell: string = '"${SHELL:-/bin/bash}"';
   if (restoreOnly) {
-    return `cd -- ${directory} && if command -v tmux >/dev/null 2>&1 && tmux has-session -t ${name} 2>/dev/null; then ` +
-      `tmux set-option -t ${name} mouse on && tmux attach-session -t ${name}; ` +
-      `else printf '\\r\\n[远端 tmux 会话不存在，无法恢复；请新建会话。]\\r\\n'; fi\n`;
+    const legacyAttach: string = hasLegacyName ?
+      `elif tmux has-session -t ${legacyName} 2>/dev/null; then ` +
+        `tmux set-option -t ${legacyName} mouse on && tmux attach-session -t ${legacyName}; ` : '';
+    return `cd -- ${directory} && if command -v tmux >/dev/null 2>&1; then ` +
+      `if tmux has-session -t ${name} 2>/dev/null; then ` +
+      `tmux set-option -t ${name} mouse on && tmux attach-session -t ${name}; ${legacyAttach}` +
+      `else printf '\\r\\n[远端 tmux 会话不存在，无法恢复；请新建会话。]\\r\\n'; fi; ` +
+      `else printf '\\r\\n[未找到 tmux，无法恢复远端会话。]\\r\\n'; fi\n`;
   }
 
   const command: string = task.agent.command.trim();
   const invocation: string = command.length > 0 ? `${shell} -l -i -c ${shellQuote(command)}` : `${shell} -l -i`;
   const keepShell: string = `${invocation}; _rdt_exit=$?; ` +
     `printf '\\n[Agent exited with status %s. Shell remains open.]\\n' "$_rdt_exit"; exec ${shell} -l -i`;
+  const chooseExistingSession: string = hasLegacyName ?
+    `elif tmux has-session -t ${legacyName} 2>/dev/null; then _rdt_session=${legacyName}; ` : '';
   return `cd -- ${directory} && if ! command -v tmux >/dev/null 2>&1; then ` +
     `printf '\\r\\n[未找到 tmux，无法创建可恢复的远端会话。]\\r\\n'; exec ${shell} -l -i; ` +
-    `else (tmux has-session -t ${name} 2>/dev/null || ` +
-    `tmux new-session -d -s ${name} -c ${directory} ${shellQuote(keepShell)}) && ` +
-    `tmux set-option -t ${name} mouse on && tmux attach-session -t ${name}; fi\n`;
+    `else if tmux has-session -t ${name} 2>/dev/null; then _rdt_session=${name}; ${chooseExistingSession}` +
+    `else tmux new-session -d -s ${name} -c ${directory} ${shellQuote(keepShell)} && _rdt_session=${name}; fi && ` +
+    `tmux set-option -t "$_rdt_session" mouse on && tmux attach-session -t "$_rdt_session"; fi\n`;
 }
 
 export function buildRemoteTerminationCommand(taskId: string): string {
-  return `tmux kill-session -t ${shellQuote(tmuxSessionName(taskId))} >/dev/null 2>&1 || true`;
+  const currentName: string = shellQuote(tmuxSessionName(taskId));
+  const legacyName: string = shellQuote(legacyHarmonyTmuxSessionName(taskId));
+  return `tmux kill-session -t ${currentName} >/dev/null 2>&1 || true; ` +
+    (legacyName === currentName ? '' : `tmux kill-session -t ${legacyName} >/dev/null 2>&1 || true`);
 }
 
 export function shouldMarkSessionUnread(route: string, activeSessionId: string, sessionId: string): boolean {

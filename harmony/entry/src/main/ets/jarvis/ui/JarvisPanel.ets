@@ -11,6 +11,7 @@ import { VoiceSynthesizer } from '../VoiceSynthesizer';
 import { MeetingRecorder } from '../meeting/MeetingRecorder';
 import { WatchController, WatchTransitionListener } from '../watcher/WatchController';
 import { WorkspaceTaskObservation } from '../watcher/WorkspaceTaskTracker';
+import { DARK_TEXT_INPUT } from '../../components/DarkTextInputModifier';
 
 interface JarvisPanelMessage {
   id: string;
@@ -144,7 +145,7 @@ export struct JarvisPanel {
       .width('100%');
 
       Row({ space: 8 }) {
-        TextInput({ text: this.inputText, placeholder: '输入请求，例如：列出当前会话，继续上次任务…' })
+        TextInput({ text: this.inputText, placeholder: '输入请求，例如：列出当前会话，继续上次任务…' }).attributeModifier(DARK_TEXT_INPUT)
           .layoutWeight(1)
           .height(44)
           .onChange((value: string): void => { this.inputText = value; })

@@ -8,6 +8,7 @@ import { FileTransferProgress, RemoteFileTransfer } from './RemoteFileTransfer';
 import { FilePreviewCallbacks, FilePreviewPanel } from './FilePreview';
 import { SystemShare } from './SystemShare';
 import { previewMimeType } from './RemoteFilePolicy';
+import { DARK_TEXT_INPUT } from '../components/DarkTextInputModifier';
 
 export class RemoteFilePanelCallbacks {
   onClose: () => void = (): void => {};
@@ -64,7 +65,7 @@ export struct RemoteFilePanel {
         Row({ space: 6 }) {
           Button('上级').fontSize(10).height(34).enabled(!this.busy && !this.isLoading)
             .onClick((): void => { void this.reload(parentPath(this.currentPath)); });
-          TextInput({ text: this.pathDraft, placeholder: '输入远端绝对路径或 ~' })
+          TextInput({ text: this.pathDraft, placeholder: '输入远端绝对路径或 ~' }).attributeModifier(DARK_TEXT_INPUT)
             .layoutWeight(1)
             .onChange((value: string): void => { this.pathDraft = value; });
           Button('前往').fontSize(10).height(34).enabled(!this.busy && !this.isLoading)

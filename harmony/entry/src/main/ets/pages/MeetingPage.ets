@@ -5,6 +5,7 @@ import { VoicePerceptor, VoicePerceptorConfig } from '../jarvis/VoicePerceptor';
 import { requestMicrophonePermission } from '../jarvis/AudioTaskService';
 import { SherpaModelManager } from '../jarvis/SherpaModelManager';
 import { JarvisCoordinator } from '../jarvis/JarvisCoordinator';
+import { DARK_TEXT_INPUT } from '../components/DarkTextInputModifier';
 
 class MeetingPageRecorderListener implements MeetingRecorderListener {
   private readonly changeHandler: (record: MeetingRecord) => void;
@@ -56,7 +57,7 @@ export struct MeetingPage {
       }.width('100%');
 
       Row({ space: 7 }) {
-        TextInput({ text: this.titleInput, placeholder: '会议标题（可留空自动命名）' })
+        TextInput({ text: this.titleInput, placeholder: '会议标题（可留空自动命名）' }).attributeModifier(DARK_TEXT_INPUT)
           .layoutWeight(1).height(42).onChange((value: string): void => { this.titleInput = value; });
         Button(this.recorder.isRecording() ? '录音中' : '开始录音')
           .enabled(!this.busy && !this.recorder.isActive())
@@ -119,7 +120,7 @@ export struct MeetingPage {
     Text(`${this.formatTime(record.startedAt)} · ${this.formatDuration(this.currentDuration(record))} · ${record.status}`)
       .fontSize(10).fontColor('#91A4C0').width('100%');
     Row({ space: 6 }) {
-      TextInput({ text: this.renameInput, placeholder: '重命名' }).layoutWeight(1).height(38)
+      TextInput({ text: this.renameInput, placeholder: '重命名' }).attributeModifier(DARK_TEXT_INPUT).layoutWeight(1).height(38)
         .onChange((value: string): void => { this.renameInput = value; });
       Button('保存标题').fontSize(10).onClick((): void => { void this.renameMeeting(record.id); });
       Button('删除').fontSize(10).backgroundColor('#4A2730').onClick((): void => { this.confirmDelete(record.id); });

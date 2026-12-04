@@ -6,17 +6,22 @@ export type RouteProbe = (endpoint: HostEndpoint, timeoutMs: number) => Promise<
 async function tcpProbe(endpoint: HostEndpoint, timeoutMs: number): Promise<boolean> {
   if (endpoint.address.trim().length === 0 || endpoint.port < 1 || endpoint.port > 65535) return false;
   const tcp = socket.constructTCPSocketInstance();
+  let timeoutId: number = -1;
   try {
-    await tcp.connect({
+    const connectAttempt: Promise<boolean> = tcp.connect({
       address: { address: endpoint.address, port: endpoint.port },
       timeout: timeoutMs
+    }).then((): boolean => true).catch((_error: Object): boolean => false);
+    const timeoutAttempt: Promise<boolean> = new Promise<boolean>((resolve): void => {
+      timeoutId = setTimeout((): void => resolve(false), timeoutMs);
     });
-    return true;
+    return await Promise.race([connectAttempt, timeoutAttempt]);
   } catch (_error) {
     return false;
   } finally {
+    if (timeoutId >= 0) clearTimeout(timeoutId);
     try {
-      await tcp.close();
+      void tcp.close().catch((_closeError: Object): void => {});
     } catch (_closeError) {
       // A failed probe may close the socket before the explicit cleanup.
     }
@@ -47,6 +52,21 @@ export class HostRouteResolver {
     this.routeCache.delete(hostId);
   }
 
+  /** Returns ordered endpoints for the real SSH attempt, without a separate TCP preflight. */
+  candidates(host: HostProfile, force: boolean = false): HostRoute[] {
+    const candidates: HostRoute[] = hostEndpoints(host).map((endpoint: HostEndpoint): HostRoute => ({
+      address: endpoint.address,
+      port: endpoint.port,
+      isLan: endpoint.isLan,
+      reachable: false
+    }));
+    if (force) return candidates;
+    const cached: HostRoute | undefined = this.routeCache.get(host.id);
+    if (cached === undefined || !this.resolvedHostIds.has(host.id)) return candidates;
+    return [cached].concat(candidates.filter((route: HostRoute): boolean =>
+      route.address !== cached.address || route.port !== cached.port));
+  }
+
   async resolve(host: HostProfile, force: boolean = false): Promise<HostRoute> {
     const cached = this.routeCache.get(host.id);
     if (!force && this.resolvedHostIds.has(host.id) && cached !== undefined) return cached;
@@ -66,13 +86,15 @@ export class HostRouteResolver {
       }
     }
 
-    const fallback: HostEndpoint = candidates.length > 0 ? candidates[0] : {
+    const fallback: HostEndpoint | undefined = candidates.find((endpoint: HostEndpoint): boolean => !endpoint.isLan) ??
+      candidates[0];
+    const selected: HostEndpoint = fallback ?? {
       address: '', port: 0, isLan: false
     };
     const route: HostRoute = {
-      address: fallback.address,
-      port: fallback.port,
-      isLan: fallback.isLan,
+      address: selected.address,
+      port: selected.port,
+      isLan: selected.isLan,
       reachable: false
     };
     this.updateRoute(host.id, route);

@@ -56,22 +56,31 @@ export function hostKeySecretKey(address: string, port: number): string {
 /** Device-local, account-scoped SSH trust backed by LocalStore's encrypted secret vault. */
 export class HostKeyStore {
   private readonly store: LocalStore;
+  private readonly fingerprintCache: Map<string, string[]> = new Map<string, string[]>();
 
   constructor(store: LocalStore) {
     this.store = store;
   }
 
+  activeAccountName(): string {
+    return this.store.activeAccountName();
+  }
+
   async isTrusted(address: string, port: number, fingerprint: string): Promise<boolean> {
     if (!this.isValidEndpoint(address, port) || !isValidFingerprint(fingerprint)) return false;
-    const account = this.store.activeAccountName();
-    const saved = await this.store.loadSecret(account, this.secretKey(address, port));
-    return containsTrustedFingerprint(saved, fingerprint);
+    const fingerprints: string[] = await this.getTrustedFingerprints(address, port);
+    return fingerprints.indexOf(fingerprint) >= 0;
   }
 
   async getTrustedFingerprints(address: string, port: number): Promise<string[]> {
     if (!this.isValidEndpoint(address, port)) return [];
+    const key: string = this.cacheKey(address, port);
+    const cached: string[] | undefined = this.fingerprintCache.get(key);
+    if (cached !== undefined) return cached.slice();
     const saved = await this.store.loadSecret(this.store.activeAccountName(), this.secretKey(address, port));
-    return trustedFingerprintList(saved);
+    const fingerprints: string[] = trustedFingerprintList(saved);
+    this.fingerprintCache.set(key, fingerprints);
+    return fingerprints.slice();
   }
 
   async trust(address: string, port: number, fingerprint: string): Promise<void> {
@@ -80,11 +89,17 @@ export class HostKeyStore {
     const account = this.store.activeAccountName();
     const key = this.secretKey(address, port);
     const saved = await this.store.loadSecret(account, key);
-    await this.store.saveSecret(account, key, mergeTrustedFingerprints(saved, fingerprint));
+    const merged: string = mergeTrustedFingerprints(saved, fingerprint);
+    await this.store.saveSecret(account, key, merged);
+    this.fingerprintCache.set(this.cacheKey(address, port), trustedFingerprintList(merged));
   }
 
   private secretKey(address: string, port: number): string {
     return hostKeySecretKey(address, port);
+  }
+
+  private cacheKey(address: string, port: number): string {
+    return `${this.store.activeAccountName()}\u0000${address}\u0000${port}`;
   }
 
   private isValidEndpoint(address: string, port: number): boolean {

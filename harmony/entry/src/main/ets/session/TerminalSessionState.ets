@@ -74,6 +74,23 @@ export class TerminalSessionState {
     return current;
   }
 
+  interruptPendingConnection(reason: string): boolean {
+    if (this.connectionState !== 'connecting') return false;
+    this.invalidateConnection(reason);
+    return true;
+  }
+
+  invalidateConnection(reason: string): number {
+    if (this.connectionState === 'closed') return 0;
+    this.generation++;
+    const current = this.connectionId;
+    this.connectionId = 0;
+    this.connectionState = 'disconnected';
+    this.status = reason;
+    this.publish();
+    return current;
+  }
+
   receive(bytes: Uint8Array): void {
     if (bytes.length === 0 || this.connectionState === 'closed') return;
     const text: string = this.decoder.decodeToString(bytes, { stream: true });

@@ -1,6 +1,7 @@
 import { KeyCode } from '@ohos.multimodalInput.keyCode';
 import { TerminalBuffer } from './TerminalBuffer';
-import { readTerminalClipboard, TerminalClipboardReadResult, writeTerminalClipboard } from './TerminalClipboard';
+import { writeTerminalClipboard } from './TerminalClipboard';
+import { DARK_TEXT_INPUT } from '../components/DarkTextInputModifier';
 
 export type CtrlCAction = 'copy' | 'interrupt';
 
@@ -24,6 +25,7 @@ export class TerminalInputCallbacks {
   onCopied: (text: string) => void = (_text: string): void => {};
   onSelectionClear: () => void = (): void => {};
   onPageScroll: (up: boolean) => void = (_up: boolean): void => {};
+  onPaste: () => void = (): void => {};
 }
 
 const QUICK_ROWS: QuickKey[][] = [
@@ -42,37 +44,27 @@ export struct TerminalInputBar {
   @Prop buffer: TerminalBuffer;
   @Prop selectionText: string = '';
   @Prop imeEnterSends: boolean = true;
+  @Prop @Watch('imeVisibilityChanged') imeVisible: boolean = false;
+  @Prop quickKeysVisible: boolean = false;
+  @Prop clipboardNotice: string = '';
+  @Prop inputId: string = 'terminal-ime-input';
   @Prop callbacks: TerminalInputCallbacks = new TerminalInputCallbacks();
   @State private inputValue: string = '';
-  @State private imeVisible: boolean = false;
   @State private ctrlArmed: boolean = false;
   @State private altArmed: boolean = false;
   @State private shiftArmed: boolean = false;
-  @State private clipboardNotice: string = '';
   private previousValue: string = '';
   private ignoreInputChange: boolean = false;
 
+  aboutToAppear(): void {
+    if (this.imeVisible) this.focusInput();
+  }
+
   build() {
     Column({ space: 5 }) {
-      Row({ space: 6 }) {
-        Button(this.imeVisible ? '隐藏输入法' : '打开输入法')
-          .fontSize(11)
-          .layoutWeight(1)
-          .onClick(() => this.toggleIme());
-        Button('粘贴')
-          .fontSize(11)
-          .layoutWeight(1)
-          .onClick(() => { this.pasteFromClipboard(); });
-        if (this.selectionText.length > 0) {
-          Button('复制')
-            .fontSize(11)
-            .layoutWeight(1)
-            .onClick(() => { this.copySelection(); });
-        }
-      }
       if (this.imeVisible) {
-        TextInput({ text: this.inputValue, placeholder: '点击输入并发送到远程终端' })
-          .id('terminal-ime-input')
+        TextInput({ text: this.inputValue, placeholder: '点击输入并发送到远程终端' }).attributeModifier(DARK_TEXT_INPUT)
+        .id(this.inputId)
           .height(38)
           .fontSize(14)
           .onChange((value: string): void => this.handleInputChange(value))
@@ -85,41 +77,46 @@ export struct TerminalInputBar {
           .fontColor('#E5C07B')
           .width('100%');
       }
-      ForEach(QUICK_ROWS, (row: QuickKey[], rowIndex: number) => {
-        Row({ space: 4 }) {
-          ForEach(row, (key: QuickKey) => {
-            Button(key.label)
-              .fontSize(10)
-              .fontColor(this.isArmed(key.label) ? '#28D7D0' : '#E3EAF4')
-              .layoutWeight(1)
-              .height(34)
-              .padding({ left: 2, right: 2 })
-              .backgroundColor(this.isArmed(key.label) ? '#27453F' : '#17243A')
-              .border({ width: 1, color: this.isArmed(key.label) ? '#28D7D0' : '#26364D', radius: 7 })
-              .onClick((): void => this.sendQuickKey(key));
-          }, (key: QuickKey): string => key.label);
-        }
-        .width('100%');
-      }, (_row: QuickKey[], rowIndex: number): string => `quick-row-${rowIndex}`);
+      if (this.quickKeysVisible) {
+        ForEach(QUICK_ROWS, (row: QuickKey[], rowIndex: number) => {
+          Row({ space: 4 }) {
+            ForEach(row, (key: QuickKey) => {
+              Button(key.label)
+                .fontSize(10)
+                .fontColor(this.isArmed(key.label) ? '#28D7D0' : '#E3EAF4')
+                .layoutWeight(1)
+                .height(34)
+                .padding({ left: 2, right: 2 })
+                .backgroundColor(this.isArmed(key.label) ? '#27453F' : '#17243A')
+                .border({ width: 1, color: this.isArmed(key.label) ? '#28D7D0' : '#26364D', radius: 7 })
+                .onClick((): void => this.sendQuickKey(key));
+            }, (key: QuickKey): string => key.label);
+          }
+          .width('100%');
+        }, (_row: QuickKey[], rowIndex: number): string => `quick-row-${rowIndex}`);
+      }
     }
     .width('100%')
-    .padding({ left: 6, right: 6, top: 5, bottom: 5 })
+    .padding({ left: 4, right: 4, top: 3, bottom: 3 })
     .backgroundColor('#0E1525')
     .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event));
+  }
+
+  private imeVisibilityChanged(): void {
+    if (this.imeVisible) {
+      this.focusInput();
+    } else this.getUIContext().getFocusController().clearFocus();
+  }
+
+  private focusInput(): void {
+    setTimeout((): void => {
+      this.getUIContext().getFocusController().requestFocus(this.inputId);
+    }, 80);
   }
 
   private isArmed(label: string): boolean {
     return (label === 'CTRL' && this.ctrlArmed) || (label === 'ALT' && this.altArmed) ||
       (label === 'SHIFT' && this.shiftArmed);
-  }
-
-  private toggleIme(): void {
-    this.imeVisible = !this.imeVisible;
-    if (this.imeVisible) {
-      setTimeout((): void => {
-        this.getUIContext().getFocusController().requestFocus('terminal-ime-input');
-      }, 80);
-    } else this.getUIContext().getFocusController().clearFocus();
   }
 
   private handleKeyEvent(event: KeyEvent): void {
@@ -129,7 +126,7 @@ export struct TerminalInputBar {
       dispatchCtrlC(this.selectionText, (text: string): void => { this.copyToClipboard(text); }, (text: string): void => this.callbacks.onSend(text));
       event.stopPropagation();
     } else if (controlPressed && event.keyCode === KeyCode.KEYCODE_V) {
-      this.pasteFromClipboard();
+      this.callbacks.onPaste();
       event.stopPropagation();
     }
   }
@@ -184,7 +181,7 @@ export struct TerminalInputBar {
       case 'SHIFT': this.shiftArmed = !this.shiftArmed; return;
       case 'CTRL': this.ctrlArmed = !this.ctrlArmed; this.altArmed = false; return;
       case 'ALT': this.altArmed = !this.altArmed; this.ctrlArmed = false; return;
-      case 'PAST': this.pasteFromClipboard(); this.clearModifiers(); return;
+      case 'PAST': this.callbacks.onPaste(); this.clearModifiers(); return;
       case 'PG↑': this.callbacks.onPageScroll(true); this.clearModifiers(); return;
       case 'PG↓': this.callbacks.onPageScroll(false); this.clearModifiers(); return;
       case 'RESU': this.resetInput(); this.callbacks.onSend(`${key.value}\r`); this.clearModifiers(); return;
@@ -204,28 +201,8 @@ export struct TerminalInputBar {
     this.clearModifiers();
   }
 
-  private async copySelection(): Promise<void> {
-    if (this.selectionText.length === 0) return;
-    await this.copyToClipboard(this.selectionText);
-    this.callbacks.onCopied(this.selectionText);
-    this.callbacks.onSelectionClear();
-  }
-
   private async copyToClipboard(text: string): Promise<void> {
     await writeTerminalClipboard(text);
-  }
-
-  private async pasteFromClipboard(): Promise<void> {
-    const result: TerminalClipboardReadResult = await readTerminalClipboard(this);
-    if (!result.permissionGranted) {
-      this.clipboardNotice = '剪贴板读取未授权，请在系统设置中允许后重试。';
-      return;
-    }
-    this.clipboardNotice = '';
-    if (result.text.length === 0) return;
-    this.resetInput();
-    this.callbacks.onSend(this.buffer.pasteSequence(result.text));
-    this.clearModifiers();
   }
 }
 

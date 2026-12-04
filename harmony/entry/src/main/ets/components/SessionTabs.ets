@@ -18,13 +18,15 @@ export struct SessionTabs {
               .height(34)
               .backgroundColor(this.activeId === session.task.id ? '#17394A' : '#172237')
               .onClick((): void => this.coordinator.focus(session.task.id));
-            Button('×')
-              .fontSize(15)
-              .fontColor('#9FB0C8')
-              .width(30)
-              .height(34)
-              .backgroundColor('#172237')
-              .onClick((): void => { void this.closeLocally(session.task.id); });
+            Button() {
+              Text('×').fontSize(15).fontColor('#9FB0C8').width('100%').height('100%')
+                .textAlign(TextAlign.Center);
+            }
+            .width(30)
+            .height(34)
+            .padding(0)
+            .backgroundColor('#172237')
+            .onClick((): void => { void this.closeLocally(session.task.id); });
           }
           .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           .borderRadius(8)

@@ -6,6 +6,7 @@ import { AgentPreset, HostProfile } from '../model/Models';
 import { normalizeHostProfile } from '../management/ManagementPolicy';
 import { hostPrivateKeyPassphraseSecret, hostPrivateKeySecret } from '../ssh/HostCredentials';
 import { localStore } from '../storage/LocalStore';
+import { DARK_TEXT_INPUT } from './DarkTextInputModifier';
 
 export class HostEditorCallbacks {
   onSave: (host: HostProfile, privateKey: string, privateKeyPassphrase: string) => void =
@@ -55,23 +56,23 @@ export struct HostEditor {
       Column({ space: 10 }) {
         Text(this.host === undefined ? '添加主机' : '编辑主机')
           .fontSize(20).fontWeight(FontWeight.Bold).fontColor('#F3F6FC');
-        TextInput({ text: this.name, placeholder: '主机名称' }).onChange((value: string): void => { this.name = value; });
-        TextInput({ text: this.icon, placeholder: '主机图标' }).onChange((value: string): void => { this.icon = value; });
-        TextInput({ text: this.username, placeholder: 'SSH 用户名' }).onChange((value: string): void => { this.username = value; });
+        TextInput({ text: this.name, placeholder: '主机名称' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.name = value; });
+        TextInput({ text: this.icon, placeholder: '主机图标' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.icon = value; });
+        TextInput({ text: this.username, placeholder: 'SSH 用户名' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.username = value; });
 
         Text('内网 SSH 地址（可选）').fontSize(12).fontColor('#93A6C3');
-        TextInput({ text: this.lanAddress, placeholder: '例如 192.168.1.10' })
+        TextInput({ text: this.lanAddress, placeholder: '例如 192.168.1.10' }).attributeModifier(DARK_TEXT_INPUT)
           .onChange((value: string): void => { this.lanAddress = value; });
-        TextInput({ text: this.lanPort, placeholder: '内网端口' }).type(InputType.Number)
+        TextInput({ text: this.lanPort, placeholder: '内网端口' }).attributeModifier(DARK_TEXT_INPUT).type(InputType.Number)
           .onChange((value: string): void => { this.lanPort = value; });
 
         Text('外网 SSH 地址（可选）').fontSize(12).fontColor('#93A6C3');
-        TextInput({ text: this.externalAddress, placeholder: '域名或公网 IP' })
+        TextInput({ text: this.externalAddress, placeholder: '域名或公网 IP' }).attributeModifier(DARK_TEXT_INPUT)
           .onChange((value: string): void => { this.externalAddress = value; });
-        TextInput({ text: this.externalPort, placeholder: '外网端口' }).type(InputType.Number)
+        TextInput({ text: this.externalPort, placeholder: '外网端口' }).attributeModifier(DARK_TEXT_INPUT).type(InputType.Number)
           .onChange((value: string): void => { this.externalPort = value; });
 
-        TextInput({ text: this.password, placeholder: 'SSH 密码（留空使用密钥）' }).type(InputType.Password)
+        TextInput({ text: this.password, placeholder: 'SSH 密码（留空使用密钥）' }).attributeModifier(DARK_TEXT_INPUT).type(InputType.Password)
           .onChange((value: string): void => { this.password = value; });
         Row({ space: 8 }) {
           Text(this.keyLoading ? '正在读取 SSH 私钥…' :
@@ -85,12 +86,12 @@ export struct HostEditor {
             });
           }
         }
-        TextInput({ text: this.privateKeyPassphrase, placeholder: '私钥口令（如有）' }).type(InputType.Password)
+        TextInput({ text: this.privateKeyPassphrase, placeholder: '私钥口令（如有）' }).attributeModifier(DARK_TEXT_INPUT).type(InputType.Password)
           .onChange((value: string): void => { this.privateKeyPassphrase = value; });
 
-        TextInput({ text: this.syncId, placeholder: '同步身份标识（可选）' })
+        TextInput({ text: this.syncId, placeholder: '同步身份标识（可选）' }).attributeModifier(DARK_TEXT_INPUT)
           .onChange((value: string): void => { this.syncId = value; });
-        TextInput({ text: this.syncFingerprint, placeholder: '同步指纹（可选）' })
+        TextInput({ text: this.syncFingerprint, placeholder: '同步指纹（可选）' }).attributeModifier(DARK_TEXT_INPUT)
           .onChange((value: string): void => { this.syncFingerprint = value; });
 
         Text('此主机使用的 Agent').fontSize(13).fontColor('#D9E4F3');

@@ -9,6 +9,18 @@ import { AudioLifecycleRegistry } from '../jarvis/AudioLifecycleRegistry';
 export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     localStore.initialize(this.context).then(async (): Promise<void> => {
+      try {
+        const mainWindow = await windowStage.getMainWindow();
+        await mainWindow.setWindowLayoutFullScreen(true);
+        await mainWindow.setWindowSystemBarProperties({
+          statusBarColor: '#0B1020',
+          statusBarContentColor: '#EAF0F8',
+          navigationBarColor: '#0B1020',
+          navigationBarContentColor: '#EAF0F8'
+        });
+      } catch (error) {
+        console.warn(`Could not apply dark system bars: ${errorText(error)}`);
+      }
       await windowStage.loadContent('pages/Index');
       await syncCoordinator.initialize();
       await sessionCoordinator.initialize();
@@ -27,6 +39,11 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     syncCoordinator.stop();
+    sessionCoordinator.onBackground();
     AudioLifecycleRegistry.onBackground();
   }
+}
+
+function errorText(error: Object): string {
+  return error instanceof Error ? error.message : String(error);
 }

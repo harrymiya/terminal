@@ -73,6 +73,8 @@ export class SessionCoordinator {
   private readonly sessionsById: Map<string, TerminalSessionState> = new Map<string, TerminalSessionState>();
   private readonly listeners: Set<SessionListListener> = new Set<SessionListListener>();
   private readonly reconnecting: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+  private readonly credentialsByHost: Map<string, Promise<SessionHostCredentials>> =
+    new Map<string, Promise<SessionHostCredentials>>();
   private activeId: string = '';
   private initialized: boolean = false;
   private hostKeyApproval: SessionHostKeyApproval = async (): Promise<boolean> => false;
@@ -118,6 +120,14 @@ export class SessionCoordinator {
     const tasks: TerminalTask[] = await this.persistence.loadTasks(hosts, agents);
     tasks.forEach((task: TerminalTask): void => {
       const state: TerminalSessionState = this.getOrCreateState(task);
+      const savedPassword: string | undefined = task.host.password;
+      if (savedPassword !== undefined && savedPassword.length > 0 &&
+        state.task.host.password !== savedPassword) {
+        const hydratedHost: HostProfile = copyHostWithPassword(state.task.host, savedPassword);
+        state.updateTask(copyTaskWithHost(state.task, hydratedHost));
+        this.credentialsByHost.delete(task.host.id);
+        state.interruptPendingConnection('本机已加载 SSH 密码，准备重新连接…');
+      }
       if (state.connectionState === 'idle' || state.connectionState === 'disconnected') {
         void this.connectState(state, true);
       }
@@ -214,13 +224,20 @@ export class SessionCoordinator {
 
   async updateHostProfile(host: HostProfile): Promise<void> {
     this.invalidateHostRoute(host.id);
+    this.credentialsByHost.delete(host.id);
+    const retryIds: string[] = [];
     for (const state of this.sessions) {
       if (state.task.host.id !== host.id) continue;
       const task: TerminalTask = copyTaskWithHost(state.task, host);
       state.updateTask(task);
       await this.persistence.saveTask(task);
+      if (state.connectionState === 'disconnected' || state.connectionState === 'idle' ||
+        state.connectionState === 'connecting') {
+        retryIds.push(state.task.id);
+      }
     }
     this.publish();
+    retryIds.forEach((id: string): void => { void this.reconnect(id); });
   }
 
   async rename(id: string, title: string): Promise<void> {
@@ -304,7 +321,32 @@ export class SessionCoordinator {
   }
 
   async onForeground(): Promise<void> {
+    // A HUKS credential-read promise can be suspended when Harmony freezes the
+    // app in the background. Do not reuse it or its reconnect wrapper on resume.
+    this.credentialsByHost.clear();
+    this.reconnecting.clear();
+    const staleConnectionIds: number[] = [];
+    this.sessions.forEach((state: TerminalSessionState): void => {
+      if (state.connectionState === 'connected') {
+        const connectionId: number = state.invalidateConnection('前台恢复时重新连接 SSH…');
+        if (connectionId > 0) staleConnectionIds.push(connectionId);
+      } else {
+        state.interruptPendingConnection('前台恢复时发现连接未完成，将重新连接…');
+      }
+    });
+    await Promise.all(staleConnectionIds.map((connectionId: number): Promise<void> =>
+      this.closeConnection(connectionId)));
     await this.reconnectDisconnected();
+  }
+
+  onBackground(): void {
+    // Drop in-flight credential reads before the process is frozen. A resumed
+    // connect must start a fresh read from the local vault.
+    this.credentialsByHost.clear();
+    this.reconnecting.clear();
+    this.sessions.forEach((state: TerminalSessionState): void => {
+      state.interruptPendingConnection('应用进入后台时连接中断，返回后将自动重试…');
+    });
   }
 
   private async reconnectState(state: TerminalSessionState): Promise<void> {
@@ -319,21 +361,53 @@ export class SessionCoordinator {
     const token: number = state.beginConnection();
     let connectionId: number = 0;
     try {
-      const route: HostRoute = await this.routeResolver.resolve(state.task.host, true);
-      if (route.address.trim().length === 0 || route.port < 1 || route.port > 65535) {
+      state.setStatus('正在读取本机 SSH 凭据…', 'connecting');
+      const credentials: SessionHostCredentials = await this.loadHostCredentials(state.task.host);
+      if (!state.isCurrentConnection(token)) return;
+      const hasPassword: boolean = (credentials.password ?? '').length > 0;
+      const hasPrivateKey: boolean = (credentials.privateKey ?? '').trim().length > 0;
+      if (!hasPassword && !hasPrivateKey) {
+        throw new Error('本机未保存 SSH 凭据，请到“主机”编辑并填写密码或私钥。');
+      }
+      const routes: HostRoute[] = this.routeResolver.candidates(state.task.host, true);
+      if (routes.length === 0) {
         throw new Error('主机没有有效的 SSH 地址或端口');
       }
-      const credentials: SessionHostCredentials = await this.persistence.loadHostCredentials(state.task.host);
-      const options: SessionConnectOptions = {
-        address: route.address,
-        port: route.port,
-        username: state.task.host.username,
-        password: credentials.password,
-        privateKey: credentials.privateKey,
-        privateKeyPassphrase: credentials.privateKeyPassphrase,
-        timeoutMs: 12000
-      };
-      connectionId = await this.ssh.connect(options, this.hostKeyApproval);
+      let activeRoute: HostRoute = routes[0];
+      for (let index = 0; index < routes.length; index++) {
+        if (!state.isCurrentConnection(token)) return;
+        const route: HostRoute = routes[index];
+        state.setStatus(`正在连接 SSH · ${route.isLan ? '局域网' : '外网'}…`, 'connecting');
+        try {
+          connectionId = await this.ssh.connect({
+            address: route.address,
+            port: route.port,
+            username: state.task.host.username,
+            password: credentials.password,
+            privateKey: credentials.privateKey,
+            privateKeyPassphrase: credentials.privateKeyPassphrase,
+            timeoutMs: 12000
+          }, async (challenge: SessionHostKeyChallenge): Promise<boolean> => {
+            if (!state.isCurrentConnection(token)) return false;
+            state.setStatus('等待确认 SSH 主机指纹…', 'connecting');
+            const approved: boolean = await this.hostKeyApproval(challenge);
+            return approved && state.isCurrentConnection(token);
+          });
+          activeRoute = route;
+          this.routeResolver.updateRoute(state.task.host.id, {
+            address: route.address,
+            port: route.port,
+            isLan: route.isLan,
+            reachable: true
+          });
+          break;
+        } catch (error) {
+          if (index >= routes.length - 1 || !isEndpointNetworkError(error as Object)) {
+            throw error instanceof Error ? error : new Error(String(error));
+          }
+        }
+      }
+      if (connectionId <= 0) throw new Error('SSH 连接失败');
       if (!state.isCurrentConnection(token)) {
         await this.closeConnection(connectionId);
         return;
@@ -345,7 +419,7 @@ export class SessionCoordinator {
         await this.closeConnection(connectionId);
         return;
       }
-      state.setConnection(connectionId, token, route.isLan ? '局域网' : '外网');
+      state.setConnection(connectionId, token, activeRoute.isLan ? '局域网' : '外网');
       this.publish();
       if (!restoreOnly && initialCommand.length > 0) await this.ssh.write(connectionId, `${initialCommand}\r`);
       void this.readLoop(state, connectionId, token);
@@ -482,6 +556,20 @@ export class SessionCoordinator {
     }
   }
 
+  private async loadHostCredentials(host: HostProfile): Promise<SessionHostCredentials> {
+    let pending: Promise<SessionHostCredentials> | undefined = this.credentialsByHost.get(host.id);
+    if (pending === undefined) {
+      pending = this.persistence.loadHostCredentials(host);
+      this.credentialsByHost.set(host.id, pending);
+    }
+    try {
+      return await pending;
+    } catch (error) {
+      if (this.credentialsByHost.get(host.id) === pending) this.credentialsByHost.delete(host.id);
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
   private publish(): void {
     const states: TerminalSessionState[] = this.sessions;
     this.listeners.forEach((listener: SessionListListener): void => listener(states, this.activeId));
@@ -503,6 +591,12 @@ function errorText(error: Object): string {
   return String(error);
 }
 
+function isEndpointNetworkError(error: Object): boolean {
+  const message: string = errorText(error);
+  return message.startsWith('SSH_DNS_ERROR:') || message.startsWith('SSH_CONNECT_FAILED:') ||
+    message.startsWith('SSH_HANDSHAKE_FAILED:');
+}
+
 function copyTaskWithTitle(task: TerminalTask, title: string, titleSource: string): TerminalTask {
   return {
     id: task.id,
@@ -522,5 +616,31 @@ function copyTaskWithHost(task: TerminalTask, host: HostProfile): TerminalTask {
     agent: task.agent,
     displayName: task.displayName,
     titleSource: task.titleSource
+  };
+}
+
+function copyHostWithPassword(host: HostProfile, password: string): HostProfile {
+  return {
+    id: host.id,
+    name: host.name,
+    address: host.address,
+    port: host.port,
+    username: host.username,
+    password,
+    icon: host.icon,
+    directories: host.directories,
+    syncFingerprint: host.syncFingerprint,
+    syncId: host.syncId,
+    lanAddress: host.lanAddress,
+    externalAddress: host.externalAddress,
+    legacyAddress: host.legacyAddress,
+    lanPort: host.lanPort,
+    externalPort: host.externalPort,
+    agents: host.agents,
+    selectedAgent: host.selectedAgent,
+    selectedAgentCommand: host.selectedAgentCommand,
+    legacyKeys: host.legacyKeys,
+    syncDeleted: host.syncDeleted,
+    syncCanonicalId: host.syncCanonicalId
   };
 }

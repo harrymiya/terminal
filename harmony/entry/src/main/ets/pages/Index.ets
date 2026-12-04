@@ -8,6 +8,7 @@ import { LayoutOverride, resolveWorkspaceLayout } from '../session/SessionPolicy
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { HostKeyChallenge } from '../ssh/SshNative';
 import { HomePage, HomePageCallbacks } from './HomePage';
+import { AppSidebar, AppSidebarCallbacks } from '../components/AppSidebar';
 import { WorkspacePage } from './WorkspacePage';
 import { WorkspacePageCallbacks } from '../components/WorkspaceCallbacks';
 import { ManagePage, ManagePageCallbacks } from './ManagePage';
@@ -94,19 +95,25 @@ struct Index {
   @State private currentRoute: string = 'home';
   @State private hosts: HostProfile[] = [];
   @State private agents: AgentPreset[] = [];
+  @State private selectedHostId: string = '';
+  @State private selectedAgentId: string = '';
   @State private sessions: TerminalSessionState[] = [];
   @State private layoutMode: LayoutOverride = 'auto';
   @State private tiledMode: boolean = true;
+  @State private gridColumns: number = 2;
   @State private activeCount: number = 0;
   @State private jarvisCoordinator: JarvisCoordinator | undefined = undefined;
   private jarvisUiPort: IndexJarvisUiPort | undefined = undefined;
   @State private widthVp: number = 0;
   @State private heightVp: number = 0;
+  @State private preferencesLoaded: boolean = false;
+  @State private routeInitialized: boolean = false;
   private quotaIntervalSeconds: number = 60;
   private unsubscribe: (() => void) | undefined = undefined;
   private quotaTimer: number = -1;
   private autoConfirmTimer: number = -1;
   private readonly homeCallbacks: HomePageCallbacks = new HomePageCallbacks();
+  private readonly sidebarCallbacks: AppSidebarCallbacks = new AppSidebarCallbacks();
   private readonly workspaceCallbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
   private readonly manageCallbacks: ManagePageCallbacks = new ManagePageCallbacks();
   private readonly agentsCallbacks: AgentsPageCallbacks = new AgentsPageCallbacks();
@@ -132,24 +139,61 @@ struct Index {
     }, 1000);
     sessionCoordinator.setHostKeyApprovalHandler((challenge: HostKeyChallenge): Promise<boolean> =>
       this.confirmHostKey(challenge));
-    this.homeCallbacks.onOpenWorkspace = (): void => { this.currentRoute = 'terminal'; };
-    this.homeCallbacks.onManageHosts = (): void => { this.currentRoute = 'manage'; };
+    this.homeCallbacks.onOpenWorkspace = (): void => { this.navigate('terminal'); };
+    this.homeCallbacks.onManageHosts = (): void => { this.navigate('manage'); };
+    this.homeCallbacks.onOpenAgents = (): void => { this.navigate('agents'); };
+    this.homeCallbacks.onOpenLogs = (): void => { this.navigate('logs'); };
+    this.homeCallbacks.onOpenSettings = (): void => { this.navigate('settings'); };
+    this.homeCallbacks.onOpenJarvis = (): void => { this.navigate('jarvis'); };
+    this.homeCallbacks.onSelectHost = (hostId: string): void => { this.selectHost(hostId); };
+    this.homeCallbacks.onSelectAgent = (agentId: string): void => { this.selectedAgentId = agentId; };
+    this.homeCallbacks.onOpenSession = (sessionId: string): void => {
+      sessionCoordinator.focus(sessionId);
+      this.navigate('terminal');
+    };
+    this.homeCallbacks.onAddDirectory = (_hostId: string): void => { this.navigate('manage'); };
+    this.sidebarCallbacks.onRouteSelected = (route: string): void => { this.navigate(route); };
+    this.sidebarCallbacks.onHostSelected = (hostId: string): void => { this.selectHost(hostId); };
+    this.sidebarCallbacks.onAgentSelected = (agentId: string): void => { this.selectedAgentId = agentId; };
+    this.sidebarCallbacks.onSessionSelected = (sessionId: string): void => {
+      sessionCoordinator.focus(sessionId);
+      this.navigate('terminal');
+    };
+    this.sidebarCallbacks.onOpenTask = (host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): void => {
+      void this.openTask(host, directory, agent);
+    };
     this.homeCallbacks.onOpenTask = (host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): void => {
       this.openTask(host, directory, agent);
     };
-    this.workspaceCallbacks.onNavigateHome = (): void => { this.currentRoute = 'home'; };
+    this.workspaceCallbacks.onNavigateHome = (): void => { this.navigate('home'); };
     this.workspaceCallbacks.onToggleTiled = (): void => { void this.toggleTiledMode(); };
-    this.manageCallbacks.onHostsChanged = (hosts: HostProfile[]): void => { this.hosts = hosts.slice(); };
-    this.manageCallbacks.onAgentsChanged = (agents: AgentPreset[]): void => { this.agents = agents.slice(); };
+    this.workspaceCallbacks.onCycleGrid = (): void => {
+      this.gridColumns = this.gridColumns === 2 ? 3 : 2;
+    };
+    this.manageCallbacks.onHostsChanged = (hosts: HostProfile[]): void => {
+      this.hosts = hosts.slice();
+      this.ensureHomeSelection();
+    };
+    this.manageCallbacks.onAgentsChanged = (agents: AgentPreset[]): void => {
+      this.agents = agents.slice();
+      this.ensureHomeSelection();
+    };
     this.manageCallbacks.onOpenTask = (host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): void => {
       void this.openTask(host, directory, agent);
     };
     this.manageCallbacks.onHostKeyApproval = (challenge: HostKeyChallenge): Promise<boolean> =>
       this.confirmHostKey(challenge);
-    this.agentsCallbacks.onAgentsChanged = (agents: AgentPreset[]): void => { this.agents = agents.slice(); };
-    this.agentsCallbacks.onHostsChanged = (hosts: HostProfile[]): void => { this.hosts = hosts.slice(); };
-    this.logsCallbacks.onBack = (): void => { this.currentRoute = 'home'; };
-    this.logsCallbacks.onOpenTerminal = (): void => { this.currentRoute = 'terminal'; };
+    this.agentsCallbacks.onAgentsChanged = (agents: AgentPreset[]): void => {
+      this.agents = agents.slice();
+      this.ensureHomeSelection();
+    };
+    this.agentsCallbacks.onHostsChanged = (hosts: HostProfile[]): void => {
+      this.hosts = hosts.slice();
+      this.ensureHomeSelection();
+    };
+    this.logsCallbacks.onBack = (): void => { this.navigate('home'); };
+    this.logsCallbacks.onOpenTerminal = (): void => { this.navigate('terminal'); };
+    this.settingsCallbacks.onBack = (): void => { this.navigate('home'); };
     this.settingsCallbacks.onLayoutModeChanged = (mode: string): void => {
       this.layoutMode = mode === 'pad' || mode === 'phone' ? mode as LayoutOverride : 'auto';
     };
@@ -168,124 +212,97 @@ struct Index {
   }
 
   build() {
-    Column({ space: 0 }) {
-      Row({ space: 10 }) {
-        Column({ space: 2 }) {
-          Text('REMOTE DEV')
-            .fontSize(14)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#28D7D0');
-          Text('鸿蒙原生 · 手机与平板')
-            .fontSize(10)
-            .fontColor('#90A2BE');
-        }
-        .alignItems(HorizontalAlign.Start);
-        Blank();
-        Text(this.layoutMode === 'auto' ? `自动 · ${this.effectiveLayout() === 'pad' ? 'Pad' : '手机'}` :
-          (this.layoutMode === 'pad' ? '手动 · Pad' : '手动 · 手机'))
-          .fontSize(10)
-          .fontColor('#28D7D0')
-          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-          .borderRadius(10)
-          .backgroundColor('#173344');
-      }
-      .padding({ left: 16, right: 14, top: 13, bottom: 12 })
-      .width('100%')
-      .backgroundColor('#10182A');
-
-      Scroll() {
-        Row({ space: 7 }) {
-          ForEach(APP_ROUTES, (route: AppRouteItem) => {
-            Button(route.title)
-              .fontSize(11)
-              .fontColor(this.currentRoute === route.id ? '#28D7D0' : '#CBD5E5')
-              .height(34)
-              .backgroundColor(this.currentRoute === route.id ? '#17384A' : '#10182A')
-              .onClick((): void => {
-                this.currentRoute = route.id;
-                this.jarvisUiPort?.setCurrentRoute(route.id);
-              });
-          }, (route: AppRouteItem): string => route.id);
-        }
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 });
-      }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .backgroundColor('#0E1525');
-
-      Row({ space: 5 }) {
-        Text('布局')
-          .fontSize(10)
-          .fontColor('#8FA3C0')
-          .padding({ left: 9, right: 4 });
-        Button('自动')
-          .fontSize(10)
-          .height(28)
-          .backgroundColor(this.layoutMode === 'auto' ? '#17394A' : '#141E30')
-          .onClick((): void => { void this.setLayoutMode('auto'); });
-        Button('Pad')
-          .fontSize(10)
-          .height(28)
-          .backgroundColor(this.layoutMode === 'pad' ? '#17394A' : '#141E30')
-          .onClick((): void => { void this.setLayoutMode('pad'); });
-        Button('手机')
-          .fontSize(10)
-          .height(28)
-          .backgroundColor(this.layoutMode === 'phone' ? '#17394A' : '#141E30')
-          .onClick((): void => { void this.setLayoutMode('phone'); });
-        Blank();
-        Text(`${Math.round(this.widthVp)} vp`)
-          .fontSize(9)
-          .fontColor('#7285A4')
-          .padding({ right: 10 });
-      }
-      .width('100%')
-      .padding({ top: 4, bottom: 6 })
-      .backgroundColor('#0E1525');
-
-      if (this.currentRoute === 'home') {
-        HomePage({
+    Row({ space: 0 }) {
+      if (this.effectiveLayout() === 'pad') {
+        AppSidebar({
+          currentRoute: this.currentRoute,
+          accountName: localStore.activeAccountName(),
           hosts: this.hosts,
           agents: this.agents,
-          activeSessionCount: this.activeCount,
-          callbacks: this.homeCallbacks
-        }).layoutWeight(1);
-      } else if (this.currentRoute === 'terminal') {
-        WorkspacePage({
-          coordinator: sessionCoordinator,
-          layout: this.effectiveLayout(),
-          tiledMode: this.tiledMode,
-          callbacks: this.workspaceCallbacks
-        }).layoutWeight(1);
-      } else if (this.currentRoute === 'manage') {
-        ManagePage({ hosts: this.hosts, agents: this.agents, callbacks: this.manageCallbacks }).layoutWeight(1);
-      } else if (this.currentRoute === 'agents') {
-        AgentsPage({ agents: this.agents, callbacks: this.agentsCallbacks }).layoutWeight(1);
-      } else if (this.currentRoute === 'logs') {
-        OperationLogsPage({ hosts: this.hosts, agents: this.agents, coordinator: sessionCoordinator,
-          callbacks: this.logsCallbacks }).layoutWeight(1);
-      } else if (this.currentRoute === 'settings') {
-        SettingsPage({ hosts: this.hosts, agents: this.agents, callbacks: this.settingsCallbacks }).layoutWeight(1);
-      } else if (this.currentRoute === 'jarvis' && this.jarvisCoordinator !== undefined) {
-        JarvisPanel({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
-          perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager,
-          synthesizer: this.voiceSynthesizer as VoiceSynthesizer, meetingRecorder: this.meetingRecorder as MeetingRecorder,
-          watcher: this.watchController as WatchController,
-          hosts: this.hosts, agents: this.agents, sessions: this.sessions }).layoutWeight(1);
-      } else if (this.currentRoute === 'meetings' && this.jarvisCoordinator !== undefined) {
-        MeetingPage({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
-          store: this.meetingStore as MeetingStore, recorder: this.meetingRecorder as MeetingRecorder,
-          perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager })
-          .layoutWeight(1);
-      } else {
-        this.placeholderPage();
+          sessions: this.sessions,
+          selectedHostId: this.selectedHostId,
+          selectedAgentId: this.selectedAgentId,
+          activeSessionId: sessionCoordinator.activeSessionId,
+          callbacks: this.sidebarCallbacks
+        });
       }
+      Column({ space: 0 }) {
+        if (this.effectiveLayout() === 'phone' && this.currentRoute !== 'home' &&
+          this.currentRoute !== 'terminal' && this.currentRoute !== 'settings') {
+          this.mobileBackBar();
+        }
+        this.pageContent();
+      }
+      .layoutWeight(1)
+      .height('100%');
     }
     .width('100%')
     .height('100%')
+    .padding({ top: this.effectiveLayout() === 'pad' ? 34 : 24, bottom: 28 })
     .backgroundColor('#0B1020')
     .onAreaChange((_oldArea: Area, newArea: Area): void => this.updateWindowArea(newArea));
+  }
+
+  @Builder
+  private pageContent() {
+    if (this.currentRoute === 'home') {
+      HomePage({
+        hosts: this.hosts,
+        agents: this.agents,
+        sessions: this.sessions,
+        selectedHostId: this.selectedHostId,
+        selectedAgentId: this.selectedAgentId,
+        showCompactActions: this.effectiveLayout() === 'phone',
+        callbacks: this.homeCallbacks
+      }).layoutWeight(1);
+    } else if (this.currentRoute === 'terminal') {
+      WorkspacePage({
+        coordinator: sessionCoordinator,
+        layout: this.effectiveLayout(),
+        tiledMode: this.tiledMode,
+        gridColumns: this.gridColumns,
+        sessions: this.sessions,
+        activeSessionId: sessionCoordinator.activeSessionId,
+        callbacks: this.workspaceCallbacks
+      }).layoutWeight(1);
+    } else if (this.currentRoute === 'manage') {
+      ManagePage({ hosts: this.hosts, agents: this.agents, callbacks: this.manageCallbacks }).layoutWeight(1);
+    } else if (this.currentRoute === 'agents') {
+      AgentsPage({ agents: this.agents, callbacks: this.agentsCallbacks }).layoutWeight(1);
+    } else if (this.currentRoute === 'logs') {
+      OperationLogsPage({ hosts: this.hosts, agents: this.agents, coordinator: sessionCoordinator,
+        callbacks: this.logsCallbacks }).layoutWeight(1);
+    } else if (this.currentRoute === 'settings') {
+      SettingsPage({ hosts: this.hosts, agents: this.agents, callbacks: this.settingsCallbacks }).layoutWeight(1);
+    } else if (this.currentRoute === 'jarvis' && this.jarvisCoordinator !== undefined) {
+      JarvisPanel({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
+        perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager,
+        synthesizer: this.voiceSynthesizer as VoiceSynthesizer, meetingRecorder: this.meetingRecorder as MeetingRecorder,
+        watcher: this.watchController as WatchController,
+        hosts: this.hosts, agents: this.agents, sessions: this.sessions }).layoutWeight(1);
+    } else if (this.currentRoute === 'meetings' && this.jarvisCoordinator !== undefined) {
+      MeetingPage({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
+        store: this.meetingStore as MeetingStore, recorder: this.meetingRecorder as MeetingRecorder,
+        perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager }).layoutWeight(1);
+    } else {
+      this.placeholderPage();
+    }
+  }
+
+  @Builder
+  private mobileBackBar() {
+    Row() {
+      Button('‹  首页')
+        .fontSize(14)
+        .fontColor('#D8E1EF')
+        .height(40)
+        .backgroundColor('#172236')
+        .onClick((): void => this.navigate('home'));
+      Blank();
+    }
+    .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+    .width('100%')
+    .backgroundColor('#101827');
   }
 
   private effectiveLayout(): 'phone' | 'pad' {
@@ -293,26 +310,67 @@ struct Index {
     return resolveWorkspaceLayout(this.layoutMode, this.widthVp, smallestWidth);
   }
 
+  private navigate(route: string): void {
+    this.currentRoute = route;
+    this.jarvisUiPort?.setCurrentRoute(route);
+  }
+
   private updateWindowArea(area: Area): void {
     this.widthVp = parseDimension(area.width);
     this.heightVp = parseDimension(area.height);
+    this.initializeDefaultRoute();
   }
 
   private async loadSavedData(): Promise<void> {
     try {
       this.hosts = await localStore.loadHosts();
       this.agents = await localStore.loadAgents();
+      this.ensureHomeSelection();
       const account: string = localStore.activeAccountName();
       const settings = await localStore.loadAccountSettings(account);
       const mode: string = settings.deviceLayoutMode;
       this.quotaIntervalSeconds = settings.quotaIntervalSeconds;
       this.layoutMode = mode === 'pad' || mode === 'phone' ? mode : 'auto';
       this.tiledMode = settings.tiledMode;
+      this.preferencesLoaded = true;
+      this.initializeDefaultRoute();
     } catch (error) {
       console.error(`Could not load Harmony home data: ${errorText(error)}`);
       const fallback = defaultAccountSettings();
       this.layoutMode = fallback.deviceLayoutMode as LayoutOverride;
+      this.preferencesLoaded = true;
+      this.initializeDefaultRoute();
     }
+  }
+
+  private initializeDefaultRoute(): void {
+    if (this.routeInitialized || !this.preferencesLoaded || this.widthVp <= 0 || this.heightVp <= 0) return;
+    this.routeInitialized = true;
+    this.navigate(this.effectiveLayout() === 'pad' ? 'terminal' : 'home');
+  }
+
+  private ensureHomeSelection(): void {
+    if (this.hosts.length === 0) {
+      this.selectedHostId = '';
+      this.selectedAgentId = this.agents[0]?.id ?? '';
+      return;
+    }
+    let host: HostProfile | undefined = this.hosts.find((item: HostProfile): boolean => item.id === this.selectedHostId);
+    if (host === undefined) {
+      host = this.hosts[0];
+      this.selectedHostId = host.id;
+    }
+    const hostAgents: AgentPreset[] = host.agents !== undefined && host.agents.length > 0 ? host.agents : this.agents;
+    const selected: AgentPreset | undefined = hostAgents.find((agent: AgentPreset): boolean => agent.id === this.selectedAgentId) ??
+      hostAgents.find((agent: AgentPreset): boolean => agent.id === host!.selectedAgent || agent.command === host!.selectedAgentCommand) ??
+      hostAgents[0];
+    this.selectedAgentId = selected?.id ?? '';
+  }
+
+  private selectHost(hostId: string): void {
+    this.selectedHostId = hostId;
+    this.selectedAgentId = '';
+    this.ensureHomeSelection();
   }
 
   private async setLayoutMode(mode: LayoutOverride): Promise<void> {
@@ -354,7 +412,7 @@ struct Index {
     });
     const ui: IndexJarvisUiPort = new IndexJarvisUiPort(context);
     this.jarvisUiPort = ui;
-    ui.onNavigate = (route: string): void => { this.currentRoute = route; };
+    ui.onNavigate = (route: string): void => { this.navigate(route); };
     ui.onHostsChanged = (hosts: HostProfile[]): void => { this.hosts = hosts.slice(); };
     ui.onAgentsChanged = (agents: AgentPreset[]): void => { this.agents = agents.slice(); };
     ui.onHostKeyApproval = async (address: string, port: number, fingerprint: string): Promise<boolean> =>
@@ -411,7 +469,7 @@ struct Index {
 
   private async openTask(host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): Promise<void> {
     const state = await sessionCoordinator.openTask(host, directory, agent);
-    this.currentRoute = 'terminal';
+    this.navigate('terminal');
     if (state.connectionState === 'disconnected') {
       console.warn(`Session started without SSH: ${state.status}`);
     }

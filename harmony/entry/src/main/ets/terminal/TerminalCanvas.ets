@@ -24,7 +24,7 @@ export struct TerminalCanvas {
   };
   @Prop @Watch('selectedTextChanged') selectedText: string = '';
   @Prop callbacks: TerminalCanvasCallbacks = new TerminalCanvasCallbacks();
-  @Prop fontSize: number = 13;
+  @Prop @Watch('renderCanvas') fontSize: number = 11;
   private context: CanvasRenderingContext2D = new CanvasRenderingContext2D();
   private selection: TerminalSelection = new TerminalSelection((): TerminalRow[] => this.displayRows());
   private scrollState: TerminalScrollState = new TerminalScrollState();
@@ -60,10 +60,12 @@ export struct TerminalCanvas {
     context.clearRect(0, 0, this.areaWidth, this.areaHeight);
     context.fillStyle = '#070B10';
     context.fillRect(0, 0, this.areaWidth, this.areaHeight);
-    context.font = `${this.fontSize}px monospace`;
+    // Canvas accepts the generic monospace family; unsupported named families fall
+    // back to a proportional font and leave visible gaps between terminal cells.
+    context.font = `${this.fontSize}vp monospace`;
     context.textBaseline = 'alphabetic';
     this.cellWidth = Math.max(context.measureText('M').width, this.fontSize * 0.5, 1);
-    this.lineHeight = Math.max(this.fontSize * 1.5, 16);
+    this.lineHeight = Math.max(this.fontSize * 1.35, 11);
     const nextColumns: number = Math.min(Math.max(Math.floor(this.areaWidth / this.cellWidth), 24), 200);
     const nextRows: number = Math.min(Math.max(Math.floor(this.areaHeight / this.lineHeight), 8), 100);
     if (nextColumns !== this.viewportColumns || nextRows !== this.viewportRows) {
