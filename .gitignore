@@ -10,4 +10,6 @@ config/app-release-upload.token
 config/app-update-oss.env
 __pycache__/
 nohup.out
+# Local OpenCode project state (plugin deps, loop state)
+.opencode/
 *.tar.gz
