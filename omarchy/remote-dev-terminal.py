@@ -32,7 +32,7 @@ from jarvis import JarvisPanel
 
 @lru_cache(maxsize=1)
 def upload_icon_pixbuf():
-    svg = b'''<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#f1f5f9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13V3m0 0L6 7m4-4 4 4M3 12v5h14v-5"/></svg>'''
+    svg = b'''<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="#f1f5f9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13V3m0 0L6 7m4-4 4 4M3 12v5h14v-5"/></svg>'''
     loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
     loader.write(svg)
     loader.close()
