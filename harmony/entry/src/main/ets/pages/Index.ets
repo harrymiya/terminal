@@ -3,8 +3,9 @@ import vibrator from '@ohos.vibrator';
 import { AccountSettings, AgentPreset, HostProfile, ProjectDirectory, defaultAccountSettings } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { syncCoordinator } from '../sync/SyncCoordinator';
-import { sessionCoordinator } from '../session/SessionCoordinatorRuntime';
+import { sessionCoordinator, syncAndRestoreSharedSessions } from '../session/SessionCoordinatorRuntime';
 import { LayoutOverride, resolveWorkspaceLayout } from '../session/SessionPolicy';
+import { PadPaneLayout, nextPadPaneLayout } from '../session/PadPaneLayout';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { HostKeyChallenge } from '../ssh/SshNative';
 import { HomePage, HomePageCallbacks } from './HomePage';
@@ -100,7 +101,8 @@ struct Index {
   @State private sessions: TerminalSessionState[] = [];
   @State private layoutMode: LayoutOverride = 'auto';
   @State private tiledMode: boolean = true;
-  @State private gridColumns: number = 2;
+  @State private padPaneLayout: PadPaneLayout = 'grid';
+  @State private maximizedSessionId: string = '';
   @State private activeCount: number = 0;
   @State private jarvisCoordinator: JarvisCoordinator | undefined = undefined;
   private jarvisUiPort: IndexJarvisUiPort | undefined = undefined;
@@ -131,6 +133,10 @@ struct Index {
     this.unsubscribe = sessionCoordinator.subscribe((sessions: TerminalSessionState[]): void => {
       this.sessions = sessions.slice();
       this.activeCount = sessions.length;
+      if (this.maximizedSessionId.length > 0 &&
+        !sessions.some((session: TerminalSessionState): boolean => session.task.id === this.maximizedSessionId)) {
+        this.maximizedSessionId = '';
+      }
     });
     this.configureAutoConfirm();
     this.quotaTimer = setInterval((): void => { void this.pollQuotas(); }, 10000);
@@ -148,16 +154,14 @@ struct Index {
     this.homeCallbacks.onSelectHost = (hostId: string): void => { this.selectHost(hostId); };
     this.homeCallbacks.onSelectAgent = (agentId: string): void => { this.selectedAgentId = agentId; };
     this.homeCallbacks.onOpenSession = (sessionId: string): void => {
-      sessionCoordinator.focus(sessionId);
-      this.navigate('terminal');
+      this.selectWorkspaceSession(sessionId);
     };
     this.homeCallbacks.onAddDirectory = (_hostId: string): void => { this.navigate('manage'); };
     this.sidebarCallbacks.onRouteSelected = (route: string): void => { this.navigate(route); };
     this.sidebarCallbacks.onHostSelected = (hostId: string): void => { this.selectHost(hostId); };
     this.sidebarCallbacks.onAgentSelected = (agentId: string): void => { this.selectedAgentId = agentId; };
     this.sidebarCallbacks.onSessionSelected = (sessionId: string): void => {
-      sessionCoordinator.focus(sessionId);
-      this.navigate('terminal');
+      this.selectWorkspaceSession(sessionId);
     };
     this.sidebarCallbacks.onOpenTask = (host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): void => {
       void this.openTask(host, directory, agent);
@@ -166,10 +170,13 @@ struct Index {
       this.openTask(host, directory, agent);
     };
     this.workspaceCallbacks.onNavigateHome = (): void => { this.navigate('home'); };
-    this.workspaceCallbacks.onToggleTiled = (): void => { void this.toggleTiledMode(); };
-    this.workspaceCallbacks.onCycleGrid = (): void => {
-      this.gridColumns = this.gridColumns === 2 ? 3 : 2;
+    this.workspaceCallbacks.onRefreshSessions = async (): Promise<void> => {
+      await syncAndRestoreSharedSessions();
     };
+    this.workspaceCallbacks.onCyclePaneLayout = (): void => {
+      this.padPaneLayout = nextPadPaneLayout(this.padPaneLayout);
+    };
+    this.workspaceCallbacks.onToggleMaximize = (sessionId: string): void => this.toggleMaximizedSession(sessionId);
     this.manageCallbacks.onHostsChanged = (hosts: HostProfile[]): void => {
       this.hosts = hosts.slice();
       this.ensureHomeSelection();
@@ -259,8 +266,8 @@ struct Index {
       WorkspacePage({
         coordinator: sessionCoordinator,
         layout: this.effectiveLayout(),
-        tiledMode: this.tiledMode,
-        gridColumns: this.gridColumns,
+        padPaneLayout: this.padPaneLayout,
+        maximizedSessionId: this.maximizedSessionId,
         sessions: this.sessions,
         activeSessionId: sessionCoordinator.activeSessionId,
         callbacks: this.workspaceCallbacks
@@ -373,6 +380,18 @@ struct Index {
     this.ensureHomeSelection();
   }
 
+  private selectWorkspaceSession(sessionId: string): void {
+    sessionCoordinator.focus(sessionId);
+    if (this.maximizedSessionId.length > 0) this.maximizedSessionId = sessionId;
+    this.navigate('terminal');
+  }
+
+  private toggleMaximizedSession(sessionId: string): void {
+    if (sessionId.length === 0) return;
+    sessionCoordinator.focus(sessionId);
+    this.maximizedSessionId = this.maximizedSessionId === sessionId ? '' : sessionId;
+  }
+
   private async setLayoutMode(mode: LayoutOverride): Promise<void> {
     const account: string = localStore.activeAccountName();
     const settings = await localStore.loadAccountSettings(account);
@@ -469,7 +488,7 @@ struct Index {
 
   private async openTask(host: HostProfile, directory: ProjectDirectory, agent: AgentPreset): Promise<void> {
     const state = await sessionCoordinator.openTask(host, directory, agent);
-    this.navigate('terminal');
+    this.selectWorkspaceSession(state.task.id);
     if (state.connectionState === 'disconnected') {
       console.warn(`Session started without SSH: ${state.status}`);
     }

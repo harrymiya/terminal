@@ -8,6 +8,7 @@ import { SyncSnapshot } from '../sync/SyncCoordinator';
 import { buildRemoteTerminationCommand, buildSessionAttachCommand, shouldMarkSessionUnread } from './SessionPolicy';
 import { TerminalSessionState } from './TerminalSessionState';
 import { autoConfirmEngine } from '../settings/AutoConfirmEngine';
+import { TerminalSnapshot } from '../terminal/TerminalTypes';
 
 export interface SessionTransport {
   connect(options: SessionConnectOptions, onHostKey: SessionHostKeyApproval): Promise<number>;
@@ -71,14 +72,16 @@ export class SessionCoordinator {
   private readonly ssh: SessionTransport;
   private readonly routeResolver: HostRouteResolver;
   private readonly sessionsById: Map<string, TerminalSessionState> = new Map<string, TerminalSessionState>();
-  private readonly listeners: Set<SessionListListener> = new Set<SessionListListener>();
   private readonly reconnecting: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+  private readonly pendingWrites: Map<string, Promise<void>> = new Map<string, Promise<void>>();
   private readonly credentialsByHost: Map<string, Promise<SessionHostCredentials>> =
     new Map<string, Promise<SessionHostCredentials>>();
   private activeId: string = '';
   private initialized: boolean = false;
+  private readonly listeners: Set<SessionListListener> = new Set<SessionListListener>();
   private hostKeyApproval: SessionHostKeyApproval = async (): Promise<boolean> => false;
   private networkListener: connection.NetConnection | undefined = undefined;
+  private readonly pendingResizes: Map<string, Promise<void>> = new Map<string, Promise<void>>();
   private readonly netAvailable = (_handle: connection.NetHandle): void => {
     void this.reconnectDisconnected();
   };
@@ -108,7 +111,9 @@ export class SessionCoordinator {
   subscribe(listener: SessionListListener): () => void {
     this.listeners.add(listener);
     listener(this.sessions, this.activeId);
-    return (): void => { this.listeners.delete(listener); };
+    return (): void => {
+      this.listeners.delete(listener);
+    };
   }
 
   async initialize(): Promise<void> {
@@ -168,7 +173,14 @@ export class SessionCoordinator {
 
   async restoreSharedSessions(snapshot: SyncSnapshot): Promise<void> {
     const taskById: Map<string, TerminalTask> = new Map<string, TerminalTask>();
+    const remoteIdsByScope: Map<string, Set<string>> = new Map<string, Set<string>>();
     snapshot.sessions.forEach((hostSessions) => {
+      const scope: string = sessionScope(hostSessions.hostId, hostSessions.username);
+      const remoteIds: Set<string> = remoteIdsByScope.get(scope) ?? new Set<string>();
+      hostSessions.items.forEach((item: SyncSessionItem): void => {
+        if (item.id.length > 0) remoteIds.add(item.id);
+      });
+      remoteIdsByScope.set(scope, remoteIds);
       const host: HostProfile | undefined = snapshot.hosts.find((item: HostProfile): boolean => item.id === hostSessions.hostId);
       if (host === undefined) return;
       hostSessions.items.forEach((item: SyncSessionItem): void => {
@@ -200,14 +212,43 @@ export class SessionCoordinator {
         taskById.set(task.id, task);
       });
     });
+
+    for (const state of this.sessions) {
+      const scope: string = sessionScope(state.task.host.id, state.task.host.username);
+      const remoteIds: Set<string> | undefined = remoteIdsByScope.get(scope);
+      const hostStillExists: boolean = snapshot.hosts.some((host: HostProfile): boolean =>
+        sessionScope(host.id, host.username) === scope);
+      // Host IDs may be remapped during sync. A task present anywhere in the
+      // authoritative snapshot must survive until the matching task updates it.
+      if (taskById.has(state.task.id) || remoteIds?.has(state.task.id) === true ||
+        (remoteIds === undefined && hostStillExists)) continue;
+      const connectionId: number = state.markClosed();
+      this.sessionsById.delete(state.task.id);
+      if (connectionId > 0) await this.closeConnection(connectionId);
+      await this.persistence.removeTask(state.task.id);
+      if (this.activeId === state.task.id) this.activeId = '';
+    }
+
     for (const task of taskById.values()) {
       const existing: TerminalSessionState | undefined = this.sessionsById.get(task.id);
       if (existing === undefined) {
         const state: TerminalSessionState = this.getOrCreateState(task);
         await this.persistence.saveTask(task);
         await this.connectState(state, true);
+      } else {
+        if (existing.task.displayName !== task.displayName || existing.task.titleSource !== task.titleSource) {
+          existing.updateTask(task);
+          await this.persistence.saveTask(task);
+        }
+        if (existing.connectionState === 'idle' || existing.connectionState === 'disconnected') {
+          await this.reconnect(existing.task.id);
+        }
       }
     }
+    if (this.activeId.length === 0 && this.sessions.length > 0) {
+      this.activeId = this.sessions[this.sessions.length - 1].task.id;
+    }
+    this.publish();
   }
 
   focus(id: string): void {
@@ -278,7 +319,22 @@ export class SessionCoordinator {
       throw new Error('SSH 会话当前未连接，输入未发送');
     }
     if (data.length > 0) autoConfirmEngine.cancel(id);
-    await this.ssh.write(state.currentConnectionId(), data);
+    const connectionId: number = state.currentConnectionId();
+    const previous: Promise<void> = this.pendingWrites.get(id) ?? Promise.resolve();
+    const queued: Promise<void> = previous.catch((): void => {}).then(async (): Promise<void> => {
+      const current: TerminalSessionState | undefined = this.sessionsById.get(id);
+      if (current === undefined || current.connectionState !== 'connected' ||
+        current.currentConnectionId() !== connectionId) {
+        throw new Error('SSH 会话已变化，输入未发送');
+      }
+      await this.ssh.write(connectionId, data);
+    });
+    this.pendingWrites.set(id, queued);
+    try {
+      await queued;
+    } finally {
+      if (this.pendingWrites.get(id) === queued) this.pendingWrites.delete(id);
+    }
   }
 
   async execInSession(id: string, command: string, timeoutMs: number = 30000): Promise<SessionExecResult> {
@@ -292,11 +348,37 @@ export class SessionCoordinator {
   async resize(id: string, columns: number, rows: number): Promise<void> {
     const state: TerminalSessionState | undefined = this.sessionsById.get(id);
     if (state === undefined) return;
+    if (state.snapshot.columns === columns && state.snapshot.rows === rows) return;
     state.buffer.resize(columns, rows);
     state.snapshot = state.buffer.snapshot();
     state.notifyChanged();
     if (state.currentConnectionId() > 0 && state.connectionState === 'connected') {
-      await this.ssh.resize(state.currentConnectionId(), state.snapshot.columns, state.snapshot.rows);
+      const connectionId: number = state.currentConnectionId();
+      const pending: Promise<void> | undefined = this.pendingResizes.get(id);
+      if (pending !== undefined) {
+        await pending;
+        return;
+      }
+      const resizeRun: Promise<void> = this.flushPendingResize(state, connectionId);
+      this.pendingResizes.set(id, resizeRun);
+      try {
+        await resizeRun;
+      } finally {
+        if (this.pendingResizes.get(id) === resizeRun) this.pendingResizes.delete(id);
+      }
+    }
+  }
+
+  private async flushPendingResize(state: TerminalSessionState, connectionId: number): Promise<void> {
+    let appliedColumns: number = -1;
+    let appliedRows: number = -1;
+    while (this.sessionsById.get(state.task.id) === state && state.connectionState === 'connected' &&
+      state.currentConnectionId() === connectionId) {
+      const latest: TerminalSnapshot = state.buffer.snapshot();
+      if (latest.columns === appliedColumns && latest.rows === appliedRows) return;
+      await this.ssh.resize(connectionId, latest.columns, latest.rows);
+      appliedColumns = latest.columns;
+      appliedRows = latest.rows;
     }
   }
 
@@ -584,6 +666,10 @@ function stableLocalId(value: string): string {
   let hash: number = 2166136261;
   for (let index = 0; index < value.length; index++) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619) >>> 0;
   return `shared-${hash.toString(16)}`;
+}
+
+function sessionScope(hostId: string, username: string): string {
+  return `${hostId}\u0000${username}`;
 }
 
 function errorText(error: Object): string {

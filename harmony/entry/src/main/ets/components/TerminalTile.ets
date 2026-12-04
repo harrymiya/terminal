@@ -3,61 +3,55 @@ import { TerminalCanvas, TerminalCanvasCallbacks } from '../terminal/TerminalCan
 import { TerminalInputBar, TerminalInputCallbacks } from '../terminal/TerminalInputBar';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { SessionCoordinator } from '../session/SessionCoordinator';
-import { TerminalSnapshot } from '../terminal/TerminalTypes';
 import { SystemShare } from '../files/SystemShare';
+import { WorkspacePageCallbacks } from './WorkspaceCallbacks';
 import { QuotaWindow } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { readTerminalClipboard, TerminalClipboardReadResult, writeTerminalClipboard } from '../terminal/TerminalClipboard';
 
 @Component
 export struct TerminalTile {
-  @Prop session: TerminalSessionState;
+  @ObjectLink session: TerminalSessionState;
   @Prop coordinator: SessionCoordinator;
   @Prop compact: boolean = false;
+  @Prop workspaceCallbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
   @State private selectionText: string = '';
   @State private shareError: string = '';
-  @State private statusText: string = '';
-  @State private autoConfirmSeconds: number = 0;
-  @State private quotaWindows: QuotaWindow[] = [];
   @State private terminalFontSize: number = 11;
+  @State private sendFeedback: string = '';
   @State private imeEnterSends: boolean = true;
   @State private imeVisible: boolean = false;
   @State private quickKeysVisible: boolean = false;
   @State private clipboardNotice: string = '';
-  @State private snapshot: TerminalSnapshot = {
-    columns: 80, rows: 24, screen: [], scrollback: [], scrollbackBase: 0,
-    cursor: { column: 0, row: 0, visible: true }, alternateScreen: false
-  };
-  private unsubscribe: (() => void) | undefined = undefined;
   private readonly canvasCallbacks: TerminalCanvasCallbacks = new TerminalCanvasCallbacks();
   private readonly inputCallbacks: TerminalInputCallbacks = new TerminalInputCallbacks();
+  private sendFeedbackTimer: number = -1;
 
   aboutToAppear(): void {
-    this.canvasCallbacks.onViewportChange = (columns: number, rows: number): void => {
-      void this.coordinator.resize(this.session.task.id, columns, rows);
-    };
+    this.canvasCallbacks.onRequestInput = (): void => this.requestTerminalInput();
     this.canvasCallbacks.onSelectionChange = (text: string): void => { this.selectionText = text; };
     this.canvasCallbacks.onSend = (text: string): void => { void this.send(text); };
     this.canvasCallbacks.onPageScroll = (up: boolean): void => { void this.send(up ? '\u001b[5~' : '\u001b[6~'); };
     this.canvasCallbacks.onCopy = (_text: string): void => { this.selectionText = ''; };
-    this.canvasCallbacks.onClipboardNotice = (notice: string): void => { this.session.setStatus(notice, this.session.connectionState); };
+    this.canvasCallbacks.onClipboardNotice = (notice: string): void => { this.clipboardNotice = notice; };
     this.inputCallbacks.onSend = (text: string): void => { void this.send(text); };
     this.inputCallbacks.onCopied = (_text: string): void => { this.selectionText = ''; };
     this.inputCallbacks.onSelectionClear = (): void => { this.selectionText = ''; };
     this.inputCallbacks.onPageScroll = (up: boolean): void => { void this.send(up ? '\u001b[5~' : '\u001b[6~'); };
     this.inputCallbacks.onPaste = (): void => { void this.pasteFromClipboard(); };
-    this.unsubscribe = this.session.subscribe((): void => {
-      this.snapshot = this.session.snapshot;
-      this.statusText = this.session.status;
-      this.autoConfirmSeconds = this.session.autoConfirmRemainingSeconds;
-      this.quotaWindows = this.session.quotaWindows.slice();
-    });
     void this.loadTerminalSettings();
   }
 
   aboutToDisappear(): void {
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
+    if (this.sendFeedbackTimer >= 0) clearTimeout(this.sendFeedbackTimer);
+    this.sendFeedbackTimer = -1;
+  }
+
+  private canvasCallbacksForBuild(): TerminalCanvasCallbacks {
+    this.canvasCallbacks.onViewportChange = (columns: number, rows: number): void => {
+      void this.coordinator.resize(this.session.task.id, columns, rows);
+    };
+    return this.canvasCallbacks;
   }
 
   build() {
@@ -70,7 +64,10 @@ export struct TerminalTile {
             .fontColor('#E9EFF8')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-          Text(this.autoConfirmSeconds > 0 ? `自动确认倒计时 ${this.autoConfirmSeconds}s` : this.statusText)
+          Text(this.session.autoConfirmRemainingSeconds > 0 ?
+            `自动确认倒计时 ${this.session.autoConfirmRemainingSeconds}s` :
+            (this.sendFeedback.length > 0 ? this.sendFeedback :
+              (this.clipboardNotice.length > 0 ? this.clipboardNotice : this.session.status)))
             .fontSize(7)
             .fontColor(this.session.connectionState === 'connected' ? '#52C8A0' : '#E4B36A')
             .maxLines(1)
@@ -88,7 +85,7 @@ export struct TerminalTile {
         }, this.quickKeysVisible);
         this.iconButton('▣', '#D8E1EF', (): void => { void this.pasteFromClipboard(); });
         if (this.compact) {
-          this.iconButton('⛶', '#D8E1EF', (): void => this.coordinator.focus(this.session.task.id));
+          this.iconButton('⛶', '#D8E1EF', (): void => this.workspaceCallbacks.onToggleMaximize(this.session.task.id));
         }
         if (this.session.connectionState === 'disconnected') {
           this.iconButton('↻', '#D8E1EF', (): void => { void this.coordinator.reconnect(this.session.task.id); });
@@ -100,16 +97,17 @@ export struct TerminalTile {
 
       TerminalCanvas({
         buffer: this.session.buffer,
-        snapshot: this.snapshot,
+        snapshot: this.session.snapshot,
         selectedText: this.selectionText,
-        callbacks: this.canvasCallbacks,
-        fontSize: Math.max(8, this.terminalFontSize - (this.compact ? 4 : 2))
+        callbacks: this.canvasCallbacksForBuild(),
+        fontSize: Math.max(8, this.terminalFontSize - (this.compact ? 4 : 2)),
+        allowRemoteResize: !this.imeVisible && !this.quickKeysVisible
       })
         .width('100%')
         .layoutWeight(1)
         .border({ width: 1, color: '#293952', radius: 4 });
 
-      if (this.quotaWindows.length > 0) {
+      if (this.session.quotaWindows.length > 0) {
         Text(this.quotaSummary()).fontSize(9).fontColor('#91A4C0').maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
       }
@@ -162,15 +160,44 @@ export struct TerminalTile {
 
   private toggleSystemKeyboard(): void {
     this.imeVisible = !this.imeVisible;
-    if (!this.imeVisible) this.getUIContext().getFocusController().clearFocus();
+    if (this.imeVisible) this.focusTerminalInput();
+    else this.getUIContext().getFocusController().clearFocus();
+  }
+
+  private requestTerminalInput(): void {
+    this.quickKeysVisible = false;
+    this.imeVisible = true;
+    this.focusTerminalInput();
+  }
+
+  private focusTerminalInput(): void {
+    const inputId: string = `terminal-ime-input-${this.session.task.id}`;
+    setTimeout((): void => this.getUIContext().getFocusController().requestFocus(inputId), 120);
   }
 
   private async send(text: string): Promise<void> {
+    const submitted: boolean = text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0;
+    if (submitted) {
+      this.sendFeedback = '正在发送…';
+      if (this.sendFeedbackTimer >= 0) clearTimeout(this.sendFeedbackTimer);
+      this.sendFeedbackTimer = -1;
+    }
     try {
       await this.coordinator.send(this.session.task.id, text);
+      if (submitted) this.showSendFeedback('已发送到远端');
     } catch (error) {
+      if (submitted) this.showSendFeedback('发送失败');
       this.session.setStatus(`未发送 · ${errorText(error)}`, 'disconnected');
     }
+  }
+
+  private showSendFeedback(message: string): void {
+    if (this.sendFeedbackTimer >= 0) clearTimeout(this.sendFeedbackTimer);
+    this.sendFeedback = message;
+    this.sendFeedbackTimer = setTimeout((): void => {
+      this.sendFeedback = '';
+      this.sendFeedbackTimer = -1;
+    }, 2500);
   }
 
   private async loadTerminalSettings(): Promise<void> {
@@ -184,7 +211,7 @@ export struct TerminalTile {
   }
 
   private quotaSummary(): string {
-    return this.quotaWindows.map((window: QuotaWindow): string => {
+    return this.session.quotaWindows.map((window: QuotaWindow): string => {
       const name: string = window.minutes >= 10000 ? '周' : `${Math.round(window.minutes / 60)}h`;
       const reset: string = window.resetsAt === undefined ? '' : ` · 重置 ${formatReset(window.resetsAt)}`;
       return `${name} 剩余 ${window.remainingPercent}%${reset}`;

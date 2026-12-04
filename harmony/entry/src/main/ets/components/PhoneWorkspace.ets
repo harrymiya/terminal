@@ -7,7 +7,7 @@ import { WorkspacePageCallbacks } from './WorkspaceCallbacks';
 @Component
 export struct PhoneWorkspace {
   @Prop coordinator: SessionCoordinator;
-  @Prop sessions: TerminalSessionState[] = [];
+  @ObjectLink sessions: TerminalSessionState[];
   @Prop activeId: string = '';
   @Prop callbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
   private touchStartX: number = 0;
@@ -20,8 +20,10 @@ export struct PhoneWorkspace {
         activeId: this.activeId,
         coordinator: this.coordinator
       });
-      if (this.activeSession() !== undefined) {
-        TerminalTile({ session: this.activeSession()!, coordinator: this.coordinator }).layoutWeight(1);
+      if (this.activeSessionIndex() >= 0) {
+        TerminalTile({
+          session: this.sessions[this.activeSessionIndex()], coordinator: this.coordinator
+        }).layoutWeight(1);
       } else {
         Column({ space: 10 }) {
           Text('还没有打开的终端会话').fontSize(18).fontColor('#E6EDF7');
@@ -40,8 +42,8 @@ export struct PhoneWorkspace {
     .onTouch((event: TouchEvent): void => this.handleSwipe(event));
   }
 
-  private activeSession(): TerminalSessionState | undefined {
-    return this.sessions.find((session: TerminalSessionState): boolean => session.task.id === this.activeId);
+  private activeSessionIndex(): number {
+    return this.sessions.findIndex((session: TerminalSessionState): boolean => session.task.id === this.activeId);
   }
 
   private handleSwipe(event: TouchEvent): void {

@@ -12,7 +12,7 @@ export function resolveWorkspaceLayout(mode: string, widthVp: number, smallestWi
 
 /** Uses the same 18-character tmux suffix as Android so both clients attach to the same task. */
 export function tmuxSessionName(taskId: string): string {
-  const normalized: string = taskId.replace(/-/g, '').slice(0, 18);
+  const normalized: string = taskId.replace(/[^A-Za-z0-9]/g, '').slice(0, 18);
   return `rdt_${normalized.length > 0 ? normalized : 'unknown'}`;
 }
 
@@ -41,7 +41,7 @@ export function buildSessionAttachCommand(task: TerminalTask, restoreOnly: boole
       `if tmux has-session -t ${name} 2>/dev/null; then ` +
       `tmux set-option -t ${name} mouse on && tmux attach-session -t ${name}; ${legacyAttach}` +
       `else printf '\\r\\n[远端 tmux 会话不存在，无法恢复；请新建会话。]\\r\\n'; fi; ` +
-      `else printf '\\r\\n[未找到 tmux，无法恢复远端会话。]\\r\\n'; fi\n`;
+      `else printf '\\r\\n[未找到 tmux，无法恢复远端会话。]\\r\\n'; fi`;
   }
 
   const command: string = task.agent.command.trim();
@@ -54,7 +54,7 @@ export function buildSessionAttachCommand(task: TerminalTask, restoreOnly: boole
     `printf '\\r\\n[未找到 tmux，无法创建可恢复的远端会话。]\\r\\n'; exec ${shell} -l -i; ` +
     `else if tmux has-session -t ${name} 2>/dev/null; then _rdt_session=${name}; ${chooseExistingSession}` +
     `else tmux new-session -d -s ${name} -c ${directory} ${shellQuote(keepShell)} && _rdt_session=${name}; fi && ` +
-    `tmux set-option -t "$_rdt_session" mouse on && tmux attach-session -t "$_rdt_session"; fi\n`;
+    `tmux set-option -t "$_rdt_session" mouse on && tmux attach-session -t "$_rdt_session"; fi`;
 }
 
 export function buildRemoteTerminationCommand(taskId: string): string {

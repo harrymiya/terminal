@@ -39,6 +39,7 @@ export default function sessionPolicyTest(): void {
       expect(command.indexOf('tmux attach-session') >= 0).assertTrue();
       expect(command.indexOf("'/srv/dev'\\''s project'") >= 0).assertTrue();
       expect(command.indexOf("';../../!'") < 0).assertTrue();
+      expect(/[\r\n]$/.test(command)).assertFalse();
     });
 
     it('restores by attaching only and does not create a replacement remote task', 0, () => {
@@ -47,6 +48,7 @@ export default function sessionPolicyTest(): void {
       expect(command.indexOf('tmux attach-session') >= 0).assertTrue();
       expect(command.indexOf('tmux new-session') < 0).assertTrue();
       expect(command.indexOf('agent') < 0).assertTrue();
+      expect(/[\r\n]$/.test(command)).assertFalse();
     });
 
     it('separates closing a local view from explicitly terminating the remote session', 0, () => {

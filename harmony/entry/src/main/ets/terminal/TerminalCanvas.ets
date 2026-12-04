@@ -5,9 +5,11 @@ import { readTerminalClipboard, TerminalClipboardReadResult, writeTerminalClipbo
 import { TerminalCell, TerminalPoint, TerminalRow, TerminalSelectionRange, TerminalSnapshot } from './TerminalTypes';
 import { TerminalSelection } from './TerminalSelection';
 import { TerminalScrollState } from './TerminalScrollState';
+import { measureTerminalViewport } from './TerminalViewport';
 
 export class TerminalCanvasCallbacks {
   onViewportChange: (columns: number, rows: number) => void = (_columns: number, _rows: number): void => {};
+  onRequestInput: () => void = (): void => {};
   onSelectionChange: (text: string) => void = (_text: string): void => {};
   onSend: (text: string) => void = (_text: string): void => {};
   onPageScroll: (up: boolean) => void = (_up: boolean): void => {};
@@ -24,7 +26,8 @@ export struct TerminalCanvas {
   };
   @Prop @Watch('selectedTextChanged') selectedText: string = '';
   @Prop callbacks: TerminalCanvasCallbacks = new TerminalCanvasCallbacks();
-  @Prop @Watch('renderCanvas') fontSize: number = 11;
+  @Prop @Watch('terminalPresentationChanged') fontSize: number = 11;
+  @Prop @Watch('terminalPresentationChanged') allowRemoteResize: boolean = true;
   private context: CanvasRenderingContext2D = new CanvasRenderingContext2D();
   private selection: TerminalSelection = new TerminalSelection((): TerminalRow[] => this.displayRows());
   private scrollState: TerminalScrollState = new TerminalScrollState();
@@ -40,6 +43,9 @@ export struct TerminalCanvas {
   private isSelecting: boolean = false;
   private touchMoved: boolean = false;
   private longPressTimer: number = -1;
+  private viewportResizeTimer: number = -1;
+  private pendingColumns: number = 80;
+  private pendingRows: number = 24;
 
   build() {
     Canvas(this.context)
@@ -48,7 +54,10 @@ export struct TerminalCanvas {
       .backgroundColor('#070B10')
       .focusable(true)
       .focusOnTouch(true)
-      .onReady((): void => this.renderCanvas())
+      .onReady((): void => {
+        this.renderCanvas();
+        this.queueViewportResize();
+      })
       .onAreaChange((_oldArea: Area, newArea: Area): void => this.updateArea(newArea))
       .onTouch((event: TouchEvent): void => this.handleTouch(event))
       .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event));
@@ -64,15 +73,12 @@ export struct TerminalCanvas {
     // back to a proportional font and leave visible gaps between terminal cells.
     context.font = `${this.fontSize}vp monospace`;
     context.textBaseline = 'alphabetic';
-    this.cellWidth = Math.max(context.measureText('M').width, this.fontSize * 0.5, 1);
-    this.lineHeight = Math.max(this.fontSize * 1.35, 11);
-    const nextColumns: number = Math.min(Math.max(Math.floor(this.areaWidth / this.cellWidth), 24), 200);
-    const nextRows: number = Math.min(Math.max(Math.floor(this.areaHeight / this.lineHeight), 8), 100);
-    if (nextColumns !== this.viewportColumns || nextRows !== this.viewportRows) {
-      this.viewportColumns = nextColumns;
-      this.viewportRows = nextRows;
-      this.callbacks.onViewportChange(nextColumns, nextRows);
-    }
+    const metrics = measureTerminalViewport(this.areaWidth, this.areaHeight, this.fontSize,
+      context.measureText('M').width, context.measureText('中').width);
+    this.cellWidth = metrics.cellWidth;
+    this.lineHeight = metrics.lineHeight;
+    this.viewportColumns = metrics.columns;
+    this.viewportRows = metrics.rows;
 
     const rows: TerminalRow[] = this.displayRows();
     const firstRow: number = this.scrollState.firstVisibleRow(rows.length, this.viewportRows);
@@ -116,10 +122,55 @@ export struct TerminalCanvas {
     }
   }
 
+  aboutToDisappear(): void {
+    this.cancelLongPress();
+    this.cancelViewportResize();
+  }
+
   private updateArea(area: Area): void {
     this.areaWidth = parseDimension(area.width);
     this.areaHeight = parseDimension(area.height);
     this.renderCanvas();
+    this.queueViewportResize();
+  }
+
+  private terminalPresentationChanged(): void {
+    this.renderCanvas();
+    this.queueViewportResize();
+  }
+
+  private queueViewportResize(): void {
+    if (this.areaWidth <= 0 || this.areaHeight <= 0) return;
+    const context: CanvasRenderingContext2D = this.context;
+    context.font = `${this.fontSize}vp monospace`;
+    const metrics = measureTerminalViewport(this.areaWidth, this.areaHeight, this.fontSize,
+      context.measureText('M').width, context.measureText('中').width);
+    this.viewportColumns = metrics.columns;
+    this.viewportRows = metrics.rows;
+    if (!this.allowRemoteResize) {
+      this.cancelViewportResize();
+      return;
+    }
+    if (metrics.columns === this.snapshot.columns && metrics.rows === this.snapshot.rows) {
+      this.cancelViewportResize();
+      return;
+    }
+    if (metrics.columns === this.pendingColumns && metrics.rows === this.pendingRows && this.viewportResizeTimer >= 0) return;
+    this.pendingColumns = metrics.columns;
+    this.pendingRows = metrics.rows;
+    this.cancelViewportResize();
+    this.viewportResizeTimer = setTimeout((): void => {
+      this.viewportResizeTimer = -1;
+      if (!this.allowRemoteResize ||
+        (this.pendingColumns === this.snapshot.columns && this.pendingRows === this.snapshot.rows)) return;
+      this.callbacks.onViewportChange(this.pendingColumns, this.pendingRows);
+    }, 160);
+  }
+
+  private cancelViewportResize(): void {
+    if (this.viewportResizeTimer < 0) return;
+    clearTimeout(this.viewportResizeTimer);
+    this.viewportResizeTimer = -1;
   }
 
   private selectedTextChanged(): void {
@@ -210,20 +261,30 @@ export struct TerminalCanvas {
       }
       return;
     }
-    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+    if (event.type === TouchType.Cancel) {
+      this.cancelLongPress();
+      this.touchMoved = true;
+      this.isSelecting = false;
+      this.renderCanvas();
+      return;
+    }
+    if (event.type === TouchType.Up) {
       this.cancelLongPress();
       if (this.isSelecting) {
         this.selection.update(this.pointForPosition(point.x, point.y));
         const text: string = this.selection.finish();
         this.callbacks.onSelectionChange(text);
-      } else if (!this.touchMoved && this.selection.getRange() === undefined && this.scrollState.isFollowingBottom()) {
-        const terminalPoint: TerminalPoint = this.pointForPosition(point.x, point.y);
-        const screenRow: number = terminalPoint.row - this.snapshot.scrollback.length;
-        if (screenRow >= 0 && screenRow < this.snapshot.screen.length) {
-          const clickSequence: string | undefined = this.buffer.mouseClickSequence(
-            terminalPoint.column + 1, screenRow + 1
-          );
-          if (clickSequence !== undefined) this.callbacks.onSend(clickSequence);
+      } else if (!this.touchMoved && this.selection.getRange() === undefined) {
+        this.callbacks.onRequestInput();
+        if (this.scrollState.isFollowingBottom()) {
+          const terminalPoint: TerminalPoint = this.pointForPosition(point.x, point.y);
+          const screenRow: number = terminalPoint.row - this.snapshot.scrollback.length;
+          if (screenRow >= 0 && screenRow < this.snapshot.screen.length) {
+            const clickSequence: string | undefined = this.buffer.mouseClickSequence(
+              terminalPoint.column + 1, screenRow + 1
+            );
+            if (clickSequence !== undefined) this.callbacks.onSend(clickSequence);
+          }
         }
       }
       this.isSelecting = false;

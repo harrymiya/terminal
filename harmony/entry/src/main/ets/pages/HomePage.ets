@@ -21,7 +21,7 @@ export class HomePageCallbacks {
 export struct HomePage {
   @Prop hosts: HostProfile[] = [];
   @Prop agents: AgentPreset[] = [];
-  @Prop sessions: TerminalSessionState[] = [];
+  @ObjectLink sessions: TerminalSessionState[];
   @Prop selectedHostId: string = '';
   @Prop selectedAgentId: string = '';
   @Prop showCompactActions: boolean = false;

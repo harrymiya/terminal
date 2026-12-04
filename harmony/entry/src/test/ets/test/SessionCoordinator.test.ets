@@ -11,6 +11,8 @@ import {
   SessionHostCredentials
 } from '../../../main/ets/session/SessionCoordinator';
 import { SessionMutationMethod, SyncSessionItem } from '../../../main/ets/sync/SyncConflict';
+import { SyncSnapshot } from '../../../main/ets/sync/SyncCoordinator';
+import { HostState } from '../../../main/ets/sync/SyncClient';
 
 const testHost: HostProfile = {
   id: 'session-host', name: 'Session Host', address: 'dev.example.test', port: 22, username: 'dev',
@@ -58,9 +60,17 @@ class FakeSessionTransport implements SessionTransport {
   nextConnectionId: number = 40;
   connectCount: number = 0;
   commands: string[] = [];
+  writes: string[] = [];
   closeIds: number[] = [];
   execCommands: string[] = [];
+  resizeCalls: string[] = [];
+  activeResizes: number = 0;
+  maximumConcurrentResizes: number = 0;
+  resizeGate: Promise<void> | undefined = undefined;
+  resizeStarted: (() => void) | undefined = undefined;
+  private resizeGateUsed: boolean = false;
   lastOptions: SessionConnectOptions | undefined = undefined;
+  pendingReads: Map<number, (bytes: Uint8Array) => void> = new Map<number, (bytes: Uint8Array) => void>();
 
   connect(options: SessionConnectOptions, _onHostKey: SessionHostKeyApproval): Promise<number> {
     this.connectCount++;
@@ -72,17 +82,38 @@ class FakeSessionTransport implements SessionTransport {
     this.commands.push(command ?? '');
     return Promise.resolve();
   }
-  read(_connectionId: number, _maximumBytes?: number, _timeoutMs?: number): Promise<Uint8Array> {
-    return Promise.reject(new Error('mock connection ended'));
+  read(connectionId: number, _maximumBytes?: number, _timeoutMs?: number): Promise<Uint8Array> {
+    return new Promise<Uint8Array>((resolve): void => { this.pendingReads.set(connectionId, resolve); });
   }
-  write(_connectionId: number, _data: string): Promise<void> { return Promise.resolve(); }
-  resize(_connectionId: number, _columns: number, _rows: number): Promise<void> { return Promise.resolve(); }
+  async write(_connectionId: number, data: string): Promise<void> {
+    if (data === 'A') await new Promise<void>((resolve): void => { setTimeout(resolve, 25); });
+    this.writes.push(data);
+  }
+  async resize(_connectionId: number, columns: number, rows: number): Promise<void> {
+    this.resizeCalls.push(`${columns}x${rows}`);
+    this.activeResizes++;
+    this.maximumConcurrentResizes = Math.max(this.maximumConcurrentResizes, this.activeResizes);
+    if (this.resizeGate !== undefined && !this.resizeGateUsed) {
+      this.resizeGateUsed = true;
+      this.resizeStarted?.();
+      await this.resizeGate;
+    }
+    this.activeResizes--;
+  }
   exec(_connectionId: number, command: string, _cwd?: string, _timeoutMs?: number): Promise<SessionExecResult> {
     this.execCommands.push(command);
     const result: SessionExecResult = { exitCode: 0, stdout: '', stderr: '', timedOut: false };
     return Promise.resolve(result);
   }
-  close(connectionId: number): Promise<void> { this.closeIds.push(connectionId); return Promise.resolve(); }
+  close(connectionId: number): Promise<void> {
+    this.closeIds.push(connectionId);
+    const pendingRead = this.pendingReads.get(connectionId);
+    if (pendingRead !== undefined) {
+      this.pendingReads.delete(connectionId);
+      pendingRead(new Uint8Array());
+    }
+    return Promise.resolve();
+  }
 }
 
 function createCoordinator(storage: FakeSessionPersistence, ssh: FakeSessionTransport): SessionCoordinator {
@@ -105,6 +136,19 @@ export default function sessionCoordinatorTest(): void {
       expect(ssh.commands[0].indexOf('tmux new-session -d') >= 0).assertTrue();
       expect(ssh.lastOptions?.password).assertEqual('local-only');
       expect(state.task.id).assertEqual(coordinator.activeSessionId);
+    });
+
+    it('serializes fast terminal key writes and preserves character order', 0, async () => {
+      const storage = new FakeSessionPersistence();
+      const ssh = new FakeSessionTransport();
+      const coordinator = createCoordinator(storage, ssh);
+      const state = await coordinator.openTask(testHost, testDirectory, testAgent);
+      await Promise.all([
+        coordinator.send(state.task.id, 'A'),
+        coordinator.send(state.task.id, 'B'),
+        coordinator.send(state.task.id, 'C')
+      ]);
+      expect(ssh.writes.join('')).assertEqual('ABC');
     });
 
     it('closes a local tab without killing its remote tmux session', 0, async () => {
@@ -145,6 +189,84 @@ export default function sessionCoordinatorTest(): void {
       const restored = await coordinator.restoreTask(task);
       expect(restored === state).assertTrue();
       expect(restored.buffer.visibleTextTail()).assertEqual(state.buffer.visibleTextTail());
+    });
+
+    it('refreshes the active host session list to match the shared snapshot', 0, async () => {
+      const storage = new FakeSessionPersistence();
+      const ssh = new FakeSessionTransport();
+      const coordinator = createCoordinator(storage, ssh);
+      const oldTask = await coordinator.openTask(testHost, testDirectory, testAgent);
+      const snapshot: SyncSnapshot = {
+        account: 'alice',
+        hosts: [testHost],
+        agents: [testAgent],
+        hostStates: new Map<string, HostState>(),
+        sessions: [{
+          hostId: testHost.id,
+          username: testHost.username,
+          items: [{
+            id: 'shared-session',
+            directory_path: testDirectory.path,
+            directory_name: testDirectory.name,
+            agent_name: testAgent.name,
+            agent_command: testAgent.command,
+            display_name: 'Shared session',
+            title_source: 'manual'
+          }]
+        }],
+        operationLogs: []
+      };
+
+      await coordinator.restoreSharedSessions(snapshot);
+
+      expect(coordinator.sessions.length).assertEqual(1);
+      expect(coordinator.sessions[0].task.id).assertEqual('shared-session');
+      expect(storage.removed.indexOf(oldTask.task.id) >= 0).assertTrue();
+      expect(ssh.closeIds.length >= 1).assertTrue();
+    });
+
+    it('removes local panes when a complete shared snapshot no longer contains their host', 0, async () => {
+      const storage = new FakeSessionPersistence();
+      const ssh = new FakeSessionTransport();
+      const coordinator = createCoordinator(storage, ssh);
+      const oldTask = await coordinator.openTask(testHost, testDirectory, testAgent);
+      const snapshot: SyncSnapshot = {
+        account: 'alice',
+        hosts: [],
+        agents: [testAgent],
+        hostStates: new Map<string, HostState>(),
+        sessions: [],
+        operationLogs: []
+      };
+
+      await coordinator.restoreSharedSessions(snapshot);
+
+      expect(coordinator.sessions.length).assertEqual(0);
+      expect(storage.removed.indexOf(oldTask.task.id) >= 0).assertTrue();
+      expect(ssh.closeIds.length >= 1).assertTrue();
+    });
+
+    it('serializes PTY resizes and applies the latest pane dimensions', 0, async () => {
+      const storage = new FakeSessionPersistence();
+      const ssh = new FakeSessionTransport();
+      const coordinator = createCoordinator(storage, ssh);
+      const state = await coordinator.openTask(testHost, testDirectory, testAgent);
+      let releaseResize: () => void = (): void => {};
+      let signalResizeStarted: () => void = (): void => {};
+      const resizeStarted = new Promise<void>((resolve): void => { signalResizeStarted = resolve; });
+      ssh.resizeStarted = signalResizeStarted;
+      ssh.resizeGate = new Promise<void>((resolve): void => { releaseResize = resolve; });
+
+      const firstResize = coordinator.resize(state.task.id, 70, 20);
+      await resizeStarted;
+      const latestResize = coordinator.resize(state.task.id, 145, 45);
+      releaseResize();
+      await Promise.all([firstResize, latestResize]);
+
+      expect(ssh.resizeCalls.join(',')).assertEqual('70x20,145x45');
+      expect(ssh.maximumConcurrentResizes).assertEqual(1);
+      expect(state.snapshot.columns).assertEqual(145);
+      expect(state.snapshot.rows).assertEqual(45);
     });
 
     it('refreshes active saved tasks and invalidates cached routes after host edits', 0, async () => {

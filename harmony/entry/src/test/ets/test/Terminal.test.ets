@@ -37,6 +37,83 @@ export default function terminalTest() {
       expect(row[2].text).assertEqual('e\u0301');
     });
 
+    it('drops stale alternate-screen status rows when a viewport shrinks and grows', 0, () => {
+      const buffer = new TerminalBuffer(40, 50);
+      buffer.feed('\u001b[?1049h\u001b[50;1H\u001b[42m[rdt_a128b0:bash* "Agent" 15:00]\u001b[0m\u001b[41;1H');
+      buffer.resize(40, 25);
+      buffer.feed('\u001b[25;1H\u001b[2K\u001b[42m[rdt_a128b0:bash* "Agent" 15:01]\u001b[0m');
+      buffer.resize(40, 50);
+      buffer.feed('\u001b[50;1H\u001b[2K\u001b[42m[rdt_a128b0:bash* "Agent" 15:02]\u001b[0m');
+      const snapshot = buffer.snapshot();
+      const visible = snapshot.scrollback.concat(snapshot.screen).map((row: TerminalRow): string => rowText(row));
+      const statusRows = visible.filter((row: string): boolean => row.includes('[rdt_a128b0:'));
+      expect(statusRows.length).assertEqual(1);
+      expect(statusRows[0].includes('15:02')).assertTrue();
+    });
+
+    it('preserves the active alternate-screen frame until the remote redraw arrives', 0, () => {
+      const buffer = new TerminalBuffer(40, 20);
+      buffer.feed('\u001b[?1049h\u001b[3;1Hcurrent frame');
+      buffer.resize(60, 30);
+      expect(buffer.snapshot().alternateScreen).assertTrue();
+      expect(rowText(buffer.snapshot().screen[2])).assertEqual('current frame');
+    });
+
+    it('keeps only the newest tmux status row when stale rows are replayed', 0, () => {
+      const buffer = new TerminalBuffer(40, 10);
+      buffer.feed('\u001b[?1049h\u001b[5;1H\u001b[42m[rdt_a128b0:bash* "Agent" 15:00]\u001b[0m');
+      buffer.feed('\u001b[10;1H\u001b[42m[rdt_a128b0:bash* "Agent" 15:01]\u001b[0m');
+      const screen = buffer.snapshot().screen;
+      const statusRows = screen.filter((row: TerminalRow): boolean => rowText(row).includes('[rdt_a128b0:'));
+      expect(statusRows.length).assertEqual(1);
+      expect(rowText(statusRows[0]).includes('15:01')).assertTrue();
+    });
+
+    it('deduplicates tmux right-side status rows without the session prefix', 0, () => {
+      const buffer = new TerminalBuffer(60, 10);
+      buffer.feed('\u001b[?1049h');
+      buffer.feed('\u001b[3;1H\u001b[42m"Agent" 15:00 04-12-26\u001b[0m');
+      buffer.feed('\u001b[6;1H\u001b[42m"Agent" 15:01 04-12-26\u001b[0m');
+      buffer.feed('\u001b[9;1H\u001b[42m"Agent" 15:02 04-12-26\u001b[0m');
+
+      const statusRows = buffer.snapshot().screen.filter((row: TerminalRow): boolean =>
+        rowText(row).indexOf('"Agent"') >= 0);
+      expect(statusRows.length).assertEqual(1);
+      expect(rowText(statusRows[0]).includes('15:02')).assertTrue();
+    });
+
+    it('preserves colored terminal output that has a clock but no date', 0, () => {
+      const buffer = new TerminalBuffer(60, 10);
+      buffer.feed('\u001b[?1049h');
+      buffer.feed('\u001b[2;1H\u001b[42m15:00 BUILD FAILED\u001b[0m');
+      buffer.feed('\u001b[5;1H\u001b[42m15:01 BUILD SUCCEEDED\u001b[0m');
+
+      const timedRows = buffer.snapshot().screen.filter((row: TerminalRow): boolean =>
+        /15:0[01]/.test(rowText(row)));
+      expect(timedRows.length).assertEqual(2);
+    });
+
+    it('preserves timestamped colored output with a date but no tmux label', 0, () => {
+      const buffer = new TerminalBuffer(60, 10);
+      buffer.feed('\u001b[?1049h');
+      buffer.feed('\u001b[2;1H\u001b[42m15:00 BUILD 04-12 deploy\u001b[0m');
+      buffer.feed('\u001b[5;1H\u001b[42m15:01 BUILD 04-12 release\u001b[0m');
+
+      const timedRows = buffer.snapshot().screen.filter((row: TerminalRow): boolean =>
+        /15:0[01]/.test(rowText(row)));
+      expect(timedRows.length).assertEqual(2);
+    });
+
+    it('deduplicates short tmux status rows in a wide terminal viewport', 0, () => {
+      const buffer = new TerminalBuffer(120, 14);
+      buffer.feed('\u001b[?1049h\u001b[4;1H\u001b[42m[rdt_a128b0:bash* 15:00]\u001b[0m');
+      buffer.feed('\u001b[12;1H\u001b[42m[rdt_a128b0:bash* 15:01]\u001b[0m');
+      const statusRows = buffer.snapshot().screen.filter((row: TerminalRow): boolean =>
+        rowText(row).includes('[rdt_a128b0:'));
+      expect(statusRows.length).assertEqual(1);
+      expect(rowText(statusRows[0]).includes('15:01')).assertTrue();
+    });
+
     it('moves the cursor and erases only the portion requested by CSI K', 0, () => {
       const buffer = new TerminalBuffer(24, 8);
       buffer.feed('abcdef\u001b[3D\u001b[K');

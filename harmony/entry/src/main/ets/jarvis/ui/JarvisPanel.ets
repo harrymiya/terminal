@@ -48,7 +48,7 @@ export struct JarvisPanel {
   @Prop watcher: WatchController;
   @Prop hosts: HostProfile[] = [];
   @Prop agents: AgentPreset[] = [];
-  @Prop sessions: TerminalSessionState[] = [];
+  @ObjectLink sessions: TerminalSessionState[];
   @State private inputText: string = '';
   @State private targetHostId: string = '';
   @State private targetAgentCommand: string = '';

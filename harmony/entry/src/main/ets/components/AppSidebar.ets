@@ -17,7 +17,7 @@ export struct AppSidebar {
   @Prop accountName: string = '';
   @Prop hosts: HostProfile[] = [];
   @Prop agents: AgentPreset[] = [];
-  @Prop sessions: TerminalSessionState[] = [];
+  @ObjectLink sessions: TerminalSessionState[];
   @Prop selectedHostId: string = '';
   @Prop selectedAgentId: string = '';
   @Prop activeSessionId: string = '';
@@ -88,7 +88,7 @@ export struct AppSidebar {
               this.sectionHeader('工作实例', `${this.sessions.length} 个`, (): void => this.callbacks.onRouteSelected('terminal'));
               ForEach(this.sessions, (session: TerminalSessionState) => {
                 SidebarSessionEntry({
-                  session,
+                  session: session,
                   active: this.activeSessionId === session.task.id,
                   callbacks: this.callbacks
                 });

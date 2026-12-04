@@ -21,8 +21,6 @@ export class TerminalBuffer {
   private columns: number;
   private rows: number;
   private cells: TerminalRow[];
-  private resizeRestore: ScreenState | undefined = undefined;
-  private resizeRestoreOffset: number = 0;
   private primaryScreen: ScreenState | undefined = undefined;
   private alternateScreen: ScreenState | undefined = undefined;
   private inAlternateScreen: boolean = false;
@@ -109,14 +107,16 @@ export class TerminalBuffer {
     if (width === this.columns && height === this.rows) return;
     const sameWidth: boolean = width === this.columns;
     if (!sameWidth) {
-      this.resizeRestore = undefined;
-      this.resizeRestoreOffset = 0;
       this.scrollbackRows = this.scrollbackRows.map((row: TerminalRow) => resizeRow(row, width));
     }
 
-    if (!this.inAlternateScreen && height !== this.rows) {
-      this.resizeRestore = undefined;
-      this.resizeRestoreOffset = 0;
+    if (this.inAlternateScreen) {
+      // Keep the current full-screen frame until the remote SIGWINCH redraw
+      // arrives. publish() removes superseded tmux status rows after redraw.
+      this.cells = resizeScreenCells(this.cells, width, height);
+      this.y = Math.min(this.y, height - 1);
+      this.savedY = Math.min(this.savedY, height - 1);
+    } else if (height !== this.rows) {
       if (height < this.rows) {
         const shift: number = clampInteger(this.y - height + 1, 0, this.rows - height);
         for (let index = 0; index < shift; index++) this.appendHistory(this.cells[index]);
@@ -142,28 +142,6 @@ export class TerminalBuffer {
         this.y += restored;
         this.savedY += restored;
       }
-    } else if (height < this.rows) {
-      const shift: number = clampInteger(this.y - height + 1, 0, this.rows - height);
-      if (sameWidth) {
-        if (this.resizeRestore === undefined) this.resizeRestore = this.captureScreen();
-        this.resizeRestoreOffset += shift;
-      }
-      const resized: TerminalRow[] = [];
-      for (let row = 0; row < height; row++) resized.push(resizeRow(this.cells[row + shift], width));
-      this.cells = resized;
-      this.y = clampInteger(this.y - shift, 0, height - 1);
-      this.savedY = clampInteger(this.savedY - shift, 0, height - 1);
-    } else if (height > this.rows && sameWidth && this.resizeRestore !== undefined && height >= this.resizeRestore.cells.length) {
-      const expanded: TerminalRow[] = resizeScreenCells(this.resizeRestore.cells, width, height);
-      for (let row = 0; row < this.rows; row++) {
-        const destination: number = row + this.resizeRestoreOffset;
-        if (destination >= 0 && destination < height) expanded[destination] = resizeRow(this.cells[row], width);
-      }
-      this.cells = expanded;
-      this.y = clampInteger(this.y + this.resizeRestoreOffset, 0, height - 1);
-      this.savedY = clampInteger(this.savedY + this.resizeRestoreOffset, 0, height - 1);
-      this.resizeRestore = undefined;
-      this.resizeRestoreOffset = 0;
     } else {
       this.cells = resizeScreenCells(this.cells, width, height);
     }
@@ -339,8 +317,6 @@ export class TerminalBuffer {
         const mode: number = param(0, 0);
         if (mode === 2 || mode === 3) {
           this.cells = createScreen(this.columns, this.rows);
-          this.resizeRestore = undefined;
-          this.resizeRestoreOffset = 0;
           if (mode === 3) {
             this.scrollbackRows = [];
             this.discardedScrollbackRows = 0;
@@ -535,8 +511,6 @@ export class TerminalBuffer {
       }
       return;
     }
-    this.resizeRestore = undefined;
-    this.resizeRestoreOffset = 0;
     if (enable) {
       this.primaryScreen = this.captureScreen();
       if (clearOnEnter || this.alternateScreen === undefined) {
@@ -574,7 +548,31 @@ export class TerminalBuffer {
   }
 
   private publish(): void {
+    this.pruneDuplicateTmuxStatusRows();
     this.currentSnapshot = this.makeSnapshot();
+  }
+
+  private pruneDuplicateTmuxStatusRows(): void {
+    // A resized PTY can replay the last tmux status row at its old screen y.
+    // Keep the newest green [rdt_*] row and discard stale copies from view state.
+    const historyStatusRows: number[] = [];
+    const screenStatusRows: number[] = [];
+    for (let row = 0; row < this.scrollbackRows.length; row++) {
+      if (isTmuxStatusRow(this.scrollbackRows[row])) historyStatusRows.push(row);
+    }
+    for (let row = 0; row < this.cells.length; row++) {
+      if (isTmuxStatusRow(this.cells[row])) screenStatusRows.push(row);
+    }
+    if (historyStatusRows.length + screenStatusRows.length <= 1) return;
+
+    const keepScreenRow: number = screenStatusRows.length > 0 ? screenStatusRows[screenStatusRows.length - 1] : -1;
+    const keepHistoryRow: number = keepScreenRow < 0 ? historyStatusRows[historyStatusRows.length - 1] : -1;
+    for (let index = historyStatusRows.length - 1; index >= 0; index--) {
+      if (historyStatusRows[index] !== keepHistoryRow) this.scrollbackRows.splice(historyStatusRows[index], 1);
+    }
+    for (const row of screenStatusRows) {
+      if (row !== keepScreenRow) this.cells[row] = createRow(this.columns);
+    }
   }
 
   private makeSnapshot(): TerminalSnapshot {
@@ -640,6 +638,20 @@ function resizeRow(row: TerminalRow | undefined, width: number): TerminalRow {
     }
   }
   return resized;
+}
+
+function isTmuxStatusRow(row: TerminalRow): boolean {
+  const text: string = row.map((cell: TerminalCell): string => cell.text).join('').trimStart();
+  const hasSessionPrefix: boolean = text.startsWith('[rdt_') && text.indexOf(':') >= 0;
+  // Our tmux status-right is a quoted label followed by a clock and date.
+  // Require that shape so colored build output with timestamps is not erased.
+  const hasTmuxRightStatus: boolean = /^["'][^"'\r\n]{1,64}["']\s+\d{1,2}:\d{2}\b.*(?:\b\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?\b|\d{1,2}月|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\b)/i.test(text);
+  if (!hasSessionPrefix && !hasTmuxRightStatus) return false;
+  let coloredCells: number = 0;
+  for (const cell of row) if (cell.background !== DEFAULT_BACKGROUND) coloredCells++;
+  // Tmux's status-left may be short while the PTY is wide. A viewport-relative
+  // threshold misses that valid row and leaves a stale copy after a resize.
+  return coloredCells >= 8;
 }
 
 function resizeScreenCells(screen: TerminalRow[], width: number, height: number): TerminalRow[] {

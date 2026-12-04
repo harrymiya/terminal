@@ -86,8 +86,7 @@ export class HostRouteResolver {
       }
     }
 
-    const fallback: HostEndpoint | undefined = candidates.find((endpoint: HostEndpoint): boolean => !endpoint.isLan) ??
-      candidates[0];
+    const fallback: HostEndpoint | undefined = candidates[0];
     const selected: HostEndpoint = fallback ?? {
       address: '', port: 0, isLan: false
     };

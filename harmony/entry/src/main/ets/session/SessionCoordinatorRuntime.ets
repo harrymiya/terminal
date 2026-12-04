@@ -96,6 +96,19 @@ export const sessionCoordinator: SessionCoordinator = new SessionCoordinator(
   new SshNativeSessionTransport(new SshNative(localStore))
 );
 
+let latestSharedSessionRestore: Promise<void> = Promise.resolve();
+
 syncCoordinator.setSnapshotListener((snapshot): void => {
-  void sessionCoordinator.restoreSharedSessions(snapshot);
+  latestSharedSessionRestore = sessionCoordinator.restoreSharedSessions(snapshot);
 });
+
+/** Syncs shared metadata and waits until the visible PTY list has been reconciled. */
+export async function syncAndRestoreSharedSessions(): Promise<void> {
+  const snapshot = await syncCoordinator.syncNow();
+  if (snapshot === undefined) {
+    throw new Error(syncCoordinator.currentState().errorMessage || '同步服务未连接，请先登录并开启同步');
+  }
+  await latestSharedSessionRestore;
+  const state = syncCoordinator.currentState();
+  if (state.status === 'error') throw new Error(state.errorMessage || '部分会话同步失败');
+}

@@ -3,7 +3,7 @@ import { SessionCoordinator } from '../session/SessionCoordinator';
 
 @Component
 export struct SessionTabs {
-  @Prop sessions: TerminalSessionState[] = [];
+  @ObjectLink sessions: TerminalSessionState[];
   @Prop activeId: string = '';
   @Prop coordinator: SessionCoordinator;
 
