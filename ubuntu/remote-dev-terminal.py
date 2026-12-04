@@ -5969,10 +5969,11 @@ class App(Gtk.Window):
                         subprocess.run(["/bin/bash", "-lc", close_remote_session_command(session_id)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
                     elif address and port != "0" and os.path.exists(socket_path):
-                        subprocess.run(
-                            ["ssh", "-S", socket_path, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", port, "-l", username, "--", address, close_remote_session_command(session_id)],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-                        )
+                        if not state.get("closed_by_sync"):
+                            subprocess.run(
+                                ["ssh", "-S", socket_path, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", port, "-l", username, "--", address, close_remote_session_command(session_id)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                            )
                         subprocess.run(
                             ["ssh", "-S", socket_path, "-O", "exit", "-p", port, "-l", username, "--", address],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,

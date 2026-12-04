@@ -458,7 +458,7 @@ class WebTerminals:
                 return self.upload(owner, term, data)
             return {}
 
-        if action not in {"password", "connect", "browse", "metrics", "quota", "title"}:
+        if action not in {"password", "connect", "browse", "download", "metrics", "quota", "title"}:
             raise ValueError("未知的终端接口")
         host = self.host(owner, data)
         key = (*owner, host["id"])
@@ -486,6 +486,22 @@ class WebTerminals:
                 raise ValueError("远端未返回有效目录")
             return {"current": current, "directories": [{"name": path[2:], "path": current.rstrip("/") + path[1:]}
                                                          for path in sorted(paths, key=str.casefold) if path.startswith("./")]}
+        if action == "download":
+            path = string(data, "path", 4096)
+            if not path.startswith("/"):
+                raise ValueError("请输入远端文件的绝对路径")
+            quoted = shlex.quote(path)
+            size_output, endpoint = self.run(owner, host, f"test -f {quoted} && test -r {quoted} && wc -c < {quoted}")
+            try:
+                size = int(size_output.strip())
+            except ValueError as exc:
+                raise ValueError("无法读取远端文件大小") from exc
+            if not 0 < size <= MAX_FILE:
+                raise ValueError("文件为空或超过 20 MB")
+            content, _ = self.run(owner, host, f"cat -- {quoted}", endpoints=[endpoint], timeout=60)
+            if len(content) != size:
+                raise ValueError("文件传输不完整，请重试")
+            return {"file_name": Path(path).name, "size": size, "data": base64.b64encode(content).decode("ascii")}
         if action == "metrics":
             output, _ = self.run(owner, host, host_metrics.REMOTE_COMMAND)
             values = host_metrics.parse_metrics(output.decode("utf-8", "replace"))

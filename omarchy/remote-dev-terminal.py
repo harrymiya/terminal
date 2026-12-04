@@ -21,7 +21,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
-from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, MAX_SESSIONS, upload_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
+from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, MAX_SESSIONS, upload_file, download_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
 from core import tmux_install_argv
 from core import activate_config_profile
 from version import VERSION
@@ -1446,6 +1446,10 @@ class App(Gtk.Window):
         self.count_label = Gtk.Label(label=f"0 / {MAX_SESSIONS}")
         self.count_label.get_style_context().add_class("subtitle")
         toolbar.pack_start(self.count_label, False, False, 0)
+        download_button = Gtk.Button(label="下载文件")
+        download_button.set_tooltip_text("从当前 SSH 主机下载文件到本机")
+        download_button.connect("clicked", self.download_remote_file_dialog)
+        toolbar.pack_start(download_button, False, False, 0)
         self.tile_layout = self.data.get("tile_layout", "grid")
         if self.tile_layout not in ("grid", "columns", "rows"):
             self.tile_layout = "grid"
@@ -4288,6 +4292,48 @@ class App(Gtk.Window):
         state["alive"] = False
         dialog.destroy()
 
+    def download_remote_file_dialog(self, _button):
+        host = self.current_host()
+        if not host:
+            self.message("下载文件", "请先选择 SSH 主机。")
+            return
+        prompt = Gtk.Dialog(title="下载远端文件", transient_for=self, modal=True)
+        prompt.add_buttons("取消", Gtk.ResponseType.CANCEL, "选择保存位置…", Gtk.ResponseType.OK)
+        entry = Gtk.Entry()
+        entry.set_placeholder_text("远端绝对路径，例如 /home/user/project/report.pdf")
+        prompt.get_content_area().pack_start(entry, True, True, 12)
+        prompt.set_default_response(Gtk.ResponseType.OK)
+        prompt.show_all()
+        if prompt.run() != Gtk.ResponseType.OK:
+            prompt.destroy()
+            return
+        remote_path = entry.get_text().strip()
+        prompt.destroy()
+        if not remote_path.startswith("/"):
+            self.message("下载文件", "请输入远端文件的绝对路径。")
+            return
+        chooser = Gtk.FileChooserDialog(title="保存文件", transient_for=self, action=Gtk.FileChooserAction.SAVE)
+        chooser.add_buttons("取消", Gtk.ResponseType.CANCEL, "保存", Gtk.ResponseType.OK)
+        chooser.set_current_name(os.path.basename(remote_path))
+        if chooser.run() != Gtk.ResponseType.OK:
+            chooser.destroy()
+            return
+        destination = chooser.get_filename()
+        chooser.destroy()
+        if not destination:
+            return
+        snapshot = dict(host)
+        def worker():
+            try:
+                content = download_file(snapshot, remote_path)
+                with open(destination, "wb") as stream:
+                    stream.write(content)
+                result = f"已下载 {os.path.basename(destination)}（{format_file_size(len(content))}）"
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                result = "下载失败：" + str(exc)
+            GLib.idle_add(self.message, "下载文件", result)
+        threading.Thread(target=worker, daemon=True).start()
+
     def send_image_dialog(self, host, socket_path, terminal, state):
         if not state["connected"] or state["closed"]:
             self.message("无法发送图片或文件", "请先等待该终端连接成功。")
@@ -5913,10 +5959,11 @@ class App(Gtk.Window):
                         subprocess.run(["/bin/bash", "-lc", close_remote_session_command(session_id)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
                     elif address and port != "0" and os.path.exists(socket_path):
-                        subprocess.run(
-                            ["ssh", "-S", socket_path, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", port, "-l", username, "--", address, close_remote_session_command(session_id)],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-                        )
+                        if not state.get("closed_by_sync"):
+                            subprocess.run(
+                                ["ssh", "-S", socket_path, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", port, "-l", username, "--", address, close_remote_session_command(session_id)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                            )
                         subprocess.run(
                             ["ssh", "-S", socket_path, "-O", "exit", "-p", port, "-l", username, "--", address],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,

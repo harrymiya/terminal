@@ -100,6 +100,42 @@ def upload_file(host, control_path, file_bytes, filename=""):
     return path
 
 
+def download_file(host, remote_path, control_path=None):
+    """Download one remote file over the host's existing SSH connection."""
+    remote_path = str(remote_path or "").strip()
+    if not remote_path.startswith("/") or "\0" in remote_path:
+        raise ValueError("请输入远端文件的绝对路径")
+    command = "test -f " + shlex.quote(remote_path) + " && test -r " + shlex.quote(remote_path) + " && wc -c < " + shlex.quote(remote_path)
+    if host.get("is_local"):
+        path = Path(remote_path)
+        if not path.is_file() or not os.access(path, os.R_OK):
+            raise ValueError("文件不存在或没有读取权限")
+        size = path.stat().st_size
+        if not 0 < size <= MAX_FILE_BYTES:
+            raise ValueError("文件为空或超过 20 MB")
+        return path.read_bytes()
+    address = ssh_address(host)
+    common = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", address]
+    env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
+    probe = subprocess.run(common + [command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=env, timeout=60, start_new_session=True)
+    if probe.returncode:
+        raise RuntimeError(probe.stderr.decode("utf-8", errors="replace").strip() or "无法读取远端文件")
+    try:
+        size = int(probe.stdout.strip())
+    except ValueError as exc:
+        raise RuntimeError("无法读取远端文件大小") from exc
+    if not 0 < size <= MAX_FILE_BYTES:
+        raise ValueError("文件为空或超过 20 MB")
+    result = subprocess.run(common + ["cat " + shlex.quote(remote_path)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60, start_new_session=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip() or "下载远端文件失败")
+    if len(result.stdout) != size:
+        raise RuntimeError("文件传输不完整，请重试")
+    return result.stdout
+
+
 def config_path():
     root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "remote-dev-terminal"
     selector = root / "active-profile"
@@ -980,23 +1016,11 @@ def close_remote_session_command(session_id):
 
 
 def should_close_missing_shared_session(session, remote_ids, now=None):
-    """Only auto-close a shared session after it is absent and locally disconnected."""
+    """Close stale local UI sessions omitted from an authoritative shared-session snapshot."""
     if session.get("id") in remote_ids:
         return False
     current_time = time.monotonic() if now is None else now
-    if current_time - session.get("started_at", 0) <= 15:
-        return False
-    state = session.get("state")
-    if isinstance(state, dict) and (state.get("connected") or state.get("retry_source")):
-        return False
-    reconnect_button = session.get("reconnect_button")
-    if reconnect_button is not None:
-        try:
-            if reconnect_button.get_visible():
-                return False
-        except (AttributeError, RuntimeError):
-            pass
-    return True
+    return current_time - session.get("started_at", 0) > 15
 
 
 def _normalize_signature(sig):

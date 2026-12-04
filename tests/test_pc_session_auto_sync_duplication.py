@@ -63,30 +63,32 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
         self.assertFalse(core.is_missing_remote_session_exit(255, core.REMOTE_SESSION_MISSING_MARKER))
         self.assertFalse(core.is_missing_remote_session_exit(42, "普通终端输出"))
 
-    def test_omarchy_sync_omission_does_not_close_live_or_reconnecting_session(self):
-        core = load_module("omarchy/core.py", "core_omarchy_missing_session")
-        should_close = core.should_close_missing_shared_session
-        missing_ids = set()
+    def test_pc_sync_closes_old_local_sessions_missing_from_authoritative_snapshot(self):
+        for platform in ("ubuntu", "omarchy"):
+            with self.subTest(platform=platform):
+                core = load_module(f"{platform}/core.py", f"core_{platform}_missing_session")
+                should_close = core.should_close_missing_shared_session
+                missing_ids = set()
 
-        self.assertFalse(should_close({
-            "id": "live", "started_at": 0, "state": {"connected": True},
-        }, missing_ids, now=60))
-        self.assertFalse(should_close({
-            "id": "retrying", "started_at": 0, "state": {"retry_source": 42},
-        }, missing_ids, now=60))
-        self.assertFalse(should_close({
-            "id": "manual-reconnect", "started_at": 0,
-            "reconnect_button": MagicMock(**{"get_visible.return_value": True}),
-        }, missing_ids, now=60))
-        self.assertFalse(should_close({
-            "id": "new", "started_at": 50, "state": {"connected": False},
-        }, missing_ids, now=60))
-        self.assertTrue(should_close({
-            "id": "stale", "started_at": 0, "state": {"connected": False},
-        }, missing_ids, now=60))
-        self.assertFalse(should_close({
-            "id": "present", "started_at": 0, "state": {"connected": False},
-        }, {"present"}, now=60))
+                self.assertTrue(should_close({
+                    "id": "live", "started_at": 0, "state": {"connected": True},
+                }, missing_ids, now=60))
+                self.assertTrue(should_close({
+                    "id": "retrying", "started_at": 0, "state": {"retry_source": 42},
+                }, missing_ids, now=60))
+                self.assertTrue(should_close({
+                    "id": "manual-reconnect", "started_at": 0,
+                    "reconnect_button": MagicMock(**{"get_visible.return_value": True}),
+                }, missing_ids, now=60))
+                self.assertFalse(should_close({
+                    "id": "new", "started_at": 50, "state": {"connected": False},
+                }, missing_ids, now=60))
+                self.assertTrue(should_close({
+                    "id": "stale", "started_at": 0, "state": {"connected": False},
+                }, missing_ids, now=60))
+                self.assertFalse(should_close({
+                    "id": "present", "started_at": 0, "state": {"connected": False},
+                }, {"present"}, now=60))
 
     def test_merge_session_sync_items_preserves_parallel_sessions_by_id(self):
         """Same-workspace entries remain distinct when their session IDs differ."""
