@@ -458,7 +458,7 @@ class WebTerminals:
                 return self.upload(owner, term, data)
             return {}
 
-        if action not in {"password", "connect", "browse", "download", "metrics", "quota", "title"}:
+        if action not in {"password", "connect", "browse", "browse-files", "search-files", "download", "metrics", "quota", "title"}:
             raise ValueError("未知的终端接口")
         host = self.host(owner, data)
         key = (*owner, host["id"])
@@ -486,6 +486,40 @@ class WebTerminals:
                 raise ValueError("远端未返回有效目录")
             return {"current": current, "directories": [{"name": path[2:], "path": current.rstrip("/") + path[1:]}
                                                          for path in sorted(paths, key=str.casefold) if path.startswith("./")]}
+        if action in {"browse-files", "search-files"}:
+            requested = string(data, "path") or "~"
+            query = string(data, "query", 256).strip()
+            if action == "search-files" and (not query or (not requested.startswith("/") and requested != "~")):
+                raise ValueError("请输入搜索目录和文件名关键词")
+            if requested not in {"", "~"} and not requested.startswith("/"):
+                raise ValueError("请输入以 / 开头的远端目录")
+            directory = '"$HOME"' if requested in {"", "~"} else shlex.quote(requested)
+            if action == "browse-files":
+                script = f'''cd -- {directory} && printf '\\0RDT_FILES\\0%s\\0' "$PWD" && find . -mindepth 1 -maxdepth 1 -type d -printf 'D\\0%f\\0' && find . -mindepth 1 -maxdepth 1 -type f -printf 'F\\0%f\\0%s\\0' '''
+            else:
+                script = f'''cd -- {directory} && find "$PWD" -type f -iname {shlex.quote("*" + query + "*")} -printf '%p\\0%s\\0' 2>/dev/null | head -z -n 1000'''
+            output, _ = self.run(owner, host, script, timeout=90)
+            fields = output.decode("utf-8", "replace").split("\0")
+            if action == "browse-files":
+                marker = "RDT_FILES"
+                try: start = fields.index(marker)
+                except ValueError as exc: raise ValueError("远端未返回有效目录列表") from exc
+                current = fields[start + 1]
+                if not current.startswith("/"): raise ValueError("远端未返回有效目录")
+                prefix = current.rstrip("/") + "/"; dirs, files = [], []; i = start + 2
+                while i < len(fields):
+                    kind = fields[i]; i += 1
+                    if kind == "D" and i < len(fields):
+                        name = fields[i]; i += 1
+                        if name: dirs.append({"name": name, "path": prefix + name})
+                    elif kind == "F" and i + 1 < len(fields):
+                        name, size = fields[i:i+2]; i += 2
+                        if name: files.append({"name": name, "path": prefix + name, "size": int(size) if size.isdigit() else 0})
+                    else: break
+                return {"current": current, "directories": sorted(dirs, key=lambda x: x["name"].casefold()), "files": sorted(files, key=lambda x: x["name"].casefold())}
+            files = [{"name": Path(fields[i]).name, "path": fields[i], "size": int(fields[i+1]) if fields[i+1].isdigit() else 0}
+                     for i in range(0, len(fields)-1, 2) if fields[i].startswith("/")]
+            return {"current": requested, "files": files}
         if action == "download":
             path = string(data, "path", 4096)
             if not path.startswith("/"):

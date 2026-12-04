@@ -109,6 +109,9 @@ public partial class MainWindow : Window
                 case "record-operation-log": _ = RecordOperationLogAsync(message); break;
                 case "sync-operation-logs": _ = SyncOperationLogsActionAsync(); break;
                 case "browse-directories": _ = BrowseDirectoriesAsync(message); break;
+                case "browse-files": _ = BrowseRemoteFilesAsync(message, search: false); break;
+                case "search-files": _ = BrowseRemoteFilesAsync(message, search: true); break;
+                case "download-remote-file": _ = DownloadRemoteFileAsync(message); break;
                 case "admin-users": _ = GetAdminUsersAsync(); break;
                 case "admin-user-save": _ = SaveAdminUserAsync(message); break;
                 case "admin-user-delete": _ = DeleteAdminUserAsync(Number(message, "user_id", 0)); break;
@@ -2071,6 +2074,90 @@ public partial class MainWindow : Window
             reply = new { type = "browse-result", request_id = requestId, error = ex.Message, current = requested, directories = new JsonArray() };
         }
         await Dispatcher.InvokeAsync(() => Send(reply)).Task.ConfigureAwait(false);
+    }
+
+    private async Task BrowseRemoteFilesAsync(JsonElement message, bool search)
+    {
+        var requestId=Text(message,"request_id"); var path=Text(message,"path"); if(path.Length==0)path="~";
+        object reply;
+        try
+        {
+            var host=JsonNode.Parse(message.GetProperty("host").GetRawText()) as JsonObject ?? throw new InvalidDataException("主机配置无效。");
+            var query=Text(message,"query");
+            if(Bool(host,"is_local"))
+            {
+                var localPath=path=="~"?Environment.GetFolderPath(Environment.SpecialFolder.UserProfile):path;
+                if(search)
+                {
+                    var localFiles=Directory.EnumerateFiles(localPath,"*",SearchOption.AllDirectories).Where(file=>Path.GetFileName(file).Contains(query,StringComparison.OrdinalIgnoreCase)).Take(1000).Select(file=>new {name=Path.GetFileName(file),path=file,size=new FileInfo(file).Length}).ToArray();
+                    reply=new {type="remote-files-result",request_id=requestId,current=localPath,files=localFiles};
+                }
+                else
+                {
+                    var dirs=Directory.EnumerateDirectories(localPath).Select(dir=>new{name=Path.GetFileName(dir),path=dir}).ToArray();
+                    var files=Directory.EnumerateFiles(localPath).Select(file=>new{name=Path.GetFileName(file),path=file,size=new FileInfo(file).Length}).ToArray();
+                    reply=new {type="remote-files-result",request_id=requestId,current=localPath,directories=dirs,files};
+                }
+                await Dispatcher.InvokeAsync(()=>Send(reply)).Task.ConfigureAwait(false);return;
+            }
+            string script;
+            if(search)
+            {
+                var root=path=="~"?"\"$HOME\"":QuoteShell(path);
+                script=$"cd -- {root} && find \"$PWD\" -type f -iname {QuoteShell("*"+query+"*")} -printf '%p\\0%s\\0' 2>/dev/null | head -z -n 1000";
+            }
+            else
+            {
+                var root=path=="~"?"\"$HOME\"":QuoteShell(path);
+                script=$"cd -- {root} && printf '\\0RDT_FILES\\0%s\\0' \"$PWD\" && find . -mindepth 1 -maxdepth 1 -type d -printf 'D\\0%f\\0' && find . -mindepth 1 -maxdepth 1 -type f -printf 'F\\0%f\\0%s\\0'";
+            }
+            var result=await Task.Run(()=>RunSshCommandAsync(host,script,null,90_000)).ConfigureAwait(false);
+            if(result.ExitCode!=0)throw new InvalidOperationException(result.Error.Trim().Length>0?result.Error.Trim():"读取远端目录失败。");
+            if(search)
+            {
+                var fields=result.Output.Split('\0'); var files=new List<object>();
+                for(int i=0;i+1<fields.Length;i+=2) if(fields[i].StartsWith('/')) files.Add(new {name=Path.GetFileName(fields[i]),path=fields[i],size=long.TryParse(fields[i+1],out var n)?n:0});
+                reply=new {type="remote-files-result",request_id=requestId,current=path,files};
+            }
+            else
+            {
+                var fields=result.Output.Split('\0'); var marker=Array.IndexOf(fields,"RDT_FILES"); if(marker<0)throw new InvalidDataException("远端未返回有效目录列表。");
+                var current=fields[marker+1]; var dirs=new List<object>();var files=new List<object>();var prefix=current.TrimEnd('/')+"/";
+                for(int i=marker+2;i<fields.Length;)
+                {
+                    var kind=fields[i++]; if(kind=="D"&&i<fields.Length){var name=fields[i++];if(name.Length>0)dirs.Add(new{name,path=prefix+name});}
+                    else if(kind=="F"&&i+1<fields.Length){var name=fields[i++];var size=long.TryParse(fields[i++],out var n)?n:0;if(name.Length>0)files.Add(new{name,path=prefix+name,size});} else break;
+                }
+                reply=new {type="remote-files-result",request_id=requestId,current,directories=dirs,files};
+            }
+        }
+        catch(Exception ex){reply=new {type="remote-files-result",request_id=requestId,error=ex.Message};}
+        await Dispatcher.InvokeAsync(()=>Send(reply)).Task.ConfigureAwait(false);
+    }
+
+    private async Task DownloadRemoteFileAsync(JsonElement message)
+    {
+        var requestId=Text(message,"request_id"); object reply;
+        try
+        {
+            var host=JsonNode.Parse(message.GetProperty("host").GetRawText()) as JsonObject ?? throw new InvalidDataException("主机配置无效。");
+            var path=Text(message,"path");if(!path.StartsWith('/')&&!Bool(host,"is_local"))throw new InvalidDataException("远端文件路径无效。");
+            byte[] bytes;
+            if(Bool(host,"is_local")) bytes=await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+            else
+            {
+                var quoted=QuoteShell(path);var result=await Task.Run(()=>RunSshCommandAsync(host,$"test -f {quoted} && test -r {quoted} && size=$(wc -c < {quoted}) && [ \"$size\" -le 20971520 ] && base64 < {quoted}",null,90_000)).ConfigureAwait(false);
+                if(result.ExitCode!=0)throw new InvalidOperationException(result.Error.Trim().Length>0?result.Error.Trim():"文件读取失败或超过 20 MB。");
+                bytes=Convert.FromBase64String(result.Output);
+            }
+            if(bytes.Length==0||bytes.Length>20*1024*1024)throw new InvalidDataException("文件为空或超过 20 MB。");
+            var dialog=new Microsoft.Win32.SaveFileDialog{FileName=Path.GetFileName(path),Title="保存远端文件"};
+            var chosen=await Dispatcher.InvokeAsync(()=>dialog.ShowDialog(this)==true).Task.ConfigureAwait(false);
+            if(!chosen){reply=new {type="remote-file-download-result",request_id=requestId,error="已取消保存。"};}
+            else{await File.WriteAllBytesAsync(dialog.FileName,bytes).ConfigureAwait(false);reply=new {type="remote-file-download-result",request_id=requestId,file_name=Path.GetFileName(path),size=bytes.Length};}
+        }
+        catch(Exception ex){reply=new {type="remote-file-download-result",request_id=requestId,error=ex.Message};}
+        await Dispatcher.InvokeAsync(()=>Send(reply)).Task.ConfigureAwait(false);
     }
 
     private async Task<(int ExitCode, string Output, string Error)> RunSshCommandAsync(JsonObject host, string remote, byte[]? input, int timeoutMs)

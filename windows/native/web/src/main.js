@@ -38,6 +38,7 @@ const emptyState = $('empty-state');
 const formDialog = $('form-dialog');
 const form = formDialog.querySelector('form');
 const browseDialog = $('browse-dialog');
+const downloadDialog = $('download-dialog');
 const imageDialog = $('image-dialog');
 let imageTargetSession = null;
 let selectedImage = null;
@@ -53,6 +54,7 @@ let tileLayout = 'grid';
 let editing = false;
 let lastConfigSnapshot = '';
 let directoryBrowser = null;
+let downloadBrowser = null;
 let floatZCounter = 5;
 const floatingObservers = [];
 let activeFloatDragCleanup = null;
@@ -1675,6 +1677,8 @@ function handleNativeMessage(event) {
   }
   if(msg.type==='admin-users'){renderAdminUsers(msg.users||[]);return;}
   if(msg.type==='browse-result'){renderBrowse(msg);return;}
+  if(msg.type==='remote-files-result'){renderRemoteFiles(msg);return;}
+  if(msg.type==='remote-file-download-result'){finishRemoteDownload(msg);return;}
   if(msg.type==='host-metrics'){metricsByHost.set(msg.host_id,{memory:Number(msg.memory),cpu:Number(msg.cpu)});renderHosts();return;}
   if(msg.type==='host-endpoint'){const host=config.hosts.find(item=>item.id===msg.host_id);if(host&&sshEndpointSignature(host)===msg.signature){sshEndpoints.set(msg.host_id,{signature:msg.signature,address:msg.address,port:Number(msg.port)||22});renderHosts();}return;}
   if(msg.type==='agent-quota'){
@@ -1741,6 +1745,55 @@ function updateBrowseControls() {
   $('browse-up').disabled = !current || current === '/';
   $('browse-select').disabled = !current || $('browse-path').value !== current;
 }
+
+function setDownloadStatus(text, error=false) {
+  const node=$('download-status'); node.textContent=text; node.classList.toggle('form-error',error);
+}
+function requestRemoteFiles(path, query='') {
+  if(!downloadBrowser || !downloadDialog.open)return;
+  const requestId=makeId(); Object.assign(downloadBrowser,{requestId,requested:path||'~',query,selected:null});
+  $('download-path').value=path||'~'; $('download-list').replaceChildren(); $('download-selected').disabled=true;
+  setDownloadStatus(query?'正在递归搜索…':'正在读取当前主机目录…');
+  post({action:query?'search-files':'browse-files',request_id:requestId,host:downloadBrowser.host,path:path||'~',query});
+}
+function openRemoteDownload() {
+  const host=currentHost(); if(!host){showError('请先选择主机。');return;}
+  downloadBrowser={host:{...host},requestId:null,current:null,selected:null,query:''};
+  $('download-title').textContent='下载文件'; $('download-host').textContent=`当前主机：${host.name||host.username||host.address||'主机'}`;
+  $('download-search').value=''; downloadDialog.showModal(); requestRemoteFiles('~');
+}
+function renderRemoteFiles(msg) {
+  if(!downloadDialog.open || downloadBrowser?.requestId!==msg.request_id)return;
+  downloadBrowser.requestId=null;
+  if(msg.error){setDownloadStatus(msg.error,true);return;}
+  downloadBrowser.current=msg.current||downloadBrowser.requested;
+  if(!downloadBrowser.query)$('download-path').value=downloadBrowser.current;
+  const entries=downloadBrowser.query?(msg.files||[]).map(item=>({...item,kind:'file'})):[...(msg.directories||[]).map(item=>({...item,kind:'directory'})),...(msg.files||[]).map(item=>({...item,kind:'file'}))];
+  const list=$('download-list'); list.replaceChildren();
+  setDownloadStatus(downloadBrowser.query?`${entries.length} 个匹配文件${entries.length>=1000?'（最多显示 1000 个）':''}`:`${msg.directories?.length||0} 个目录，${msg.files?.length||0} 个文件`);
+  for(const entry of entries){const button=document.createElement('button');button.type='button';button.className='button download-entry';button.dataset.kind=entry.kind;button.dataset.path=entry.path;
+    const name=document.createElement('span');name.textContent=`${entry.kind==='directory'?'📁':'📄'}  ${entry.name}`;button.append(name);
+    if(entry.kind==='file'){const path=document.createElement('span');path.className='download-entry-path';path.textContent=entry.path;button.append(path);}
+    button.addEventListener('click',()=>{if(entry.kind==='directory'&&!downloadBrowser.query){$('download-search').value='';requestRemoteFiles(entry.path);return;}
+      list.querySelectorAll('.selected').forEach(node=>node.classList.remove('selected'));button.classList.add('selected');downloadBrowser.selected=entry; $('download-selected').disabled=false;});list.append(button);}
+}
+function finishRemoteDownload(msg) {
+  if(!downloadBrowser || msg.request_id!==downloadBrowser.downloadRequestId)return;
+  downloadBrowser.downloadRequestId=null;
+  if(msg.error){setDownloadStatus(msg.error,true);$('download-selected').disabled=false;return;}
+  if(msg.data){const raw=atob(msg.data),bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));const link=document.createElement('a');link.href=url;link.download=msg.file_name||'download';link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);setDownloadStatus(`已下载 ${msg.file_name||''}`);$('download-selected').disabled=false;return;}
+  setDownloadStatus('已保存文件'); downloadDialog.close();
+}
+function initializeRemoteDownload() {
+  $('download-file')?.addEventListener('click',openRemoteDownload);
+  $('download-up').addEventListener('click',()=>{const current=downloadBrowser?.current;if(!current)return;const clean=current.replace(/[\\/]$/,'');const up=clean.replace(/[\\/][^\\/]*$/,'')|| (current.includes('\\')?current.slice(0,3):'/');$('download-search').value='';requestRemoteFiles(up);});
+  $('download-home').addEventListener('click',()=>{$('download-search').value='';requestRemoteFiles('~');});
+  $('download-go').addEventListener('click',()=>requestRemoteFiles($('download-path').value.trim()||'~'));
+  $('download-path').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();requestRemoteFiles($('download-path').value.trim()||'~');}});
+  let timer; $('download-search').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{const query=$('download-search').value.trim();requestRemoteFiles(downloadBrowser?.current||'~',query);},300);});
+  $('download-selected').addEventListener('click',()=>{const entry=downloadBrowser?.selected;if(!entry)return;const requestId=makeId();downloadBrowser.downloadRequestId=requestId;$('download-selected').disabled=true;setDownloadStatus('正在下载…');post({action:'download-remote-file',request_id:requestId,host:downloadBrowser.host,path:entry.path});});
+}
+initializeRemoteDownload();
 
 function setBrowseStatus(text, error = false) {
   const status = $('browse-status');

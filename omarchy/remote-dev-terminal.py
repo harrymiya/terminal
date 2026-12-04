@@ -21,7 +21,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
-from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, matches_workspace_agent_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, MAX_SESSIONS, upload_file, download_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
+from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, matches_workspace_agent_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, MAX_SESSIONS, upload_file, download_file, list_remote_files, search_remote_files, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
 from core import tmux_install_argv
 from core import activate_config_profile
 from version import VERSION
@@ -4297,32 +4297,79 @@ class App(Gtk.Window):
         if not host:
             self.message("下载文件", "请先选择 SSH 主机。")
             return
-        prompt = Gtk.Dialog(title="下载远端文件", transient_for=self, modal=True)
-        prompt.add_buttons("取消", Gtk.ResponseType.CANCEL, "选择保存位置…", Gtk.ResponseType.OK)
-        entry = Gtk.Entry()
-        entry.set_placeholder_text("远端绝对路径，例如 /home/user/project/report.pdf")
-        prompt.get_content_area().pack_start(entry, True, True, 12)
-        prompt.set_default_response(Gtk.ResponseType.OK)
-        prompt.show_all()
-        if prompt.run() != Gtk.ResponseType.OK:
-            prompt.destroy()
-            return
-        remote_path = entry.get_text().strip()
-        prompt.destroy()
-        if not remote_path.startswith("/"):
-            self.message("下载文件", "请输入远端文件的绝对路径。")
-            return
-        chooser = Gtk.FileChooserDialog(title="保存文件", transient_for=self, action=Gtk.FileChooserAction.SAVE)
-        chooser.add_buttons("取消", Gtk.ResponseType.CANCEL, "保存", Gtk.ResponseType.OK)
-        chooser.set_current_name(os.path.basename(remote_path))
-        if chooser.run() != Gtk.ResponseType.OK:
-            chooser.destroy()
-            return
-        destination = chooser.get_filename()
-        chooser.destroy()
-        if not destination:
-            return
         snapshot = dict(host)
+        dialog = Gtk.Dialog(title="下载文件 · " + (host.get("name") or host.get("username", "主机")), transient_for=self, modal=True)
+        dialog.set_default_size(650, 520)
+        dialog.add_buttons("关闭", Gtk.ResponseType.CLOSE, "下载选中文件…", Gtk.ResponseType.OK)
+        dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
+        box = dialog.get_content_area(); box.set_spacing(8); box.set_border_width(12)
+        toolbar = Gtk.Box(spacing=6); box.pack_start(toolbar, False, False, 0)
+        path = Gtk.Entry(); path.set_text("~"); path.set_hexpand(True)
+        up = Gtk.Button(label="上一级"); home = Gtk.Button(label="主目录"); go = Gtk.Button(label="打开")
+        for widget in (up, home, path, go): toolbar.pack_start(widget, False if widget is not path else True, True, 0)
+        search = Gtk.SearchEntry(); search.set_placeholder_text("递归搜索文件名"); box.pack_start(search, False, False, 0)
+        status = Gtk.Label(xalign=0); box.pack_start(status, False, False, 0)
+        scroll = Gtk.ScrolledWindow(); scroll.set_min_content_height(330); box.pack_start(scroll, True, True, 0)
+        listing = Gtk.ListBox(); listing.set_selection_mode(Gtk.SelectionMode.SINGLE); scroll.add(listing)
+        state = {"current": None, "selected": None, "generation": 0}
+        def fetch(requested, query=""):
+            state["generation"] += 1; generation = state["generation"]
+            status.set_text("正在搜索…" if query else "正在读取目录…")
+            listing.foreach(lambda child: listing.remove(child))
+            def worker():
+                try:
+                    if query:
+                        entries = search_remote_files(snapshot, state["current"] or requested, query)
+                        result = (state["current"] or requested, [], entries)
+                    else:
+                        data = list_remote_files(snapshot, requested)
+                        result = (data["current"], data["directories"], data["files"])
+                    error = None
+                except Exception as exc:
+                    result, error = None, str(exc)
+                def finish():
+                    if not dialog.get_visible() or generation != state["generation"]: return False
+                    if error:
+                        status.set_text(error); return False
+                    current, directories, files = result; state["current"] = current; state["selected"] = None
+                    path.set_text(current); dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
+                    for entry in directories:
+                        row = Gtk.ListBoxRow(); row.kind = "directory"; row.remote_path = entry["path"]
+                        label = Gtk.Label(label="📁  " + entry["name"], xalign=0, margin=8); row.add(label); listing.add(row)
+                    for entry in files:
+                        row = Gtk.ListBoxRow(); row.kind = "file"; row.remote_path = entry["path"]
+                        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2); content.set_margin_top(6); content.set_margin_bottom(6); content.set_margin_start(8)
+                        name = Gtk.Label(label="📄  " + entry["name"], xalign=0)
+                        sub = Gtk.Label(label=entry["path"], xalign=0); sub.get_style_context().add_class("dim-label")
+                        content.pack_start(name, False, False, 0); content.pack_start(sub, False, False, 0); row.add(content); listing.add(row)
+                    listing.show_all(); status.set_text((str(len(directories)) + " 个目录，" if not query else "") + str(len(files)) + (" 个匹配文件" if query else " 个文件"))
+                    return False
+                GLib.idle_add(finish)
+            threading.Thread(target=worker, daemon=True).start()
+        listing.connect("row-activated", lambda _list, row: fetch(row.remote_path) if row.kind == "directory" else None)
+        def selected(_list, row):
+            state["selected"] = row.remote_path if row and row.kind == "file" else None
+            dialog.set_response_sensitive(Gtk.ResponseType.OK, bool(state["selected"]))
+        listing.connect("row-selected", selected)
+        go.connect("clicked", lambda *_: fetch(path.get_text().strip() or "~")); path.connect("activate", lambda *_: fetch(path.get_text().strip() or "~"))
+        up.connect("clicked", lambda *_: fetch(os.path.dirname((state["current"] or "/").rstrip("/")) or "/")); home.connect("clicked", lambda *_: fetch("~"))
+        search_timer = {"id": 0}
+        def search_changed(entry):
+            search_timer["id"] += 1; timer = search_timer["id"]
+            def delayed():
+                if timer == search_timer["id"] and state["current"]: fetch(state["current"], entry.get_text().strip())
+                return False
+            GLib.timeout_add(350, delayed)
+        search.connect("search-changed", search_changed)
+        self.scale_layout(dialog); dialog.show_all(); fetch("~")
+        response = dialog.run(); remote_path = state["selected"]; dialog.destroy()
+        if response != Gtk.ResponseType.OK or not remote_path: return
+        chooser = Gtk.FileChooserDialog(title="保存文件", transient_for=self, action=Gtk.FileChooserAction.SAVE)
+        chooser.add_buttons("取消", Gtk.ResponseType.CANCEL, "保存", Gtk.ResponseType.OK); chooser.set_current_name(os.path.basename(remote_path))
+        if chooser.run() != Gtk.ResponseType.OK:
+            chooser.destroy(); return
+        destination = chooser.get_filename(); chooser.destroy()
+        if not destination: return
         def worker():
             try:
                 content = download_file(snapshot, remote_path)

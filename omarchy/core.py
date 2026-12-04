@@ -100,6 +100,96 @@ def upload_file(host, control_path, file_bytes, filename=""):
     return path
 
 
+def list_remote_files(host, requested_path=""):
+    """List immediate child directories and regular files on a local or SSH host."""
+    requested_path = str(requested_path or "~").strip()
+    if "\0" in requested_path:
+        raise ValueError("目录路径无效")
+    script = r'''dir=$1
+case "$dir" in
+    '~') dir=$HOME ;;
+    '~/'*) dir="$HOME/${dir#??}" ;;
+    -*) dir="./$dir" ;;
+esac
+unset CDPATH
+if ! cd -- "$dir" 2>/dev/null || [ ! -r . ] || [ ! -x . ]; then
+    printf '%s\n' '目录不存在或没有读取权限。' >&2
+    exit 2
+fi
+printf '\000RDT_FILE_LIST\000%s\000' "$PWD"
+find . -mindepth 1 -maxdepth 1 -type d -printf 'D\000%f\000'
+find . -mindepth 1 -maxdepth 1 -type f -printf 'F\000%f\000%s\000'
+'''
+    remote = "sh -c " + shlex.quote(script) + " rdt-list " + shlex.quote(requested_path)
+    if host.get("is_local"):
+        argv, env = ["/bin/bash", "-lc", remote], None
+    else:
+        argv = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", ssh_address(host), remote]
+        env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=env, timeout=60, start_new_session=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip() or "读取远端目录失败")
+    raw = result.stdout.decode("utf-8", errors="replace")
+    marker = "\0RDT_FILE_LIST\0"
+    start = raw.find(marker)
+    if start < 0:
+        raise RuntimeError("远端未返回有效目录列表")
+    fields = raw[start + len(marker):].split("\0")
+    current = fields[0]
+    if not current.startswith("/"):
+        raise RuntimeError("远端返回的目录路径无效")
+    prefix = current.rstrip("/") + "/"
+    directories, files = [], []
+    index = 1
+    while index < len(fields):
+        kind = fields[index]
+        index += 1
+        if kind == "D" and index < len(fields):
+            name = fields[index]; index += 1
+            if name:
+                directories.append({"name": name, "path": prefix + name})
+        elif kind == "F" and index + 1 < len(fields):
+            name, raw_size = fields[index:index + 2]; index += 2
+            if name:
+                files.append({"name": name, "path": prefix + name, "size": int(raw_size) if raw_size.isdigit() else 0})
+        else:
+            break
+    directories.sort(key=lambda item: item["name"].casefold())
+    files.sort(key=lambda item: item["name"].casefold())
+    return {"current": current, "directories": directories, "files": files}
+
+
+def search_remote_files(host, root, query, limit=1000):
+    """Recursively find files whose basename contains the requested text."""
+    root = str(root or "").strip()
+    query = str(query or "").strip()
+    if not root.startswith("/") or not query or "\0" in root or "\0" in query:
+        raise ValueError("请输入搜索目录和文件名关键词")
+    script = r'''root=$1
+query=$2
+cd -- "$root" 2>/dev/null || { printf '%s\n' '搜索目录不存在或无法读取。' >&2; exit 2; }
+find "$PWD" -type f -iname "*$query*" -printf '%p\000%s\000' 2>/dev/null | head -z -n "$3"
+'''
+    remote = "sh -c " + shlex.quote(script) + " rdt-search " + shlex.quote(root) + " " + shlex.quote(query) + " " + str(max(1, min(int(limit), 2000)))
+    if host.get("is_local"):
+        argv, env = ["/bin/bash", "-lc", remote], None
+    else:
+        argv = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", ssh_address(host), remote]
+        env = ssh_auth_environment(host, Path(__file__).with_name("askpass.py"))
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=env, timeout=90, start_new_session=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip() or "递归搜索失败")
+    fields = result.stdout.decode("utf-8", errors="replace").split("\0")
+    files = []
+    for index in range(0, len(fields) - 1, 2):
+        path, raw_size = fields[index:index + 2]
+        if path.startswith("/") and path:
+            files.append({"name": os.path.basename(path), "path": path, "size": int(raw_size) if raw_size.isdigit() else 0})
+    return files
+
+
 def download_file(host, remote_path, control_path=None):
     """Download one remote file over the host's existing SSH connection."""
     remote_path = str(remote_path or "").strip()

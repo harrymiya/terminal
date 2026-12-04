@@ -700,6 +700,23 @@
         } catch (error) {
           return emit('browse-result', {error: error.message, request_id: message.request_id});
         }
+      case 'browse-files':
+      case 'search-files':
+        try {
+          await queue;
+          const result = await web(message.action, {host_id: canonical(message.host.id), path: message.path, query: message.query || ''});
+          return emit('remote-files-result', {...result, request_id: message.request_id});
+        } catch (error) {
+          return emit('remote-files-result', {error: error.message, request_id: message.request_id});
+        }
+      case 'download-remote-file':
+        try {
+          await queue;
+          const result = await web('download', {host_id: canonical(message.host.id), path: message.path});
+          return emit('remote-file-download-result', {...result, request_id: message.request_id});
+        } catch (error) {
+          return emit('remote-file-download-result', {error: error.message, request_id: message.request_id});
+        }
       case 'upload-file':
       case 'upload-image':
         return sendFile(message);
@@ -720,33 +737,6 @@
   };
   bridge.browser = true;
   (window.chrome ||= {}).webview = bridge;
-
-  $('download-file').addEventListener('click', async () => {
-    const host = config?.hosts?.find(item => item.id === canonical(config.current_host_id)) || config?.hosts?.[0];
-    if (!host) return status('请先选择主机');
-    const path = window.prompt('远端文件绝对路径（最大 20 MB）');
-    if (!path) return;
-    const button = $('download-file');
-    button.disabled = true;
-    try {
-      status('正在下载远端文件…');
-      const result = await web('download', {host_id: canonical(host.id), path: path.trim()});
-      const raw = atob(result.data);
-      const bytes = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([bytes], {type: 'application/octet-stream'}));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = result.file_name || 'download';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      status(`已下载 ${result.file_name}（${result.size} 字节）`);
-    } catch (error) {
-      status('下载失败：' + error.message);
-    } finally {
-      button.disabled = false;
-    }
-  });
 
   $('web-login').addEventListener('cancel', event => event.preventDefault());
   $('web-login-form').addEventListener('submit', async event => {

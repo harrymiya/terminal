@@ -21,6 +21,7 @@
             <span id="connection-status" class="status-dot" title="就绪"></span>
             <button id="edit-mode" class="button quiet" title="管理主机、开发者和工作区">编辑</button>
             <button id="sync-now" class="icon-button" title="立即同步主机、开发者、工作区和会话">↻</button>
+            <button id="download-file" class="button quiet" title="浏览并下载当前主机文件">下载</button>
             <button id="operation-logs" class="button quiet" title="查看操作日志并一键重回现场">历史</button>
             <button id="settings" class="icon-button" title="系统设置">⚙</button>
           </div>
@@ -196,6 +197,16 @@
         <button class="button" type="button" data-close-dialog>取消</button>
         <button id="browse-select" class="button primary" type="button" disabled>选择当前目录</button>
       </div>
+    </form>
+  </dialog>
+  <dialog id="download-dialog" class="dialog" aria-labelledby="download-title">
+    <form method="dialog" id="download-form">
+      <div class="dialog-heading"><h2 id="download-title">下载文件</h2><button class="icon-button" type="button" data-close-dialog aria-label="关闭">×</button></div>
+      <div id="download-host" class="muted small"></div>
+      <div class="browse-toolbar"><button id="download-up" class="button" type="button">上一级</button><button id="download-home" class="button" type="button">主目录</button><input id="download-path" class="input" value="~" aria-label="远端目录路径"><button id="download-go" class="button" type="button">打开</button></div>
+      <input id="download-search" class="input" placeholder="递归搜索文件名" aria-label="递归搜索文件名">
+      <div id="download-status" class="muted small" role="status"></div><div id="download-list" class="form-fields browse-list download-list"></div>
+      <div class="dialog-actions"><button class="button" type="button" data-close-dialog>取消</button><button id="download-selected" class="button primary" type="button" disabled>下载选中文件</button></div>
     </form>
   </dialog>
 </body>

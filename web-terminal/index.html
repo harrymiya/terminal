@@ -205,5 +205,10 @@
       <div class="dialog-actions"><button class="button primary" type="submit">登录</button></div>
     </form>
   </dialog>
+  <dialog id="download-dialog" class="dialog" aria-labelledby="download-title">
+    <form method="dialog" id="download-form"><div class="dialog-heading"><h2 id="download-title">下载文件</h2><button class="icon-button" type="button" data-close-dialog aria-label="关闭">×</button></div><div id="download-host" class="muted small"></div>
+      <div class="browse-toolbar"><button id="download-up" class="button" type="button">上一级</button><button id="download-home" class="button" type="button">主目录</button><input id="download-path" class="input" value="~" aria-label="远端目录路径"><button id="download-go" class="button" type="button">打开</button></div><input id="download-search" class="input" placeholder="递归搜索文件名" aria-label="递归搜索文件名"><div id="download-status" class="muted small" role="status"></div><div id="download-list" class="form-fields browse-list download-list"></div><div class="dialog-actions"><button class="button" type="button" data-close-dialog>取消</button><button id="download-selected" class="button primary" type="button" disabled>下载选中文件</button></div>
+    </form>
+  </dialog>
 </body>
 </html>
