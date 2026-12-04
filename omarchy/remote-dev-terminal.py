@@ -16,6 +16,10 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from functools import lru_cache
+# Prefer GTK's native Wayland renderer in Omarchy sessions to avoid XWayland
+# scaling the whole UI as a bitmap on fractional-scale displays.
+if os.environ.get("WAYLAND_DISPLAY"):
+    os.environ["GDK_BACKEND"] = "wayland,x11"
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
@@ -28,12 +32,6 @@ from version import VERSION
 from host_metrics import metrics_key, read_host_metrics
 from mcp_server import EmbeddedMCPServer
 from jarvis import JarvisPanel
-
-
-def upload_icon_image():
-    icon_theme = Gtk.IconTheme.get_default()
-    icon_theme.append_search_path(str(Path(__file__).resolve().parent / "icons" / "hicolor"))
-    return Gtk.Image.new_from_icon_name("rdt-upload-symbolic", Gtk.IconSize.MENU)
 
 
 @lru_cache(maxsize=1)
@@ -1586,7 +1584,7 @@ class App(Gtk.Window):
         self.tab_header_actions.pack_start(self.tab_header_quota_box, False, False, 0)
 
         self.tab_header_image_button = Gtk.Button()
-        self.tab_header_image_button.set_image(upload_icon_image())
+        self.tab_header_image_button.set_image(Gtk.Image.new_from_icon_name("go-up-symbolic", Gtk.IconSize.MENU))
         self.tab_header_image_button.set_relief(Gtk.ReliefStyle.NONE)
         self.tab_header_image_button.get_style_context().add_class("session-header-action")
         self.tab_header_image_button.set_tooltip_text("上传图片或文件并发送给此终端的 Agent")
