@@ -1,0 +1,37 @@
+[
+  {
+    "name": "yes-default",
+    "screen": "Run the requested command?\n[Y/n]",
+    "signature": "Run the requested command?\n[Y/n]"
+  },
+  {
+    "name": "explicit-affirmative-selection",
+    "screen": "Do you want to run this command?\n> 1. Yes, proceed\n  2. No",
+    "signature": "Do you want to run this command?\n> 1. Yes, proceed"
+  },
+  {
+    "name": "explicit-negative-selection-is-rejected",
+    "screen": "Proceed with changes?\n  1. Yes, continue\n> 2. No, cancel",
+    "signature": null
+  },
+  {
+    "name": "enter-prompt",
+    "screen": "All checks passed. Press Enter to continue.",
+    "signature": "All checks passed. Press Enter to continue."
+  },
+  {
+    "name": "wrapped-approval-default",
+    "screen": "Do you want to run this command?\n> 1. Yes, proceed\n  2. No\nPress Enter to confirm or Esc to cancel",
+    "signature": "Do you want to run this command?\n> 1. Yes, proceed"
+  },
+  {
+    "name": "spinner-and-time-normalization",
+    "screen": "10:24:51 ⠋\nContinue? [Y/n]",
+    "signature": "Continue? [Y/n]"
+  },
+  {
+    "name": "no-prompt",
+    "screen": "Thinking through the change...",
+    "signature": null
+  }
+]
