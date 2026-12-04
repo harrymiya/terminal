@@ -7,6 +7,10 @@ bin_dir="$HOME/.local/bin"
 icon_dir="$data_dir/icons/hicolor/scalable/apps"
 mkdir -p "$install_dir" "$data_dir/applications" "$bin_dir" "$icon_dir"
 install -m 644 "$source_dir/remote-dev-terminal.svg" "$install_dir/remote-dev-terminal.svg"
+if [ -d "$source_dir/icons/hicolor" ]; then
+    mkdir -p "$install_dir/icons"
+    cp -a "$source_dir/icons/hicolor" "$install_dir/icons/"
+fi
 agent_icons="$source_dir/../assets/agent-icons"
 if [ -d "$agent_icons" ]; then
     mkdir -p "$install_dir/agent-icons"

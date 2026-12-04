@@ -30,13 +30,10 @@ from mcp_server import EmbeddedMCPServer
 from jarvis import JarvisPanel
 
 
-@lru_cache(maxsize=1)
-def upload_icon_pixbuf():
-    svg = b'''<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="#f1f5f9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13V3m0 0L6 7m4-4 4 4M3 12v5h14v-5"/></svg>'''
-    loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
-    loader.write(svg)
-    loader.close()
-    return loader.get_pixbuf()
+def upload_icon_image():
+    icon_theme = Gtk.IconTheme.get_default()
+    icon_theme.append_search_path(str(Path(__file__).resolve().parent / "icons" / "hicolor"))
+    return Gtk.Image.new_from_icon_name("rdt-upload-symbolic", Gtk.IconSize.MENU)
 
 
 @lru_cache(maxsize=1)
@@ -1589,7 +1586,7 @@ class App(Gtk.Window):
         self.tab_header_actions.pack_start(self.tab_header_quota_box, False, False, 0)
 
         self.tab_header_image_button = Gtk.Button()
-        self.tab_header_image_button.set_image(Gtk.Image.new_from_pixbuf(upload_icon_pixbuf()))
+        self.tab_header_image_button.set_image(upload_icon_image())
         self.tab_header_image_button.set_relief(Gtk.ReliefStyle.NONE)
         self.tab_header_image_button.get_style_context().add_class("session-header-action")
         self.tab_header_image_button.set_tooltip_text("上传图片或文件并发送给此终端的 Agent")
