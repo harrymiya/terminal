@@ -1,0 +1,8 @@
+{
+  "modelVersion": "5.0.1",
+  "name": "remote-dev-terminal-harmony",
+  "version": "1.0.0",
+  "description": "Native HarmonyOS client for Remote Dev Terminal",
+  "dependencies": {},
+  "devDependencies": {}
+}

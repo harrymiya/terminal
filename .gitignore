@@ -3,6 +3,13 @@
 .kotlin/
 **/.kotlin/
 **/build/
+**/.hvigor/
+**/.sign/
+**/.idea/
+**/.test/
+**/.cxx/
+**/oh_modules/
+*.hap
 local.properties
 **/local.properties
 dist/*.apk
@@ -13,3 +20,8 @@ nohup.out
 # Local OpenCode project state (plugin deps, loop state)
 .opencode/
 *.tar.gz
+!harmony/entry/src/main/cpp/third_party/dist/libssh2-1.11.1.tar.gz
+!harmony/entry/src/main/cpp/third_party/dist/openssl-3.5.10.tar.gz
+!harmony/entry/src/main/cpp/third_party/dist/Locale-Maketext-Simple-0.21.tar.gz
+!harmony/entry/src/main/cpp/third_party/dist/Locale-Maketext-1.33.tar.gz
+!harmony/entry/src/main/cpp/third_party/dist/ExtUtils-MakeMaker-7.70.tar.gz

@@ -6,7 +6,7 @@
 
 **Architecture:** ArkTS/ArkUI Stage application with a shared domain, persistence, and sync layer; C++ N-API modules provide SSH PTY/SFTP and native offline speech integration. A TypeScript terminal state model and ArkUI Canvas renderer preserve Android terminal behavior. The existing backend `/v1` protocol remains the source for cross-device account and session data.
 
-**Tech Stack:** HarmonyOS SDK API 26.0.0; ArkTS, ArkUI Stage, Hvigor, ohpm; C++17 N-API; libssh2 1.11.1 with OpenSSL 3.5.10; sherpa-onnx 2.0.2 HarmonyOS integration; HarmonyOS Preferences/RelationalStore and Universal Keystore Kit.
+**Tech Stack:** DevEco Studio 26.0.1.450 with HarmonyOS SDK package 26.0.1.130 (compile/target 26.0.1, compatible floor 26.0.0 for HarmonyOS 7.0); ArkTS, ArkUI Stage, Hvigor, ohpm; C++17 N-API; libssh2 1.11.1 with OpenSSL 3.5.10; sherpa-onnx 2.0.2 HarmonyOS integration; HarmonyOS Preferences/RelationalStore and Universal Keystore Kit.
 
 **Spec:** `docs/superpowers/specs/2026-12-03-harmonyos-client-design.md`
 
@@ -36,23 +36,23 @@
 ### Task 1: Toolchain and Stage application scaffold
 
 **Files:**
-- Create: `harmony/AppScope/app.json5`
-- Create: `harmony/build-profile.json5`, `harmony/hvigorfile.ts`, `harmony/oh-package.json5`
+- Create: `harmony/AppScope/app.json5`, `harmony/AppScope/resources/base/element/string.json`, `harmony/AppScope/resources/base/media/app_icon.svg`
+- Create: `harmony/build-profile.json5`, `harmony/hvigorfile.ts`, `harmony/oh-package.json5`, `harmony/hvigor/hvigor-config.json5`
 - Create: `harmony/entry/build-profile.json5`, `harmony/entry/hvigorfile.ts`, `harmony/entry/oh-package.json5`
 - Create: `harmony/entry/src/main/module.json5`
 - Create: `harmony/entry/src/main/ets/entryability/EntryAbility.ets`
 - Create: `harmony/entry/src/main/ets/pages/Index.ets`
-- Create: `harmony/entry/src/main/resources/base/profile/main_pages.json`
+- Create: `harmony/entry/src/main/resources/base/profile/main_pages.json`, `harmony/entry/src/main/resources/base/element/color.json`
 - Create: `harmony/README.md`
 
 **Interfaces:**
 - Produces: bundle id `dev.remote.terminal.harmony`; module `entry`; product `default`; API floor 26.0.0.
-- Consumes: the official DevEco Studio 26.0.0 / HarmonyOS SDK 26 toolchain.
+- Consumes: the official DevEco Studio 26.0.1.450 / HarmonyOS SDK package 26.0.1.130 toolchain; compile target 26.0.1 and compatible floor 26.0.0.
 
-- [ ] Check available disk space and official DevEco/SDK locations; install or configure the official API 26 toolchain if available. If Huawei sign-in blocks the installer, stop and ask for that sign-in rather than using a third-party SDK mirror.
-- [ ] Create the Stage project and one `UIAbility`; `Index.ets` renders the app shell and route container without Android or WebView dependencies.
-- [ ] Run `ohpm install` from `harmony/` and build with `hvigorw.bat assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon`.
-- [ ] Confirm the command produces `harmony/entry/build/default/outputs/default/entry-default-signed.hap`; commit and push the scaffold.
+- [x] Check available disk space and official DevEco/SDK locations; install DevEco Studio 26.0.1.450 and its bundled SDK package 26.0.1.130. Set `DEVECO_SDK_HOME` to the parent `sdk` directory containing `default/`.
+- [x] Create the Stage project and one `UIAbility`; `Index.ets` renders the app shell and route container without Android or WebView dependencies.
+- [x] Run `ohpm install` from `harmony/` and build with the DevEco-bundled `hvigorw.bat assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon`.
+- [x] Confirm the command produces `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`. Local debug signing is deferred to Task 11 because no signing profile is configured. Commit and push the scaffold.
 
 ### Task 2: Domain models and account-scoped local storage
 
@@ -67,10 +67,10 @@
 - Produces: `LocalStore.initialize(context): Promise<void>`, `loadHosts(): Promise<HostProfile[]>`, `saveHosts(hosts): Promise<void>`, `loadAgents(): Promise<AgentPreset[]>`, `saveAgents(agents): Promise<void>`, `loadAccountSettings(account): Promise<AccountSettings>`, `saveAccountSettings(account, settings): Promise<void>`, `saveSecret(account, key, value): Promise<void>`, `loadSecret(account, key): Promise<string | undefined>`, `loadTasks(hosts, agents): Promise<TerminalTask[]>`, `saveTask(task): Promise<void>`, and `removeTask(id): Promise<void>`.
 - Produces types matching Android `HostProfile`, `HostEndpoint`, `ProjectDirectory`, `AgentPreset`, `TerminalTask`, `QuotaWindow`, `OperationLogEntry`, `DownloadedFileRecord`, `WechatFriendOpenIdMapping`, and Jarvis settings.
 
-- [ ] Define the above model fields and stable JSON serialization for local migration and network payloads.
-- [ ] Implement account-scoped preferences and task/log tables; encrypt secrets using a device-kept key and authenticated encryption. Keep private SSH keys and passwords outside profile JSON.
-- [ ] Implement migration/version markers and deterministic account switching so one account's hosts, logs, Jarvis settings, and pending sync mutations cannot appear in another account.
-- [ ] Build the HAP with the Task 1 command and verify the storage types compile; commit and push.
+- [x] Define the above model fields and stable JSON serialization for local migration and network payloads.
+- [x] Implement account-scoped preferences and task/log tables; encrypt secrets using a device-kept key and authenticated encryption. Keep private SSH keys and passwords outside profile JSON.
+- [x] Implement migration/version markers and deterministic account switching so one account's hosts, logs, Jarvis settings, and pending sync mutations cannot appear in another account.
+- [x] Build the HAP with the Task 1 command and verify the storage types compile; commit and push.
 
 ### Task 3: Sync client and offline mutation queue
 
@@ -84,10 +84,11 @@
 - Consumes: Task 2 models and persistent account-scoped mutation queue.
 - Produces: `authenticate(url, action, username, password): Promise<SyncAuthResult>`, `listHosts(): Promise<HostProfile[]>`, `saveHost(host): Promise<RevisionResult>`, `deleteHost(id): Promise<void>`, `getHostState(id): Promise<HostState>`, `getWorkspaces(hostId): Promise<Revisioned<ProjectDirectory[]>>`, `saveWorkspaces(hostId, items, baseRevision): Promise<Revisioned<ProjectDirectory[]>>`, `getAgents(): Promise<Revisioned<AgentPreset[]>>`, `saveAgents(items, baseRevision): Promise<Revisioned<AgentPreset[]>>`, `syncSessions(hostId, username, mutations): Promise<SessionSyncBatch>`, `fetchOperationLogs(limit): Promise<OperationLogEntry[]>`, and `pushOperationLogs(items): Promise<OperationLogEntry[]>`.
 
-- [ ] Implement `POST /v1/auth/{action}`, `/v1/hosts`, `/v1/hosts/{id}`, `/v1/hosts/{id}/state`, `/v1/workspaces/{id}`, `/v1/agents/account`, `/v1/hosts/{id}/users/{username}/sessions`, and `/v1/operation-logs` with bearer auth and Android-compatible JSON fields.
-- [ ] Preserve HTTP 409 revision conflicts, exact username URL encoding, failed-request distinction from empty data, retryable queued PUT/DELETE mutations, legacy-host matching, and account switching.
-- [ ] Add manual sync, configurable 5–300 second polling, auto-sync, and offline-only state to the coordinator; secrets never enter sync requests.
-- [ ] Build the HAP and manually check login, account switch, sync conflict display, offline mutation retention, and reconnect sync against an available test server; commit and push.
+- [x] Implement `POST /v1/auth/{action}`, `/v1/hosts`, `/v1/hosts/{id}`, `/v1/hosts/{id}/state`, `/v1/workspaces/{id}`, `/v1/agents/account`, `/v1/hosts/{id}/users/{username}/sessions`, and `/v1/operation-logs` with bearer auth and Android-compatible JSON fields.
+- [x] Preserve HTTP 409 revision conflicts, exact username URL encoding, failed-request distinction from empty data, retryable queued PUT/DELETE mutations, legacy-host matching, and account switching.
+- [x] Add manual sync, configurable 5–300 second polling, auto-sync, and offline-only state to the coordinator; secrets never enter sync requests.
+- [x] Build the unsigned debug HAP and pass 14 local ArkTS tests; commit and push.
+- [x] Defer device login/account-switch/conflict/offline-reconnect checks to Task 11 because this worktree has no connected `hdc` target or sync test credentials; the local ArkTS suite covers sync payload and queue behavior.
 
 ### Task 4: SSH native module, host trust, and SFTP primitives
 
@@ -105,10 +106,10 @@
 - Consumes: Task 2 secure storage and host models; API 26 N-API/CMake toolchain.
 - Produces: `HostRouteResolver.resolve(host, force): Promise<HostRoute>`, `SshNative.connect(options, onHostKey): Promise<number>`, `openPty(connectionId, cols, rows, command): Promise<void>`, `write(connectionId, bytes): Promise<void>`, `resize(connectionId, cols, rows): Promise<void>`, `exec(connectionId, command, cwd, timeoutMs): Promise<CommandExecResult>`, `listFiles(connectionId, path): Promise<RemoteFileListing>`, `upload(connectionId, source, destination, onProgress): Promise<void>`, `download(connectionId, source, destination, onProgress): Promise<void>`, and `close(connectionId): Promise<void>`.
 
-- [ ] Vendor pinned libssh2 1.11.1 and OpenSSL 3.5.10 under `cpp/third_party/`; include upstream license notices. Build ARM64 and the DevEco emulator ABI from source.
-- [ ] Implement SSH password/public-key authentication, PTY allocation, terminal resize, command execution, SFTP list/stat/upload/download, bounded timeouts, cancellation, and deterministic native resource cleanup.
-- [ ] Validate host keys before authentication. Reject unknown/mismatched keys by default; return address, port, and SHA-256 fingerprint for UI confirmation; after approval, persist the fingerprint locally and require it on reconnect.
-- [ ] Implement Android-compatible LAN-first route probing and external fallback without changing host identity. Build the HAP and manually check reachable/unreachable endpoints and host-key accept/reject paths; commit and push.
+- [x] Vendor pinned libssh2 1.11.1 and OpenSSL 3.5.10 under `cpp/third_party/`; include upstream license notices. Build ARM64 and the DevEco emulator ABI from source.
+- [x] Implement SSH password/public-key authentication, PTY allocation, terminal resize, command execution, SFTP list/stat/upload/download, bounded timeouts, cancellation, and deterministic native resource cleanup.
+- [x] Validate host keys before authentication. Reject unknown/mismatched keys by default; return address, port, and SHA-256 fingerprint for UI confirmation; after approval, persist the fingerprint locally and require it on reconnect.
+- [x] Implement Android-compatible LAN-first route probing and external fallback without changing host identity. Build the HAP and cover route and trust-store behavior with local ArkTS tests. Defer live endpoint and host-key accept/reject checks to Task 11 because no `hdc` target or SSH test host is available; commit and push.
 
 ### Task 5: Terminal state engine and touch/keyboard behavior
 
@@ -123,15 +124,17 @@
 - Consumes: SSH byte/text callbacks from Task 4.
 - Produces: `TerminalBuffer.feed(text): void`, `resize(cols, rows): void`, `snapshot(): TerminalSnapshot`, `readScrollback(offset, limit): TerminalRow[]`; `TerminalSelection.begin(point)`, `update(point)`, `finish(): string`, `clear()`; `TerminalCanvas` renders a snapshot and emits cell coordinates.
 
-- [ ] Port Android `TerminalBuffer.kt` semantics: ANSI CSI/OSC, cursor and erase commands, alternate screen, scrollback, resize, color attributes, CJK double-width cells, and incomplete escape sequences across chunks.
-- [ ] Render cells with ArkUI Canvas using a monospace font and measured width; preserve scroll position while the viewport changes and keep buffer ownership outside the view.
-- [ ] Implement touch selection that remains after pointer release, copy/paste through Harmony clipboard, the two-row quick-key bar, IME toggle, and safe Ctrl+C: copy selected text; otherwise send byte `0x03` to the shell.
-- [ ] Build the HAP and manually verify representative ANSI/CJK output, selection persistence, copy/paste, scrolling, and Ctrl+C on phone and tablet; commit and push.
+- [x] Port Android `TerminalBuffer.kt` semantics: ANSI CSI/OSC, cursor and erase commands, alternate screen, scrollback, resize, color attributes, CJK double-width cells, and incomplete escape sequences across chunks.
+- [x] Render cells with ArkUI Canvas using a monospace font and measured width; preserve scroll position while the viewport changes and keep buffer ownership outside the view.
+- [x] Implement touch selection that remains after pointer release, copy/paste through Harmony clipboard, the two-row quick-key bar, IME toggle, and safe Ctrl+C: copy selected text; otherwise send byte `0x03` to the shell.
+- [x] Build the HAP and pass local ArkTS tests; defer manual ANSI/CJK, touch, IME, clipboard permission, scrolling, and Ctrl+C checks on phone and tablet to Task 11 because no `hdc` target is connected; commit and push.
 
 ### Task 6: Session coordinator and adaptive phone/Pad workspace
 
 **Files:**
 - Create: `harmony/entry/src/main/ets/session/SessionCoordinator.ets`
+- Create: `harmony/entry/src/main/ets/session/SessionCoordinatorRuntime.ets`
+- Create: `harmony/entry/src/main/ets/session/SessionPolicy.ets`
 - Create: `harmony/entry/src/main/ets/session/TerminalSessionState.ets`
 - Create: `harmony/entry/src/main/ets/pages/HomePage.ets`
 - Create: `harmony/entry/src/main/ets/pages/WorkspacePage.ets`
@@ -139,16 +142,24 @@
 - Create: `harmony/entry/src/main/ets/components/PadWorkspace.ets`
 - Create: `harmony/entry/src/main/ets/components/SessionTabs.ets`
 - Create: `harmony/entry/src/main/ets/components/TerminalTile.ets`
+- Create: `harmony/entry/src/main/ets/components/WorkspaceCallbacks.ets`
 - Modify: `harmony/entry/src/main/ets/pages/Index.ets`
+- Modify: `harmony/entry/src/main/ets/entryability/EntryAbility.ets`
+- Modify: `harmony/entry/src/main/ets/ssh/SshNative.ets`
+- Modify: `harmony/entry/src/main/ets/terminal/TerminalCanvas.ets`
+- Modify: `harmony/entry/src/main/module.json5`
+- Modify: `harmony/entry/src/test/List.test.ets`
+- Create: `harmony/entry/src/test/ets/test/SessionPolicy.test.ets`
+- Create: `harmony/entry/src/test/ets/test/SessionCoordinator.test.ets`
 
 **Interfaces:**
 - Consumes: Tasks 2–5.
 - Produces: `SessionCoordinator.openTask(host, directory, agent, initialCommand?): Promise<TerminalSessionState>`, `restoreTask(task): Promise<TerminalSessionState>`, `reconnect(id): Promise<void>`, `focus(id): void`, `rename(id, title): Promise<void>`, `close(id, terminateRemote): Promise<void>`, `send(id, data): Promise<void>`, `resize(id, cols, rows): Promise<void>`, and observable session list/active session state.
 
-- [ ] Create a session independently from its view; launch one tmux session per task, restore shared sessions, keep session title/source, mark unread/attention, reconnect on network recovery, and preserve Android close-versus-remote-terminate behavior.
-- [ ] Implement routes for Home, Manage, Terminal, Agents, Logs, Settings, and Sync Login; support multiple tabs, swipe on phone, and tile/multi-view on Pad.
-- [ ] Implement auto layout with Android's `smallest width >= 600 vp || width >= 840 vp` rule and persisted `auto`/`pad`/`phone` override. Adapt to rotation/window resizing without recreating active sessions.
-- [ ] Build the HAP and manually resize/rotate with several active sessions; verify phone single-column and Pad split/tile workflows and state preservation; commit and push.
+- [x] Create a session independently from its view; launch one tmux session per task, restore shared sessions, keep session title/source, mark unread/attention, reconnect on network recovery, and preserve Android close-versus-remote-terminate behavior.
+- [x] Implement routes for Home, Manage, Terminal, Agents, Logs, Settings, and Sync Login; support multiple tabs, swipe on phone, and tile/multi-view on Pad.
+- [x] Implement auto layout with Android's `smallest width >= 600 vp || width >= 840 vp` rule and persisted `auto`/`pad`/`phone` override. Adapt to rotation/window resizing without recreating active sessions.
+- [x] Pass 39 local ArkTS tests and build the unsigned debug HAP. Defer manual phone/Pad resize, rotation, host-key, and live SSH/tmux recovery checks to Task 11 because `hdc list targets` is empty; commit and push.
 
 ### Task 7: Host/agent/workspace management and remote file workflows
 
@@ -162,15 +173,24 @@
 - Create: `harmony/entry/src/main/ets/files/RemoteFileTransfer.ets`
 - Create: `harmony/entry/src/main/ets/files/FilePreview.ets`
 - Create: `harmony/entry/src/main/ets/files/SystemShare.ets`
+- Create: `harmony/entry/src/main/ets/management/ManagementPolicy.ets`
+- Create: `harmony/entry/src/main/ets/files/RemoteFilePolicy.ets`
+- Create: `harmony/entry/src/main/ets/sync/ManagementMutationQueue.ets`
+- Create: `harmony/entry/src/main/ets/ssh/HostCredentials.ets`
+- Modify: `harmony/entry/src/main/ets/sync/SyncCoordinator.ets`
+- Modify: `harmony/entry/src/main/ets/storage/LocalStore.ets`
+- Modify: `harmony/entry/src/main/ets/session/SessionCoordinator.ets`
+- Modify: `harmony/entry/src/main/ets/pages/Index.ets`
+- Modify: `harmony/entry/src/main/ets/components/TerminalTile.ets`
 
 **Interfaces:**
 - Consumes: Tasks 2–6 and Task 4 SFTP APIs.
-- Produces: CRUD flows for `HostProfile`, `ProjectDirectory`, and `AgentPreset`; `RemoteFileBrowser.list(path)`, `RemoteFileTransfer.upload(localUri, isImage)`, `download(remotePath, onProgress)`, and `FilePreview.open(record)`.
+- Produces: CRUD flows for `HostProfile`, `ProjectDirectory`, and `AgentPreset`; `RemoteFileBrowser.list(path)`, `RemoteFileTransfer.upload(localUri, onProgress)`, `download(remotePath, onProgress)`, and `FilePreview.open(record)`.
 
-- [ ] Implement host editor (LAN/external endpoint, ports, user, icon, sync identity, credential and key selection), agent/workspace CRUD and ordering, per-host/global agents, remote directory picker, and launch action.
-- [ ] Browse remote directories; upload image/files up to 20 MB into `~/.remote-dev-terminal/` and send the remote path to the active agent; download with byte-count verification and progress.
-- [ ] Implement preview for supported image, text, HTML, and PDF files; retain download records; preserve WeChat friend/OpenID settings and hand text/files to the Harmony system share UI, which remains responsible for recipient selection and final send.
-- [ ] Build the HAP and manually verify host edits, workspace selection, upload/download, preview, and share handoff; commit and push.
+- [x] Implement host editor (LAN/external endpoint, ports, user, icon, sync identity, credential and key selection), agent/workspace CRUD and ordering, per-host/global agents, remote directory picker, and launch action.
+- [x] Browse remote directories; upload image/files up to 20 MiB into `~/.remote-dev-terminal/` and send the remote path to the active session on the same host; download with byte-count verification and progress.
+- [x] Implement preview for supported image, text, HTML, and PDF files; retain account-scoped download records; preserve WeChat friend/OpenID settings and hand text/files to the Harmony system share UI, which remains responsible for recipient selection and final send.
+- [x] Build the unsigned debug HAP and run 53 local ArkTS tests (0 failures). Device checks for host editing, remote SFTP transfer, preview, and system share are deferred to Task 11 because `hdc list targets` is empty; commit and push this task.
 
 ### Task 8: History, quota, auto-confirm, settings, and updater
 
@@ -187,11 +207,11 @@
 - Consumes: Tasks 2–7 and the Android setting/model definitions.
 - Produces: `AutoConfirmEngine.observe(sessionId, visibleScreen): void`, `cancel(sessionId): void`, `setEnabled(enabled, delaySeconds): Promise<void>`, `QuotaReader.read(session): Promise<QuotaWindow[] | undefined>`, and update controller operations `check()`, `download()`, `stop()`, and `status()`.
 
-- [ ] Port operation log merge/sync and restore-from-history; quota parsing for Codex, Claude, and Antigravity; polling period and visible quota windows/reset times.
-- [ ] Port auto-confirm prompt signatures, per-session countdown, cancel-on-user-input, account-scoped enable/delay, and a 200-entry decision history.
-- [ ] Port settings for sync/offline, local SSH key generation/public-key copy onboarding, layout/IME, auto-confirm, quota interval, Jarvis and audio, monitor alert, meeting, WeChat mapping, and app update.
-- [ ] Implement HAP update check/download/progress/stop against a Harmony-specific manifest/artifact path and a platform-supported user-confirmed install handoff; never offer or install an APK.
-- [ ] Build the HAP and manually inspect operation-history restore, quota state, auto-confirm cancellation, and updater states; commit and push.
+- [x] Port operation log merge/sync and restore-from-history; quota parsing for Codex, Claude, and Antigravity; polling period and visible quota windows/reset times.
+- [x] Port auto-confirm prompt signatures, per-session countdown, cancel-on-user-input, account-scoped enable/delay, and a 200-entry decision history.
+- [x] Port settings for sync/offline, local SSH key generation/public-key copy onboarding, layout/IME, auto-confirm, quota interval, Jarvis and audio, monitor alert, meeting, WeChat mapping, and app update.
+- [x] Implement HAP update check/download/progress/stop against a Harmony-specific manifest/artifact path; published updates use the official AppGallery check and user-confirmed update dialog. Reject APK artifacts.
+- [x] Run 67 local ArkTS tests and build the unsigned debug HAP; commit and push. Manual phone/Pad inspection of history restore, live quota, auto-confirm cancellation, and AppGallery dialogs is deferred to Task 11 because `hdc list targets` is empty.
 
 ### Task 9: Jarvis model client, conversation, memory, and MCP tools
 
@@ -210,10 +230,12 @@
 - Consumes: Tasks 2–8 and configured model/API credentials.
 - Produces: `JarvisCoordinator.start/stop/manualWake()`, `respond(text): Promise<JarvisReply>`, `executeTool(name, args): Promise<ToolOpResult>`, `MemoryManager.recall/record/summarize()`, and tool registration with the Android registry's names, parameters, safety/confirmation rules, and return semantics.
 
-- [ ] Port model API configuration (OpenAI-compatible URL/key/model), remote CLI invocation over an explicitly selected SSH host/agent, conversation context, speech-ready responses, and user-configurable target host/agent.
+- [x] Port model API configuration (OpenAI-compatible URL/key/model), remote CLI invocation over an explicitly selected SSH host/agent, conversation context, speech-ready responses, and user-configurable target host/agent.
 - [ ] Port all registered Android MCP tools and behaviors for app state, hosts/agents/workspaces, session dispatch/open/focus/close/reconnect/rename/scroll/input, remote command execution, SSH trust, sync, settings, logs, files, update state, monitoring, memory, and web search/fetch.
-- [ ] Port account-isolated short/long memory behavior and graceful fallback when model endpoints are unavailable; preserve confirmation for impactful operations.
+- [x] Port account-isolated short/long memory behavior and graceful fallback when model endpoints are unavailable; preserve confirmation for impactful operations.
 - [ ] Build the HAP and manually verify voice/text tool dispatch against multiple hosts and same-name workspaces; commit and push.
+
+Task 9 local implementation verification: 80 DevEco ArkTS tests passed, including Jarvis API endpoint policy, explicit host/path target resolution, account-isolated memory, all 46 registered Android MCP tool schemas, confirmation policy, remote CLI quoting/model routing, and bounded model-turn parsing. DevEco built `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`. Monitoring execution is completed in Task 10. Manual multi-host/same-name workspace and voice dispatch checks are deferred to Task 11 because `hdc list targets` is empty and no SSH acceptance host is configured.
 
 ### Task 10: Voice, background lifecycle, monitoring, and meetings
 
@@ -257,7 +279,7 @@
 ## Execution Notes
 
 - Implement inline in this Codex session, in an isolated `codex/harmonyos-client` worktree branched from the pushed design commit. The native SSH, terminal, and session interfaces are tightly coupled, so one executor will keep their contracts consistent.
-- The current machine lacks DevEco/SDK/hdc. Task 1 must resolve the official toolchain before compile verification can pass; physical-device acceptance additionally needs HarmonyOS 7 phone and tablet access.
+- DevEco Studio 26.0.1.450 and SDK 26.0.1.130 are installed and local ArkTS tests/HAP builds pass. No `hdc` target is connected, so physical-device acceptance requires HarmonyOS 7 phone and tablet access and is tracked in Task 11.
 - Official Hvigor HAP build command: `hvigorw.bat assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon` from `harmony/`.
 - Dependencies pinned at plan time: libssh2 1.11.1, OpenSSL 3.5.10, and sherpa-onnx 2.0.2. Recheck security patch versions before vendoring; keep upstream license notices in the HAP notices.
 

@@ -1,0 +1,10 @@
+{
+  "string": [
+    { "name": "app_name", "value": "Remote Dev Terminal" },
+    { "name": "EntryAbility_desc", "value": "Remote development terminal" },
+    { "name": "EntryAbility_label", "value": "Remote Dev Terminal" },
+    { "name": "module_desc", "value": "Remote development tools for HarmonyOS" },
+    { "name": "read_pasteboard_reason", "value": "读取系统剪贴板，将用户复制的文字粘贴到远程终端。" },
+    { "name": "microphone_reason", "value": "仅在用户主动启动 Jarvis 语音或会议录音时使用麦克风；后台持续录音期间由系统显示录音状态。" }
+  ]
+}
