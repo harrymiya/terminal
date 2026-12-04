@@ -114,10 +114,10 @@ function agentExecutable(command) {
 }
 function supportsQuota(command) { return ['codex','codex2','codx','agy','agy2'].includes(agentExecutable(command)); }
 function makeId() { return crypto.randomUUID().replaceAll('-', ''); }
-function currentTheme() { return THEMES[config.theme] || THEMES.cyberpunk; }
-function applyTheme() {
-  const t=currentTheme(), root=document.documentElement;
-  const themeName=Object.hasOwn(THEMES,config.theme)?config.theme:'cyberpunk';
+function currentTheme(themeName=config.theme) { return THEMES[themeName] || THEMES.cyberpunk; }
+function applyTheme(themeName=config.theme) {
+  const t=currentTheme(themeName), root=document.documentElement;
+  themeName=Object.hasOwn(THEMES,themeName)?themeName:'cyberpunk';
   const vars={bg:t.win_bg,panel:t.surface,panel2:t.control_bg,panel3:t.control_hover,line:t.border,text:t.fg,muted:t.subtitle,accent:t.accent,'accent-dark':t.accent_bg,danger:t.quota_low,'sidebar-bg':t.sidebar_bg,'toolbar-bg':t.toolbar_bg,'popup-bg':t.popup_bg,'control-fg':t.control_fg,brand:t.brand,section:t.section,'manage-fg':t.manage_fg,'tab-fg':t.tab_fg,'tile-grid-bg':t.tile_grid_bg,'tile-header-bg':t.tile_header_bg,'tile-focused-bg':t.tile_focused_bg,'drop-border':t.drop_border,'drop-bg':t.drop_bg,'drop-header':t.drop_header,'hover-overlay':t.hover_overlay,'quota-ok':t.quota_ok,'quota-warn':t.quota_warn,'dot-idle':t.dot_idle,'dot-run':t.dot_run,'dot-wait':t.dot_wait,'term-bg':t.term_bg,'term-fg':t.term_fg,'accent-text':t.accent_text,'accent-fg':t.accent_fg};
   for(const [key,value] of Object.entries(vars)) root.style.setProperty(`--${key}`,value);
   root.dataset.theme=themeName;
@@ -387,6 +387,7 @@ function normalizeConfig(raw) {
 }
 
 function openSettings() {
+  $('theme-select').value=config.theme||'cyberpunk';
   $('auto-enter').checked = Boolean(config.auto_enter);
   $('auto-enter-delay').value=String(Math.min(30000,Math.max(50,Number(config.auto_enter_delay)||1000)));
   $('quota-interval').value=String(Math.min(300,Math.max(15,Number(config.agent_quota_interval_seconds)||60)));
@@ -2173,8 +2174,9 @@ for (const button of document.querySelectorAll('button[data-close-dialog]')) {
 $('settings').addEventListener('click',openSettings);
 $('operation-logs')?.addEventListener('click',openOperationLogsDialog);
 $('operation-logs-refresh')?.addEventListener('click',()=>post({action:'sync-operation-logs'}));
-$('theme-select').addEventListener('change',()=>{config.theme=$('theme-select').value;applyTheme();sendConfig();});
-$('settings-save').addEventListener('click',(event)=>{event.preventDefault();config.auto_enter=$('auto-enter').checked;config.auto_enter_delay=Math.max(50,Math.min(30000,Number($('auto-enter-delay').value)||1000));config.agent_quota_interval_seconds=Math.max(15,Math.min(300,Number($('quota-interval').value)||60));config.host_metrics_interval_seconds=Math.max(5,Math.min(300,Number($('metrics-interval').value)||5));config.sync_interval_seconds=Math.max(5,Math.min(300,Number($('sync-interval').value)||5));config.auto_sync_enabled=$('auto-sync').checked;config.offline_mode=$('offline-mode').checked;setSyncUrl($('sync-url').value);renderSyncAccount();renderSyncStatus();sendConfig();$('settings-dialog').close('save');});
+$('theme-select').addEventListener('change',()=>applyTheme($('theme-select').value));
+$('settings-dialog').addEventListener('close',()=>{if($('settings-dialog').returnValue!=='save')applyTheme(config.theme||'cyberpunk');});
+$('settings-save').addEventListener('click',(event)=>{event.preventDefault();config.theme=$('theme-select').value;applyTheme(config.theme);config.auto_enter=$('auto-enter').checked;config.auto_enter_delay=Math.max(50,Math.min(30000,Number($('auto-enter-delay').value)||1000));config.agent_quota_interval_seconds=Math.max(15,Math.min(300,Number($('quota-interval').value)||60));config.host_metrics_interval_seconds=Math.max(5,Math.min(300,Number($('metrics-interval').value)||5));config.sync_interval_seconds=Math.max(5,Math.min(300,Number($('sync-interval').value)||5));config.auto_sync_enabled=$('auto-sync').checked;config.offline_mode=$('offline-mode').checked;setSyncUrl($('sync-url').value);renderSyncAccount();renderSyncStatus();sendConfig();$('settings-dialog').close('save');});
 $('sync-login').addEventListener('click', () => {
   if (syncAuthPending || hasSyncSession()) return;
   const url = normalizeSyncUrl(config.sync_url);
