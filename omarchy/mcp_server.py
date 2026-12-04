@@ -8,10 +8,13 @@ change in real time. Also runnable directly as a stdio MCP bridge.
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import base64
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -47,6 +50,42 @@ for _i, _ch in enumerate("abcdefghijklmnopqrstuvwxyz", start=1):
     KEY_MAP[f"ctrl+{_ch}"] = bytes([_i])
 
 TOOLS = [
+    {
+        "name": "capture_screenshot",
+        "description": "截取当前桌面并以图片返回，用于检查真实窗口外观。截图可能包含桌面上其他可见内容。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "send_desktop_input",
+        "description": "将键盘文本或按键发送到 Remote Dev Terminal 窗口，用于操作当前可见界面。按键使用 Tab、Enter、Escape、Up、Down、Ctrl+A 等名称；调用会把客户端窗口置前。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "要输入的文本，可为空"},
+                "keys": {"type": "array", "items": {"type": "string"}, "description": "要依次发送的按键或组合键"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "inspect_ui",
+        "description": "读取 Remote Dev Terminal 可见窗口中的控件树，返回窗口标题、控件类型/标签、复选状态和下拉选项；不会读取文本输入框内容。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "activate_ui_element",
+        "description": "按 inspect_ui 返回的路径点击控件，或为下拉框选择指定 ID/显示文字。用于实际操作并验证桌面界面。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "inspect_ui 返回的控件路径"},
+                "action": {"type": "string", "enum": ["click", "select"]},
+                "value": {"type": "string", "description": "select 时的下拉选项 ID 或显示文字"},
+            },
+            "required": ["path", "action"],
+            "additionalProperties": False,
+        },
+    },
     {
         "name": "get_app_state",
         "description": "获取桌面端当前完整状态：窗口布局、缩放、侧边栏、自动回车、同步配置、主机列表、当前选中的主机/Agent/工作区，以及所有已打开终端会话。",
@@ -981,6 +1020,96 @@ def execute_app_tool_sync(app, name, args, deps):
     """Execute a synchronous UI/state tool on the GTK main thread."""
     args = args or {}
 
+    if name in ("inspect_ui", "activate_ui_element"):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        windows = [window for window in Gtk.Window.list_toplevels() if window.get_visible()]
+
+        def widget_label(widget):
+            for getter in ("get_label", "get_text"):
+                method = getattr(widget, getter, None)
+                if callable(method):
+                    try:
+                        value = method()
+                        if isinstance(value, str) and value:
+                            return value
+                    except Exception:
+                        pass
+            return ""
+
+        def widget_children(widget):
+            try:
+                return widget.get_children()
+            except Exception:
+                return []
+
+        if name == "inspect_ui":
+            result = []
+            for window_index, window in enumerate(windows):
+                window_entry = {"window_index": window_index, "title": window.get_title() or "", "widgets": []}
+                stack = [(window, "")]
+                while stack and len(window_entry["widgets"]) < 500:
+                    widget, path = stack.pop()
+                    entry = {
+                        "path": f"{window_index}{path}",
+                        "type": type(widget).__name__,
+                        "label": widget_label(widget),
+                        "name": str(widget.get_name() or ""),
+                        "classes": widget.get_style_context().list_classes(),
+                        "sensitive": bool(widget.get_sensitive()),
+                    }
+                    if isinstance(widget, Gtk.ComboBox):
+                        entry["active_id"] = widget.get_active_id() or ""
+                        entry["active_text"] = widget.get_active_text() or ""
+                        model = widget.get_model()
+                        options = []
+                        if model is not None:
+                            for row in model:
+                                values = [str(value) for value in row if isinstance(value, str)]
+                                if values:
+                                    options.append(values[:2])
+                        entry["options"] = options[:100]
+                    elif isinstance(widget, Gtk.ToggleButton):
+                        entry["active"] = bool(widget.get_active())
+                    window_entry["widgets"].append(entry)
+                    children = widget_children(widget)
+                    for index in reversed(range(len(children))):
+                        stack.append((children[index], f"{path}/{index}"))
+                result.append(window_entry)
+            return {"windows": result}
+
+        path = str(args.get("path", ""))
+        match = re.fullmatch(r"(\d+)((?:/\d+)*)", path)
+        if not match:
+            raise ValueError("path 必须来自 inspect_ui")
+        window_index = int(match.group(1))
+        if window_index >= len(windows):
+            raise ValueError("指定窗口已关闭，请重新调用 inspect_ui")
+        indices = [int(part) for part in match.group(2).split("/") if part]
+        widget = windows[window_index]
+        for index in indices:
+            children = widget_children(widget)
+            if index >= len(children):
+                raise ValueError("控件树已变化，请重新调用 inspect_ui")
+            widget = children[index]
+        action = args.get("action")
+        if action == "click" and callable(getattr(widget, "clicked", None)):
+            widget.clicked()
+            return {"activated": path, "action": action, "label": widget_label(widget)}
+        if action == "select" and isinstance(widget, Gtk.ComboBox):
+            value = str(args.get("value", ""))
+            if callable(getattr(widget, "set_active_id", None)) and widget.set_active_id(value):
+                return {"activated": path, "action": action, "value": value, "selected": True}
+            model = widget.get_model()
+            if model is not None:
+                for index, row in enumerate(model):
+                    if value in [str(item) for item in row if isinstance(item, str)]:
+                        widget.set_active(index)
+                        return {"activated": path, "action": action, "value": value, "selected": True}
+            raise ValueError(f"下拉框中没有选项: {value}")
+        raise ValueError(f"控件不支持 action={action}: {type(widget).__name__}")
+
     if name == "get_app_state":
         hosts = app.data.get("hosts", [])
         annotations = _compute_session_annotations(app)
@@ -1431,6 +1560,81 @@ def execute_app_tool(app, name, args, deps, run_on_main):
     """Execute any MCP tool, running SSH/image I/O off the GTK main thread."""
     args = args or {}
 
+    if name == "send_desktop_input":
+        keys = args.get("keys") or []
+        if not isinstance(keys, list) or len(keys) > 32:
+            raise ValueError("keys 必须为最多 32 个按键的数组")
+        text = str(args.get("text") or "")
+        if len(text) > 4000:
+            raise ValueError("单次文本输入不能超过 4000 个字符")
+        wtype = shutil.which("wtype")
+        if not wtype:
+            raise RuntimeError("未找到 wtype；当前桌面环境无法通过 MCP 发送通用按键")
+        run_on_main(lambda: (app.present(), True)[1])
+        sent = []
+        if text:
+            subprocess.run([wtype, text], check=True, timeout=15)
+            sent.append("text")
+        key_names = {
+            "enter": "Return", "return": "Return", "tab": "Tab", "shift+tab": "ISO_Left_Tab",
+            "escape": "Escape", "esc": "Escape", "space": "space", "backspace": "BackSpace",
+            "delete": "Delete", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+            "home": "Home", "end": "End", "pageup": "Page_Up", "page_up": "Page_Up",
+            "pagedown": "Page_Down", "page_down": "Page_Down",
+        }
+        for raw_key in keys:
+            key = str(raw_key).strip()
+            lowered = key.lower()
+            if lowered == "shift+tab":
+                command = [wtype, "-k", "ISO_Left_Tab"]
+            elif "+" in lowered:
+                parts = lowered.split("+")
+                modifiers = {"ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift", "logo": "logo", "win": "win"}
+                if len(parts) != 2 or parts[0] not in modifiers or not re.fullmatch(r"[a-z0-9]", parts[1]):
+                    raise ValueError(f"不支持的按键组合: {key}")
+                command = [wtype, "-M", modifiers[parts[0]], "-k", parts[1], "-m", modifiers[parts[0]]]
+            else:
+                resolved = key_names.get(lowered)
+                if resolved is None and re.fullmatch(r"[A-Za-z0-9]", key):
+                    resolved = key
+                if resolved is None:
+                    raise ValueError(f"不支持的按键: {key}")
+                command = [wtype, "-k", resolved]
+            subprocess.run(command, check=True, timeout=5)
+            sent.append(key)
+        return {"focused": True, "sent": sent}
+
+    if name == "capture_screenshot":
+        screenshot = None
+        grim = shutil.which("grim")
+        if grim:
+            proc = subprocess.run([grim, "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+            if proc.returncode == 0:
+                screenshot = proc.stdout
+            else:
+                raise RuntimeError(proc.stderr.decode(errors="replace").strip() or "grim 截图失败")
+        else:
+            gnome_screenshot = shutil.which("gnome-screenshot")
+            if gnome_screenshot:
+                with tempfile.TemporaryDirectory(prefix="rdt-mcp-screenshot-") as directory:
+                    path = os.path.join(directory, "desktop.png")
+                    proc = subprocess.run([gnome_screenshot, "--file", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+                    if proc.returncode == 0 and os.path.isfile(path):
+                        with open(path, "rb") as image_file:
+                            screenshot = image_file.read()
+                    else:
+                        raise RuntimeError(proc.stderr.decode(errors="replace").strip() or "gnome-screenshot 截图失败")
+        if not screenshot:
+            raise RuntimeError("未找到支持的截图工具（grim 或 gnome-screenshot）")
+        if len(screenshot) > 25 * 1024 * 1024:
+            raise RuntimeError("桌面截图超过 25 MiB，无法通过 MCP 返回")
+        return {
+            "__mcp_content__": [
+                {"type": "image", "mimeType": "image/png", "data": base64.b64encode(screenshot).decode("ascii")},
+                {"type": "text", "text": f"桌面截图，PNG，{len(screenshot)} bytes。"},
+            ]
+        }
+
     if name == "wait":
         seconds = max(0.2, min(10.0, float(args.get("seconds", 1.0))))
         time.sleep(seconds)
@@ -1521,11 +1725,15 @@ def handle_jsonrpc_request(req, tool_executor, version="1.0.0"):
         arguments = params.get("arguments") or {}
         try:
             result = tool_executor(tool_name, arguments)
+            if isinstance(result, dict) and "__mcp_content__" in result:
+                content = result["__mcp_content__"]
+            else:
+                content = [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}]
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}],
+                    "content": content,
                     "isError": False,
                 },
             }

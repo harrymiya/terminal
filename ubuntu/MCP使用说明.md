@@ -68,6 +68,7 @@ python3 mcp_server.py --check
 | 终端会话 | `open_terminal` / `focus_terminal` / `close_terminal` / `reconnect_terminal` | 打开、聚焦、关闭或重连终端 |
 | 终端交互 | `send_terminal_text` / `send_terminal_keys` / `read_terminal_screen` / `send_image_to_terminal` | 输入文本并回车、发送快捷键（如 `Ctrl+C` / `Up` / `PageUp`）、读取屏幕、上传图片并发送路径 |
 | 界面控制 | `set_view_mode` / `set_tile_layout` / `toggle_sidebar` / `set_ui_scale` | 切换平铺/标签模式、网格/左右/上下布局、展开收起侧栏、调整 50%–200% 缩放 |
+| 桌面调试 | `capture_screenshot` / `inspect_ui` / `activate_ui_element` / `send_desktop_input` | 返回当前桌面截图；检查可见控件和下拉选项；点击/选择控件；向应用窗口发送按键或文本。截图会包含桌面当前可见内容；控件树不会读取文本框中的内容 |
 | 设置与同步 | `update_settings` / `trigger_sync` / `get_ssh_public_key` | 修改自动回车与自动同步设置、立即同步、读取/生成本机 SSH 公钥 |
 
 ## 4. 环境变量（可选）

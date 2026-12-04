@@ -674,21 +674,21 @@ THEMES = {
         "toolbar_bg": "#ffffff",
         "popup_bg": "#ffffff",
         "control_bg": "#e9eef6",
-        "control_fg": "#1e293b",
+        "control_fg": "#182230",
         "control_hover": "#dce5f2",
         "control_active": "#cfe2f7",
         "border": "#c5d1e0",
         "border_subtle": "#d8e1ec",
-        "accent": "#0284c7",
+        "accent": "#0369a1",
         "accent_text": "#ffffff",
         "accent_bg": "#dff0fe",
         "accent_bg_hover": "#cce6fc",
         "accent_fg": "#035388",
-        "brand": "#0284c7",
-        "subtitle": "#334155",
+        "brand": "#0369a1",
+        "subtitle": "#263548",
         "section": "#1e293b",
-        "manage_fg": "#1e293b",
-        "tab_fg": "#334155",
+        "manage_fg": "#182230",
+        "tab_fg": "#263548",
         "tile_grid_bg": "#d8e1ec",
         "tile_header_bg": "#eef2f8",
         "tile_focused_bg": "#e0f2fe",
@@ -703,15 +703,15 @@ THEMES = {
         "dot_run": "#0284c7",
         "dot_wait": "#f59e0b",
         "term_bg": "#ffffff",
-        "term_fg": "#182230",
-        "cursor_color": "#0284c7",
+        "term_fg": "#111827",
+        "cursor_color": "#0369a1",
         "highlight_bg": "#cce6fc",
         "highlight_fg": "#035388",
         "term_palette": (
-            "#182230", "#b91c1c", "#15803d", "#a16207",
-            "#1d4ed8", "#7e22ce", "#0e7490", "#475569",
-            "#64748b", "#dc2626", "#16a34a", "#ca8a04",
-            "#2563eb", "#9333ea", "#0284c7", "#0f172a",
+            "#111827", "#b91c1c", "#15803d", "#a16207",
+            "#1e40af", "#7e22ce", "#0e7490", "#475569",
+            "#475569", "#c2410c", "#166534", "#854d0e",
+            "#1d4ed8", "#9333ea", "#0369a1", "#111827",
         ),
     },
     "classic": {
@@ -1326,6 +1326,8 @@ class App(Gtk.Window):
         self.host_profile_sync_pending = False
         self.refresh_sessions_after_host_profiles = False
         self.sync_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-sync")
+        self._theme_preview_active = False
+        self._theme_preference_revision = 0
         try:
             self.data = load_config()
         except (OSError, ValueError) as exc:
@@ -3297,6 +3299,17 @@ class App(Gtk.Window):
         for theme_id, palette in THEMES.items():
             theme_combo.append(theme_id, palette["label"])
         theme_combo.set_active_id(self.current_theme())
+        original_theme = self.current_theme()
+
+        def preview_theme(combo):
+            selected = combo.get_active_id()
+            if selected in THEMES and selected != self.current_theme():
+                self.data["theme"] = selected
+                self.apply_theme()
+
+        self._theme_preview_active = True
+        self._theme_preference_revision += 1
+        theme_combo.connect("changed", preview_theme)
         attach_field(ui_grid, 0, "界面主题", theme_combo)
         ui_grid.attach(self.auto_enter, 0, 1, 2, 1)
         delay_row = Gtk.Box(spacing=6)
@@ -3385,7 +3398,10 @@ class App(Gtk.Window):
 
         self.scale_layout(dialog)
         dialog.show_all()
-        if dialog.run() == Gtk.ResponseType.OK:
+        response = dialog.run()
+        chosen_theme = theme_combo.get_active_id()
+        self._theme_preview_active = False
+        if response == Gtk.ResponseType.OK:
             new_url = url_entry.get_text().strip()
             selected_offline = offline_mode.get_active()
             if selected_offline != self.is_offline_mode():
@@ -3398,9 +3414,7 @@ class App(Gtk.Window):
             self.data["sync_interval_seconds"] = sync_interval.get_value_as_int()
             self.data["agent_quota_interval_seconds"] = quota_interval.get_value_as_int()
             self.data["host_metrics_interval_seconds"] = metrics_interval.get_value_as_int()
-            previous_theme = self.current_theme()
-            chosen_theme = theme_combo.get_active_id()
-            theme_changed = chosen_theme in THEMES and chosen_theme != previous_theme
+            theme_changed = chosen_theme in THEMES and chosen_theme != original_theme
             if chosen_theme in THEMES:
                 self.data["theme"] = chosen_theme
                 self.apply_theme()
@@ -3410,8 +3424,12 @@ class App(Gtk.Window):
             self.save_settings()
             self.configure_sync_polling()
             if theme_changed:
+                self._theme_preference_revision += 1
                 self.push_theme_preference_async(chosen_theme)
             self.refresh_all_shared(sync_theme=not theme_changed)
+        else:
+            self.data["theme"] = original_theme
+            self.apply_theme()
         delay_row.remove(self.delay)
         ui_grid.remove(self.auto_enter)
         dialog.destroy()
@@ -5409,6 +5427,8 @@ class App(Gtk.Window):
         return False
 
     def apply_remote_theme(self, theme_name):
+        if getattr(self, "_theme_preview_active", False):
+            return
         if theme_name in THEMES and theme_name != self.current_theme():
             self.data["theme"] = theme_name
             self.apply_theme()
@@ -5429,11 +5449,16 @@ class App(Gtk.Window):
         if self.is_offline_mode() or not self.data.get("sync_url") or not self.data.get("sync_token"):
             return
         snapshot = dict(self.data)
+        revision = self._theme_preference_revision
         def worker():
             try:
                 res = sync_data_request(snapshot, "GET", "/v1/preferences")
                 theme = res.get("theme", "")
-                GLib.idle_add(lambda: (self.apply_remote_theme(theme), False)[1])
+                def apply_if_current():
+                    if revision == self._theme_preference_revision and not self._theme_preview_active:
+                        self.apply_remote_theme(theme)
+                    return False
+                GLib.idle_add(apply_if_current)
             except Exception:
                 pass
         self.sync_executor.submit(worker)
