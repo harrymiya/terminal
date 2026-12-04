@@ -41,6 +41,16 @@
   animation: wordmark-breathe 4.4s ease-in-out infinite;
 }
 
+:root[data-theme="football_classic"] .sidebar-brand .brand {
+  letter-spacing: .12em;
+  font-weight: 800;
+}
+:root[data-theme="football_classic"] .flat-list-button.selected,
+:root[data-theme="football_classic"] .workspace-button.selected,
+:root[data-theme="football_classic"] .session-tab.active {
+  border-left: 3px solid var(--accent);
+}
+
 @keyframes wordmark-breathe {
   0%, 100% {
     background-position: left center;

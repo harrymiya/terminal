@@ -484,6 +484,9 @@ class LocalStore(context: Context) {
         preferences.edit().putString(scoped("sync_url"), url.trim()).putString(scoped("sync_token"), vault.encrypt(token)).apply()
     }
 
+    fun loadTheme(): String = preferences.getString(scoped("theme"), "").orEmpty()
+    fun saveTheme(theme: String) { preferences.edit().putString(scoped("theme"), theme).apply() }
+
     fun loadAutoSyncEnabled(): Boolean = preferences.getBoolean(scoped("auto_sync_enabled"), true)
     fun saveAutoSyncEnabled(enabled: Boolean) {
         preferences.edit().putBoolean(scoped("auto_sync_enabled"), enabled).apply()

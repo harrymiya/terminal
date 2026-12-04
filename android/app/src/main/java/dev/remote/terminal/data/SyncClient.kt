@@ -100,6 +100,9 @@ object SyncClient {
 
     private fun accountRequest(method: String, path: String, payload: JSONObject? = null): JSONObject = request(null, method, path, payload)
 
+    fun getThemePreference(): String = accountRequest("GET", "/v1/preferences").optString("theme", "")
+    fun saveThemePreference(theme: String) { accountRequest("PUT", "/v1/preferences", JSONObject().put("theme", theme)) }
+
     fun hostProfile(host: HostProfile, selectedAgentCommand: String): JSONObject {
         val aliases = legacySyncKeys(host)
         val legacy = JSONArray().apply { aliases.forEach { put(it) } }

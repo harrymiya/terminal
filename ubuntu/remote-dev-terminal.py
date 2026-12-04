@@ -744,12 +744,28 @@ THEMES = {
         "term_bg": "#0c1119",
         "term_fg": "#e8eef6",
     },
+    "football_classic": {
+        "label": "球场经典（实况风格）", "win_bg": "#07130d", "fg": "#f1f7ea", "surface": "#0d1d14",
+        "sidebar_bg": "#09170f", "toolbar_bg": "#0b1a11", "popup_bg": "#102117", "control_bg": "#14281b",
+        "control_fg": "#e2efdc", "control_hover": "#1c3522", "control_active": "#263f1c", "border": "#2d4a32",
+        "border_subtle": "#203a27", "accent": "#a8e63a", "accent_text": "#10200b", "accent_bg": "#263f1c",
+        "accent_bg_hover": "#345726", "accent_fg": "#dcffad", "brand": "#d4f576", "subtitle": "#a0b99d",
+        "section": "#d0e89a", "manage_fg": "#c3d8bd", "tab_fg": "#a0b99d", "tile_grid_bg": "#1a3020",
+        "tile_header_bg": "#102117", "tile_focused_bg": "#263f1c", "drop_border": "#a8e63a", "drop_bg": "#102818",
+        "drop_header": "#1d3d22", "hover_overlay": "rgba(168, 230, 58, 0.12)", "quota_ok": "#a8e63a",
+        "quota_warn": "#ffc857", "quota_low": "#ff725e", "dot_idle": "#a8e63a", "dot_run": "#70c7ed",
+        "dot_wait": "#ffc857", "term_bg": "#07130d", "term_fg": "#e2efdc", "cursor_color": "#a8e63a",
+        "highlight_bg": "#263f1c", "highlight_fg": "#dcffad",
+        "term_palette": ("#07130d", "#ff725e", "#a8e63a", "#ffc857", "#70c7ed", "#c792ea", "#67d8c0", "#a0b99d",
+                         "#526b57", "#ff8b7b", "#c5f56b", "#ffd980", "#8bd8f4", "#d8aefa", "#8ae8d4", "#f1f7ea"),
+    },
 }
 
 
 def build_theme_css(theme_name):
     t = THEMES.get(theme_name, THEMES["cyberpunk"])
     glow_css = ""
+    football_css = ""
     if t.get("glow"):
         glow_css = f"""
         @keyframes neon_breathe {{
@@ -824,6 +840,12 @@ def build_theme_css(theme_name):
         entry:focus {{
             box-shadow: 0 0 10px rgba(0, 240, 255, 0.6), inset 0 0 4px rgba(0, 240, 255, 0.2);
         }}
+        """
+    if theme_name == "football_classic":
+        football_css = f"""
+        .host-selected, .tile-focused .tile-header {{ border-color: {t['accent']}; border-left-width: 3px; }}
+        notebook tab:checked {{ border-top: 2px solid {t['accent']}; }}
+        .section {{ font-weight: 700; letter-spacing: 0.4px; }}
         """
     return f"""
         * {{ font-size: 13px; }}
@@ -1233,6 +1255,7 @@ def build_theme_css(theme_name):
             color: {t["fg"]};
         }}
         {glow_css}
+        {football_css}
     """
 
 

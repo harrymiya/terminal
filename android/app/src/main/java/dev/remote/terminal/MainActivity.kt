@@ -258,15 +258,30 @@ import android.graphics.Typeface
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
-private val Ink = Color(0xFF0A0F15)
-private val Panel = Color(0xFF121923)
-private val PanelRaised = Color(0xFF192331)
-private val Edge = Color(0xFF283646)
-private val White = Color(0xFFEAF0F6)
-private val Muted = Color(0xFF91A0B2)
-private val Mint = Color(0xFF83E2BD)
-private val Blue = Color(0xFF84B5FF)
-private val Coral = Color(0xFFFF8278)
+private var Ink by mutableStateOf(Color(0xFF0A0F15))
+private var Panel by mutableStateOf(Color(0xFF121923))
+private var PanelRaised by mutableStateOf(Color(0xFF192331))
+private var Edge by mutableStateOf(Color(0xFF283646))
+private var White by mutableStateOf(Color(0xFFEAF0F6))
+private var Muted by mutableStateOf(Color(0xFF91A0B2))
+private var Mint by mutableStateOf(Color(0xFF83E2BD))
+private var Blue by mutableStateOf(Color(0xFF84B5FF))
+private var Coral by mutableStateOf(Color(0xFFFF8278))
+private var SelectedSurface by mutableStateOf(Color(0xFF20342F))
+
+private fun applyAndroidTheme(theme: String) {
+    if (theme == "football_classic") {
+        Ink=Color(0xFF07130D); Panel=Color(0xFF0D1D14); PanelRaised=Color(0xFF14281B)
+        Edge=Color(0xFF2D4A32); White=Color(0xFFF1F7EA); Muted=Color(0xFFA0B99D)
+        Mint=Color(0xFFA8E63A); Blue=Color(0xFF70C7ED); Coral=Color(0xFFFF725E)
+        SelectedSurface=Color(0xFF263F1C)
+    } else {
+        Ink=Color(0xFF0A0F15); Panel=Color(0xFF121923); PanelRaised=Color(0xFF192331)
+        Edge=Color(0xFF283646); White=Color(0xFFEAF0F6); Muted=Color(0xFF91A0B2)
+        Mint=Color(0xFF83E2BD); Blue=Color(0xFF84B5FF); Coral=Color(0xFFFF8278)
+        SelectedSurface=Color(0xFF20342F)
+    }
+}
 private fun quotaPeriod(minutes: Int): String =
     if (minutes % 60 == 0) "${minutes / 60}小时" else "${minutes}分"
 
@@ -639,6 +654,8 @@ private fun RemoteTerminalApp(
     val uiContext = LocalContext.current
     val appContext = uiContext.applicationContext
     val updateState by dev.remote.terminal.update.AppUpdateController.state.collectAsState()
+    var appTheme by rememberSaveable { mutableStateOf(store.loadTheme()) }
+    SideEffect { applyAndroidTheme(appTheme) }
     androidx.compose.runtime.SideEffect {
         dev.remote.terminal.jarvis.mcp.JarvisToolRegistry.appUpdateHandler = { action ->
             val current = dev.remote.terminal.update.AppUpdateController.state.value
@@ -1042,6 +1059,16 @@ private fun RemoteTerminalApp(
             }
         }
         SideEffect { SyncClient.configure(syncUrl, syncToken) }
+        LaunchedEffect(syncUrl, syncToken) {
+            if (syncToken.isNotBlank()) {
+                val syncedTheme = withContext(Dispatchers.IO) { runCatching { SyncClient.getThemePreference() }.getOrNull() }
+                if (syncedTheme != null) {
+                    val androidTheme = if (syncedTheme == "football_classic") "football_classic" else ""
+                    appTheme = androidTheme
+                    store.saveTheme(androidTheme)
+                }
+            }
+        }
 
         fun selectHost(host: HostProfile) {
             selectedHostId = host.id
@@ -4111,6 +4138,15 @@ private fun RemoteTerminalApp(
                     )
                     AppRoute.SETTINGS -> SettingsScreen(
                         store = store,
+                        appTheme = appTheme,
+                        onAppThemeChange = { theme ->
+                            appTheme = theme
+                            store.saveTheme(theme)
+                            if (syncToken.isNotBlank()) scope.launch {
+                                withContext(Dispatchers.IO) { runCatching { SyncClient.saveThemePreference(theme) } }
+                                    .onFailure { Toast.makeText(appContext, "主题已在本机应用，但同步失败：${it.message}", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
                         appUpdateState = updateState,
                         onCheckAppUpdate = { dev.remote.terminal.update.AppUpdateController.check(appContext) },
                         onStartAppUpdate = { dev.remote.terminal.update.AppUpdateController.download(appContext) },
@@ -4195,6 +4231,15 @@ private fun RemoteTerminalApp(
                 when (route) {
                     AppRoute.SETTINGS -> SettingsScreen(
                         store = store,
+                        appTheme = appTheme,
+                        onAppThemeChange = { theme ->
+                            appTheme = theme
+                            store.saveTheme(theme)
+                            if (syncToken.isNotBlank()) scope.launch {
+                                withContext(Dispatchers.IO) { runCatching { SyncClient.saveThemePreference(theme) } }
+                                    .onFailure { Toast.makeText(appContext, "主题已在本机应用，但同步失败：${it.message}", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
                         appUpdateState = updateState,
                         onCheckAppUpdate = { dev.remote.terminal.update.AppUpdateController.check(appContext) },
                         onStartAppUpdate = { dev.remote.terminal.update.AppUpdateController.download(appContext) },
@@ -4681,7 +4726,7 @@ private fun HomeScreen(
                     Spacer(Modifier.weight(1f))
                     Surface(
                         onClick = { filterByCurrentHost = !filterByCurrentHost },
-                        color = if (filterByCurrentHost) PanelRaised else Color(0xFF20342F),
+                        color = if (filterByCurrentHost) PanelRaised else SelectedSurface,
                         shape = RoundedCornerShape(10.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, if (filterByCurrentHost) Edge else Mint.copy(alpha = 0.5f)),
                     ) {
@@ -4923,7 +4968,7 @@ private fun HomeScreen(
                             }
                             Surface(
                                 onClick = { onSelectHost(host) },
-                                color = if (selected) Color(0xFF20342F) else Panel,
+                                color = if (selected) SelectedSurface else Panel,
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, if (selected) Mint.copy(alpha = .7f) else Edge),
                                 modifier = Modifier.weight(1f),
@@ -5215,7 +5260,7 @@ private fun ManageScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 hosts.forEach { host ->
                     val selected = visibleHostId == host.id
-                    Surface(onClick = { visibleHostId = host.id; onSelectHost(host) }, color = if (selected) Color(0xFF20342F) else Panel,
+                    Surface(onClick = { visibleHostId = host.id; onSelectHost(host) }, color = if (selected) SelectedSurface else Panel,
                         shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) Mint.copy(alpha = .65f) else Edge)) {
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 5.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(if (selected) "◉" else "○", color = if (selected) Mint else Muted, fontSize = 17.sp)
@@ -5869,7 +5914,7 @@ private fun AgentSelectorGrid(
                     val selected = selectedAgent?.id == agent.id
                     val supportsQuota = quotaExecutable(agent.command) != null
                     Surface(
-                        color = if (selected) Color(0xFF20342F) else Panel,
+                        color = if (selected) SelectedSurface else Panel,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(
                             width = if (selected) 1.5.dp else 1.dp,
@@ -6664,7 +6709,7 @@ private fun PadSidebar(
                         onClick = { onSelectHost(host) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) Color(0xFF162A24) else PanelRaised,
+                        color = if (isSelected) SelectedSurface else PanelRaised,
                         border = BorderStroke(1.dp, if (isSelected) Mint else Edge)
                     ) {
                         Row(
@@ -6750,7 +6795,7 @@ private fun PadSidebar(
                         onClick = { onSelectSession(index) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) Color(0xFF162A24) else PanelRaised,
+                        color = if (isSelected) SelectedSurface else PanelRaised,
                         border = BorderStroke(1.dp, if (isSelected) Mint else Edge)
                     ) {
                         Row(
@@ -6801,7 +6846,7 @@ private fun PadSidebar(
                         onClick = { onSelectAgent(agent) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) Color(0xFF162A24) else PanelRaised,
+                        color = if (isSelected) SelectedSurface else PanelRaised,
                         border = BorderStroke(1.dp, if (isSelected) Mint else Edge)
                     ) {
                         Row(
@@ -7679,6 +7724,8 @@ private fun SettingsSecondaryButton(
 @Composable
 private fun SettingsScreen(
     store: LocalStore,
+    appTheme: String,
+    onAppThemeChange: (String) -> Unit,
     appUpdateState: dev.remote.terminal.update.AppUpdateState,
     onCheckAppUpdate: () -> Unit,
     onStartAppUpdate: () -> Unit,
@@ -7898,6 +7945,13 @@ private fun SettingsScreen(
                                     Icons.Default.GridView) { selectedSection = SettingsSection.LAYOUT.name }
                                 SettingsLink(SettingsSection.BACKGROUND, "熄屏运行与电池优化",
                                     Icons.Default.Settings) { selectedSection = SettingsSection.BACKGROUND.name }
+                            }
+                            SettingsGroup("外观") {
+                                SettingsLink(
+                                    SettingsSection.APPEARANCE,
+                                    if (appTheme == "football_classic") "球场经典 · 实况足球风格" else "默认深色 · 选择主题",
+                                    Icons.Default.Settings,
+                                ) { selectedSection = SettingsSection.APPEARANCE.name }
                             }
                         }
                         SettingsSection.APP_UPDATE -> {
@@ -8614,6 +8668,28 @@ private fun SettingsScreen(
                                 }
                             }
                         }
+                        SettingsSection.APPEARANCE -> {
+                            SettingsCard {
+                                SettingsCardHeader(
+                                    title = "球场经典主题",
+                                    description = "以经典足球游戏菜单为灵感：夜场球场的深绿底色、草坪绿高亮和记分牌式明暗层次。会同步到已登录的 PC 与 Web 端。",
+                                    badge = if (appTheme == "football_classic") "已启用" else null,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                listOf(
+                                    Triple("", "默认深色", "保留当前标准深色界面配色。"),
+                                    Triple("football_classic", "球场经典", "深夜球场绿、明亮草坪绿与清晰的比赛状态色。"),
+                                ).forEach { (theme, title, description) ->
+                                    SettingsRadioCard(
+                                        title = title,
+                                        description = description,
+                                        selected = appTheme == theme,
+                                        onClick = { onAppThemeChange(theme) },
+                                    )
+                                }
+                            }
+                        }
                         SettingsSection.BACKGROUND -> {
                             val isIgnoringBattery = remember { mutableStateOf(TerminalKeepAliveService.isIgnoringBatteryOptimizations(context)) }
                             SettingsCard {
@@ -8674,7 +8750,7 @@ private enum class SettingsSection(val title: String) {
     MODEL("模型接入"), VOICE("语音与播报"), SYNC("账号与同步"), SSH("SSH 密钥"),
     TERMINAL("终端与额度"), AUTO_CONFIRM_RECORDS("自动确认记录"), LAYOUT("界面布局"), BACKGROUND("后台运行"),
     WECHAT_CONTACTS("微信好友 OpenID"), DOWNLOADS("下载内容"), MEETINGS("会议记录"),
-    APP_UPDATE("应用更新"), MONITOR("监工模式")
+    APP_UPDATE("应用更新"), MONITOR("监工模式"), APPEARANCE("外观与主题")
 }
 
 @Composable
@@ -10190,7 +10266,7 @@ private fun RemoteFileDownloadDialog(
                         Surface(
                             onClick = { loadDirectory(entry.path) },
                             enabled = !loading && !downloading,
-                            color = if (selected) Color(0xFF20342F) else PanelRaised,
+                            color = if (selected) SelectedSurface else PanelRaised,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, if (selected) Mint.copy(alpha = .7f) else Edge),
                         ) {
@@ -10210,7 +10286,7 @@ private fun RemoteFileDownloadDialog(
                         Surface(
                             onClick = { selectedFile = entry },
                             enabled = !loading && !downloading,
-                            color = if (selected) Color(0xFF20342F) else PanelRaised,
+                            color = if (selected) SelectedSurface else PanelRaised,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, if (selected) Mint.copy(alpha = .7f) else Edge),
                         ) {
@@ -10560,7 +10636,7 @@ private fun AgentIconPicker(value: String, onChange: (String) -> Unit) {
             for ((key, label) in row) {
                 val selected = value == key
                 Surface(
-                    color = if (selected) Color(0xFF20342F) else PanelRaised,
+                    color = if (selected) SelectedSurface else PanelRaised,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, if (selected) Mint else Edge),
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
@@ -10603,7 +10679,7 @@ private fun IconPicker(value: String, onChange: (String) -> Unit, options: List<
         OutlinedTextField(value, onChange, label = { Text("自定义图标 / Emoji") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(options) { option ->
-                Surface(onClick = { onChange(option) }, color = if (value == option) Color(0xFF20342F) else PanelRaised, shape = RoundedCornerShape(10.dp),
+                Surface(onClick = { onChange(option) }, color = if (value == option) SelectedSurface else PanelRaised, shape = RoundedCornerShape(10.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, if (value == option) Mint.copy(alpha = .6f) else Edge)) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Text(option, fontSize = 17.sp) }
                 }
