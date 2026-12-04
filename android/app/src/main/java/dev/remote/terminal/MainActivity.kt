@@ -1194,17 +1194,12 @@ private fun RemoteTerminalApp(
                 runCatching {
                     withContext(SyncClient.dispatcher) {
                         val storedRevision = store.loadWorkspaceRevision(identity)
-                        val baseRevision = if (storedRevision >= 0) {
+                        val baseRevision = if (storedRevision > 0) {
                             storedRevision
                         } else {
                             val remote = runCatching { SyncClient.getWorkspacesSnapshot(host) }.getOrNull()
                             if (remote != null && remote.optBoolean("configured", false)) {
-                                val remoteArray = remote.optJSONArray("workspaces") ?: JSONArray()
-                                val remotePaths = (0 until remoteArray.length()).mapNotNull { idx ->
-                                    remoteArray.optJSONObject(idx)?.optString("path")?.takeIf { it.isNotBlank() }
-                                }.toSet()
-                                val localPaths = directories.map { it.path }.toSet()
-                                if (remotePaths.all { it in localPaths }) remote.optInt("revision", 0) else 0
+                                remote.optInt("revision", 0)
                             } else {
                                 0
                             }
@@ -3937,7 +3932,13 @@ private fun RemoteTerminalApp(
                             val revisionIdentity = "${store.loadSyncUsername().lowercase()}:$identity"
                             runCatching {
                                 withContext(SyncClient.dispatcher) {
-                                    val baseRevision = store.loadWorkspaceRevision(revisionIdentity).coerceAtLeast(0)
+                                    val storedRevision = store.loadWorkspaceRevision(revisionIdentity)
+                                    val baseRevision = if (storedRevision > 0) {
+                                        storedRevision
+                                    } else {
+                                        val remote = runCatching { SyncClient.getWorkspacesSnapshot(current) }.getOrNull()
+                                        if (remote != null && remote.optBoolean("configured", false)) remote.optInt("revision", 0) else 0
+                                    }
                                     val response = SyncClient.saveWorkspaces(current, current.directories, baseRevision)
                                     response to baseRevision
                                 }

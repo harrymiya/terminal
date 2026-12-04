@@ -1399,7 +1399,8 @@ public partial class MainWindow : Window
         var path = url + "/v1/workspaces/" + Uri.EscapeDataString(hostId);
         var remote = ParseObject(await SyncRequestAsync(path, "GET", token, null).ConfigureAwait(false));
         var revision = Int(remote["revision"], 0);
-        var identity = username + ":" + hostId;
+        var identity = username.Trim().ToLowerInvariant() + ":" + hostId.ToLowerInvariant();
+        var legacyIdentity = username + ":" + hostId;
         var revisions = GetObject(config, "workspace_sync_revisions");
         var local = new JsonArray();
         var localIds = new HashSet<string>(StringComparer.Ordinal);
@@ -1419,14 +1420,22 @@ public partial class MainWindow : Window
                 localIds.Add(itemId);
             }
         }
+        var isDirty = StringSet(config["dirty_workspaces"]).Contains(hostId);
+        var storedRevision = revisions.ContainsKey(identity)
+            ? Int(revisions[identity], 0)
+            : (revisions.ContainsKey(legacyIdentity) ? Int(revisions[legacyIdentity], 0) : 0);
         int baseRevision;
-        if (revisions.ContainsKey(identity))
+        if (storedRevision > 0)
         {
-            baseRevision = Int(revisions[identity], revision);
+            baseRevision = storedRevision;
         }
         else if (!Bool(remote, "configured"))
         {
             baseRevision = 0;
+        }
+        else if (isDirty)
+        {
+            baseRevision = revision;
         }
         else
         {
@@ -1435,7 +1444,7 @@ public partial class MainWindow : Window
                 .Where(id => id.Length > 0);
             baseRevision = remoteIds.All(localIds.Contains) ? revision : 0;
         }
-        var shouldPush = !Bool(remote, "configured") || StringSet(config["dirty_workspaces"]).Contains(hostId);
+        var shouldPush = !Bool(remote, "configured") || isDirty;
         JsonArray result;
         if (shouldPush)
         {

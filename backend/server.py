@@ -497,7 +497,9 @@ def merge_workspaces(base, current, incoming):
     local_existing = [item_id for item_id in local_order if item_id in base_ids]
     remote_reordered = remote_existing != base_order
     local_reordered = local_existing != base_order
-    if not remote_reordered and local_reordered:
+    if not base_order and remote_ids.issubset(local_ids):
+        order = local_order
+    elif not remote_reordered and local_reordered:
         order = local_order + [item_id for item_id in remote_order if item_id not in local_ids]
     elif remote_reordered and not local_reordered:
         order = remote_order + [item_id for item_id in local_order if item_id not in remote_ids]

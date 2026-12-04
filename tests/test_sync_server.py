@@ -863,6 +863,25 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([item["name"] for item in rev8["workspaces"]], ["Delta", "Beta", "Gamma"])
 
+        # Reordering with base_revision=0 when all remote items are present preserves the incoming order.
+        status, rev9 = self.request("PUT", endpoint, {
+            "workspaces": [rev8["workspaces"][2], rev8["workspaces"][0], rev8["workspaces"][1]],
+            "base_revision": 0,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in rev9["workspaces"]], ["Gamma", "Delta", "Beta"])
+        self.assertEqual([item["name"] for item in self.request("GET", endpoint)[1]["workspaces"]],
+                         ["Gamma", "Delta", "Beta"])
+
+        # A partial client pushing only a new item with base_revision=0 appends after existing remote order.
+        epsilon = {"id": "5", "name": "Epsilon", "path": "/srv/epsilon", "icon": "📁"}
+        status, rev10 = self.request("PUT", endpoint, {
+            "workspaces": [epsilon],
+            "base_revision": 0,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in rev10["workspaces"]], ["Gamma", "Delta", "Beta", "Epsilon"])
+
 
 if __name__ == "__main__":
     unittest.main()

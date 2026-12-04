@@ -4904,8 +4904,8 @@ class App(Gtk.Window):
         identity = self.workspace_sync_identity(host)
         legacy_identity = self.data.get("sync_username", "") + ":" + sync_host_key(host)
         revisions = self.data.setdefault("workspace_sync_revisions", {})
-        has_revision = identity in revisions or legacy_identity in revisions
-        base_revision = revisions.get(identity, revisions.get(legacy_identity, 0))
+        base_revision = int(revisions.get(identity, revisions.get(legacy_identity, 0)) or 0)
+        has_revision = base_revision > 0
         def worker():
             revision = base_revision
             response = None
@@ -4914,10 +4914,7 @@ class App(Gtk.Window):
                 try:
                     remote = sync_data_request(self.data, "GET", path)
                     if remote.get("configured"):
-                        remote_ids = {item.get("id") for item in remote.get("workspaces", []) if item.get("id")}
-                        local_ids = {hashlib.sha256(item["path"].encode("utf-8")).hexdigest()[:32] for item in items}
-                        if remote_ids.issubset(local_ids):
-                            revision = int(remote.get("revision", 0))
+                        revision = int(remote.get("revision", 0))
                 except Exception:
                     pass
             for attempt in range(3):
