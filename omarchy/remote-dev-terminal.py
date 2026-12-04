@@ -765,6 +765,21 @@ THEMES = {
         "term_palette": ("#07130d", "#ff725e", "#a8e63a", "#ffc857", "#70c7ed", "#c792ea", "#67d8c0", "#a0b99d",
                          "#526b57", "#ff8b7b", "#c5f56b", "#ffd980", "#8bd8f4", "#d8aefa", "#8ae8d4", "#f1f7ea"),
     },
+    "fc_red_white": {
+        "label": "FC 红白风", "win_bg": "#f7f4ed", "fg": "#242321", "surface": "#fffdf8", "sidebar_bg": "#eeeae1",
+        "toolbar_bg": "#fffdf8", "popup_bg": "#fffdf8", "control_bg": "#f0ece4", "control_fg": "#302d2a",
+        "control_hover": "#e7ddd4", "control_active": "#f7d9d5", "border": "#d4cbc1", "border_subtle": "#e6ded5",
+        "accent": "#d62828", "accent_text": "#ffffff", "accent_bg": "#f7d9d5", "accent_bg_hover": "#efc3be",
+        "accent_fg": "#a71920", "brand": "#c51f2b", "subtitle": "#746e69", "section": "#a91d27",
+        "manage_fg": "#5f5954", "tab_fg": "#746e69", "tile_grid_bg": "#e9e3d9", "tile_header_bg": "#f0ece4",
+        "tile_focused_bg": "#f7d9d5", "drop_border": "#d62828", "drop_bg": "#fae8e5", "drop_header": "#f2d3ce",
+        "hover_overlay": "rgba(214, 40, 40, 0.10)", "quota_ok": "#397747", "quota_warn": "#b66b12",
+        "quota_low": "#c51f2b", "dot_idle": "#397747", "dot_run": "#d62828", "dot_wait": "#b66b12",
+        "term_bg": "#fffdf8", "term_fg": "#242321", "cursor_color": "#d62828", "highlight_bg": "#f7d9d5",
+        "highlight_fg": "#8f1820",
+        "term_palette": ("#242321", "#c51f2b", "#397747", "#b66b12", "#315c9b", "#8b4a7d", "#287b83", "#746e69",
+                         "#a69e96", "#e33c43", "#56a363", "#d28b30", "#4d7fc0", "#a86596", "#3a9da4", "#fffdf8"),
+    },
 }
 
 
@@ -852,6 +867,13 @@ def build_theme_css(theme_name):
         .host-selected, .tile-focused .tile-header {{ border-color: {t['accent']}; border-left-width: 3px; }}
         notebook tab:checked {{ border-top: 2px solid {t['accent']}; }}
         .section {{ font-weight: 700; letter-spacing: 0.4px; }}
+        """
+    elif theme_name == "fc_red_white":
+        football_css = f"""
+        button:not(.titlebutton) {{ border-radius: 2px; box-shadow: inset 0 -2px alpha({t['accent']}, 0.16); }}
+        .host-selected, .tile-focused .tile-header {{ border-color: {t['accent']}; border-left-width: 3px; }}
+        notebook tab:checked {{ border-top: 2px solid {t['accent']}; }}
+        .brand, .section {{ font-family: monospace; font-weight: 700; }}
         """
     return f"""
         * {{ font-size: 13px; }}

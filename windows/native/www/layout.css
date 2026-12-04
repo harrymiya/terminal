@@ -50,6 +50,23 @@
 :root[data-theme="football_classic"] .session-tab.active {
   border-left: 3px solid var(--accent);
 }
+:root[data-theme="fc_red_white"] .sidebar-brand .brand,
+:root[data-theme="fc_red_white"] .section-heading {
+  font-family: "Courier New", monospace;
+  font-weight: 800;
+  letter-spacing: .06em;
+}
+:root[data-theme="fc_red_white"] .button,
+:root[data-theme="fc_red_white"] .select,
+:root[data-theme="fc_red_white"] .input,
+:root[data-theme="fc_red_white"] .session-tab {
+  border-radius: 2px;
+}
+:root[data-theme="fc_red_white"] .flat-list-button.selected,
+:root[data-theme="fc_red_white"] .workspace-button.selected,
+:root[data-theme="fc_red_white"] .session-tab.active {
+  border-left: 3px solid var(--accent);
+}
 
 @keyframes wordmark-breathe {
   0%, 100% {

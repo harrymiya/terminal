@@ -156,6 +156,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -270,7 +271,12 @@ private var Coral by mutableStateOf(Color(0xFFFF8278))
 private var SelectedSurface by mutableStateOf(Color(0xFF20342F))
 
 private fun applyAndroidTheme(theme: String) {
-    if (theme == "football_classic") {
+    if (theme == "fc_red_white") {
+        Ink=Color(0xFFF7F4ED); Panel=Color(0xFFFFFDF8); PanelRaised=Color(0xFFF0ECE4)
+        Edge=Color(0xFFD4CBC1); White=Color(0xFF242321); Muted=Color(0xFF746E69)
+        Mint=Color(0xFFD62828); Blue=Color(0xFF315C9B); Coral=Color(0xFFC51F2B)
+        SelectedSurface=Color(0xFFF7D9D5)
+    } else if (theme == "football_classic") {
         Ink=Color(0xFF07130D); Panel=Color(0xFF0D1D14); PanelRaised=Color(0xFF14281B)
         Edge=Color(0xFF2D4A32); White=Color(0xFFF1F7EA); Muted=Color(0xFFA0B99D)
         Mint=Color(0xFFA8E63A); Blue=Color(0xFF70C7ED); Coral=Color(0xFFFF725E)
@@ -695,11 +701,16 @@ private fun RemoteTerminalApp(
             }
         }
     }
-    MaterialTheme(colorScheme = darkColorScheme(
+    val appColorScheme = if (appTheme == "fc_red_white") lightColorScheme(
+        primary = Mint, onPrimary = Color.White, secondary = Blue, background = Ink, surface = Panel,
+        onBackground = White, onSurface = White, error = Coral, surfaceVariant = PanelRaised,
+        outline = Edge, inverseSurface = PanelRaised, inverseOnSurface = White, inversePrimary = Mint,
+    ) else darkColorScheme(
         primary = Mint, onPrimary = Ink, secondary = Blue, background = Ink, surface = Panel,
         onBackground = White, onSurface = White, error = Coral,
         inverseSurface = PanelRaised, inverseOnSurface = White, inversePrimary = Mint,
-    )) {
+    )
+    MaterialTheme(colorScheme = appColorScheme) {
         LaunchedEffect(Unit) {
             dev.remote.terminal.update.AppUpdateController.check(appContext)
         }
@@ -1063,7 +1074,7 @@ private fun RemoteTerminalApp(
             if (syncToken.isNotBlank()) {
                 val syncedTheme = withContext(Dispatchers.IO) { runCatching { SyncClient.getThemePreference() }.getOrNull() }
                 if (syncedTheme != null) {
-                    val androidTheme = if (syncedTheme == "football_classic") "football_classic" else ""
+                    val androidTheme = syncedTheme.takeIf { it in setOf("football_classic", "fc_red_white") }.orEmpty()
                     appTheme = androidTheme
                     store.saveTheme(androidTheme)
                 }
@@ -7949,7 +7960,7 @@ private fun SettingsScreen(
                             SettingsGroup("外观") {
                                 SettingsLink(
                                     SettingsSection.APPEARANCE,
-                                    if (appTheme == "football_classic") "球场经典 · 实况足球风格" else "默认深色 · 选择主题",
+                                    when (appTheme) { "football_classic" -> "球场经典 · 实况足球风格"; "fc_red_white" -> "FC 红白风"; else -> "默认深色 · 选择主题" },
                                     Icons.Default.Settings,
                                 ) { selectedSection = SettingsSection.APPEARANCE.name }
                             }
@@ -8671,15 +8682,16 @@ private fun SettingsScreen(
                         SettingsSection.APPEARANCE -> {
                             SettingsCard {
                                 SettingsCardHeader(
-                                    title = "球场经典主题",
-                                    description = "以经典足球游戏菜单为灵感：夜场球场的深绿底色、草坪绿高亮和记分牌式明暗层次。会同步到已登录的 PC 与 Web 端。",
-                                    badge = if (appTheme == "football_classic") "已启用" else null,
+                                    title = "界面主题",
+                                    description = "球场经典采用夜场草坪绿；FC 红白风采用暖白底、主机红和复古硬边框。会同步到已登录的其他端。",
+                                    badge = when (appTheme) { "football_classic" -> "球场经典"; "fc_red_white" -> "FC 红白风"; else -> null },
                                 )
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 listOf(
                                     Triple("", "默认深色", "保留当前标准深色界面配色。"),
                                     Triple("football_classic", "球场经典", "深夜球场绿、明亮草坪绿与清晰的比赛状态色。"),
+                                    Triple("fc_red_white", "FC 红白风", "暖白机身色、经典主机红和方正像素感边框。"),
                                 ).forEach { (theme, title, description) ->
                                     SettingsRadioCard(
                                         title = title,
