@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import THEMES from './themes.json';
 import AGENT_ICONS from '../../../../assets/agent-icons/catalog.json';
 import { createAutoConfirmState, observeAutoConfirm, resetAutoConfirm } from './auto-confirm.js';
-import { createRemoteAutoConfirmState, createRemoteInputQueue, deliverRemoteEvents, remoteAutoConfirmMode, remoteMonitorPaneName } from './remote-auto-confirm.js';
+import { createRemoteAutoConfirmState, createRemoteInputQueue, deliverRemoteEvents, remoteAutoConfirmMode, remoteAutoConfirmMonitorReady, remoteMonitorPaneName } from './remote-auto-confirm.js';
 import { agentAvailable, createJarvis, promptReady } from './jarvis.js';
 import {
   annotateSessionGroups,
@@ -122,6 +122,7 @@ async function syncRemoteAutoConfirm(session) {
   try {
     const result = await requestRemoteAutoConfirm(session, 'sync', {
       enabled: Boolean(config.auto_enter),
+      monitoring_enabled: true,
       delay_seconds: Math.max(1, Math.min(30, Math.ceil((Number(config.auto_enter_delay) || 1000) / 1000))),
     });
     if (state.revision !== revision) return;
@@ -129,12 +130,13 @@ async function syncRemoteAutoConfirm(session) {
     state.configureReply = result.configure_reply || null;
     state.startReply = result.start_reply || null;
     state.error = result.error || '';
+    state.monitorReady = remoteAutoConfirmMonitorReady(state);
     state.ready = remoteMode(session) === 'remote';
     session.remoteUnavailableShown = false;
-    if (state.ready && !session.remoteEventsTimer) {
+    if (state.monitorReady && !session.remoteEventsTimer) {
       session.remoteEventsTimer = setInterval(() => { void pollRemoteAutoConfirmEvents(session); }, 6000);
       void pollRemoteAutoConfirmEvents(session);
-    } else if (!state.ready) {
+    } else if (!state.monitorReady) {
       clearInterval(session.remoteEventsTimer);
       session.remoteEventsTimer = null;
     }
@@ -143,6 +145,7 @@ async function syncRemoteAutoConfirm(session) {
     state.syncPending = false;
     state.error = error instanceof Error ? error.message : String(error);
     state.ready = false;
+    state.monitorReady = false;
     remoteInputError(session, state.error);
   }
 }
@@ -175,7 +178,7 @@ function publishRemoteTaskEvent(session, event) {
   return true;
 }
 async function pollRemoteAutoConfirmEvents(session) {
-  if (remoteMode(session) !== 'remote' || session.remoteEventsBusy) return;
+  if (!session.remoteAutoConfirm.monitorReady || session.remoteEventsBusy) return;
   session.remoteEventsBusy = true;
   try {
     const result = await requestRemoteAutoConfirm(session, 'events');

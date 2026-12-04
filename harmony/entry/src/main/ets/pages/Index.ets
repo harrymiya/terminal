@@ -3,7 +3,7 @@ import vibrator from '@ohos.vibrator';
 import { AccountSettings, AgentPreset, HostProfile, ProjectDirectory, defaultAccountSettings } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { syncCoordinator } from '../sync/SyncCoordinator';
-import { sessionCoordinator, syncAndRestoreSharedSessions } from '../session/SessionCoordinatorRuntime';
+import { remoteAutoConfirmManager, sessionCoordinator, syncAndRestoreSharedSessions } from '../session/SessionCoordinatorRuntime';
 import { LayoutOverride, resolveWorkspaceLayout } from '../session/SessionPolicy';
 import { PadPaneLayout, nextPadPaneLayout } from '../session/PadPaneLayout';
 import { TerminalSessionState } from '../session/TerminalSessionState';
@@ -18,7 +18,6 @@ import { OperationLogsPage, OperationLogsPageCallbacks } from './OperationLogsPa
 import { SettingsPage, SettingsPageCallbacks } from './SettingsPage';
 import { AutoConfirmAdapter, autoConfirmEngine } from '../settings/AutoConfirmEngine';
 import { quotaReader } from '../settings/QuotaReader';
-import { TerminalRow } from '../terminal/TerminalTypes';
 import { JarvisCoordinator } from '../jarvis/JarvisCoordinator';
 import { JarvisConfig } from '../jarvis/JarvisConfig';
 import { ModelClient } from '../jarvis/ModelClient';
@@ -60,6 +59,7 @@ class HarmonyAutoConfirmAdapter implements AutoConfirmAdapter {
   async loadSettings(): Promise<AccountSettings> { return await localStore.loadAccountSettings(localStore.activeAccountName()); }
   async saveSettings(settings: AccountSettings): Promise<void> {
     await syncCoordinator.updateSettings(settings);
+    await remoteAutoConfirmManager.updateSettings(settings);
   }
   async sendInput(sessionId: string, text: string): Promise<void> { await sessionCoordinator.send(sessionId, text); }
   taskName(sessionId: string): string {
@@ -113,7 +113,6 @@ struct Index {
   private quotaIntervalSeconds: number = 60;
   private unsubscribe: (() => void) | undefined = undefined;
   private quotaTimer: number = -1;
-  private autoConfirmTimer: number = -1;
   private readonly homeCallbacks: HomePageCallbacks = new HomePageCallbacks();
   private readonly sidebarCallbacks: AppSidebarCallbacks = new AppSidebarCallbacks();
   private readonly workspaceCallbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
@@ -140,9 +139,6 @@ struct Index {
     });
     this.configureAutoConfirm();
     this.quotaTimer = setInterval((): void => { void this.pollQuotas(); }, 10000);
-    this.autoConfirmTimer = setInterval((): void => {
-      this.observeAutoConfirm(this.sessions);
-    }, 1000);
     sessionCoordinator.setHostKeyApprovalHandler((challenge: HostKeyChallenge): Promise<boolean> =>
       this.confirmHostKey(challenge));
     this.homeCallbacks.onOpenWorkspace = (): void => { this.navigate('terminal'); };
@@ -214,8 +210,6 @@ struct Index {
     this.unsubscribe = undefined;
     if (this.quotaTimer >= 0) clearInterval(this.quotaTimer);
     this.quotaTimer = -1;
-    if (this.autoConfirmTimer >= 0) clearInterval(this.autoConfirmTimer);
-    this.autoConfirmTimer = -1;
   }
 
   build() {
@@ -464,18 +458,6 @@ struct Index {
         secondaryButton: { value: '确认执行', action: (): void => resolve(true) }
       });
     });
-  }
-
-  private observeAutoConfirm(sessions: TerminalSessionState[]): void {
-    for (const state of sessions) {
-      if (state.connectionState !== 'connected') {
-        autoConfirmEngine.cancel(state.task.id);
-        continue;
-      }
-      const screen: TerminalRow[] = state.snapshot.screen;
-      const text: string = screen.map((row: TerminalRow): string => row.map((cell): string => cell.text).join('')).join('\n');
-      autoConfirmEngine.observe(state.task.id, text);
-    }
   }
 
   private async pollQuotas(): Promise<void> {

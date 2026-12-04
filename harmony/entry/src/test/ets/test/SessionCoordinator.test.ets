@@ -6,13 +6,15 @@ import {
   SessionCoordinator,
   SessionExecResult,
   SessionHostKeyApproval,
+  SessionHostCredentials,
+  SessionRemoteMonitor,
   SessionPersistence,
-  SessionTransport,
-  SessionHostCredentials
+  SessionTransport
 } from '../../../main/ets/session/SessionCoordinator';
 import { SessionMutationMethod, SyncSessionItem } from '../../../main/ets/sync/SyncConflict';
 import { SyncSnapshot } from '../../../main/ets/sync/SyncCoordinator';
 import { HostState } from '../../../main/ets/sync/SyncClient';
+import { TerminalSessionState } from '../../../main/ets/session/TerminalSessionState';
 
 const testHost: HostProfile = {
   id: 'session-host', name: 'Session Host', address: 'dev.example.test', port: 22, username: 'dev',
@@ -116,6 +118,21 @@ class FakeSessionTransport implements SessionTransport {
   }
 }
 
+class FakeSessionRemoteMonitor implements SessionRemoteMonitor {
+  calls: string[] = [];
+  denyInput: boolean = false;
+  onSessionConnected(_state: TerminalSessionState): void { this.calls.push('connected'); }
+  onBackground(): void { this.calls.push('background'); }
+  async onSessionClosing(_state: TerminalSessionState): Promise<void> { this.calls.push('closing'); }
+  async sendManualInput(_state: TerminalSessionState, send: () => Promise<void>): Promise<void> {
+    this.calls.push('lease-request');
+    if (this.denyInput) throw new Error('lease denied');
+    this.calls.push('lease-granted');
+    await send();
+    this.calls.push('lease-released');
+  }
+}
+
 function createCoordinator(storage: FakeSessionPersistence, ssh: FakeSessionTransport): SessionCoordinator {
   return new SessionCoordinator(storage, ssh, new HostRouteResolver(async (): Promise<boolean> => true));
 }
@@ -149,6 +166,25 @@ export default function sessionCoordinatorTest(): void {
         coordinator.send(state.task.id, 'C')
       ]);
       expect(ssh.writes.join('')).assertEqual('ABC');
+    });
+
+    it('waits for the remote input gate before sending and never writes after a denied lease', 0, async () => {
+      const storage = new FakeSessionPersistence();
+      const ssh = new FakeSessionTransport();
+      const coordinator = createCoordinator(storage, ssh);
+      const gate = new FakeSessionRemoteMonitor();
+      coordinator.setRemoteMonitor(gate);
+      const state = await coordinator.openTask(testHost, testDirectory, testAgent);
+      await coordinator.send(state.task.id, 'A');
+      expect(gate.calls.indexOf('lease-request') >= 0).assertTrue();
+      expect(gate.calls.indexOf('lease-granted') < gate.calls.indexOf('lease-released')).assertTrue();
+      expect(ssh.writes[0]).assertEqual('A');
+
+      gate.denyInput = true;
+      let failed: boolean = false;
+      try { await coordinator.send(state.task.id, 'B'); } catch (_error) { failed = true; }
+      expect(failed).assertTrue();
+      expect(ssh.writes.join('')).assertEqual('A');
     });
 
     it('closes a local tab without killing its remote tmux session', 0, async () => {

@@ -98,15 +98,14 @@
 - Consumes the Task 1 JSON-lines CLI through `SessionCoordinator.execInSession()` and the active session's resolved tmux server/socket.
 - Produces a host-level remote setting, per-session monitor status, awaitable manual-input lease, and durable event replay/acknowledgement.
 - Foreground re-entry reconciles the remote monitor state, reconnects sessions, syncs pane output, and posts de-duplicated task notifications; no unsupported background keep-alive mode is added.
-- Foreground task completion/failure plays the existing system-compliant alert sound; suspended completion is replayed after resume, subject to notification permissions and DND.
+- The remote task monitor continues recording task completion/failure while auto-confirm is disabled. When HarmonyOS resumes, its system notification slot can alert according to user notification and DND settings.
 
-- [ ] **Step 1: Write failing ArkTS tests** for monitor protocol status, host setting propagation, input lease acknowledgement order, event ID replay/ack, and duplicate task-state transitions.
-- [ ] **Step 2: Run the focused ArkTS tests and verify they fail** for missing remote monitor coordination.
-- [ ] **Step 3: Implement Harmony session lifecycle and remote input lease hooks** so remote session input is gated on lease acknowledgement before first-byte dispatch.
-- [ ] **Step 4: Implement foreground reconciliation and event notification/sound** using existing watcher/notification APIs; remove remote sessions from the local auto-confirm timer after monitor acknowledgement.
-- [ ] **Step 5: Run `hvigorw.bat test` from `harmony/` and verify all new ArkTS tests and existing tests pass.**
-- [ ] **Step 6: Build a debug HAP** with the official DevEco `hvigorw.bat assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon` command.
-- [ ] **Step 7: Commit** Harmony remote coordination and alerts as `feat(harmony): use remote auto-confirm monitors`.
+- [x] **Step 1: Add ArkTS regression tests** for monitor readiness while auto-confirm is off and input lease acknowledgement order.
+- [x] **Step 2: Implement Harmony session lifecycle and remote input lease hooks** so remote session input is gated on lease acknowledgement before first-byte dispatch.
+- [x] **Step 3: Implement foreground reconciliation and event notification** using the system notification slot; the remote process keeps observing while the app is suspended.
+- [x] **Step 4: Run `hvigorw.bat test` from `harmony/` and confirm all 109 ArkTS tests pass.**
+- [x] **Step 5: Build a debug HAP** with the official DevEco assemble command; install and launch it on the connected MatePad.
+- [ ] **Step 6: Commit** Harmony remote coordination and alerts as `feat(harmony): use remote auto-confirm monitors`.
 
 ### Task 4: Harmony terminal responsiveness, input, layout, and UI parity
 

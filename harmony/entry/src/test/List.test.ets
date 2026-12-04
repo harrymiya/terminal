@@ -11,6 +11,7 @@ import managementPolicyTest from './ets/test/ManagementPolicy.test';
 import remoteFilePolicyTest from './ets/test/RemoteFilePolicy.test';
 import managementQueueTest from './ets/test/ManagementMutationQueue.test';
 import autoConfirmPolicyTest from './ets/test/AutoConfirmPolicy.test';
+import remoteAutoConfirmTest from './ets/test/RemoteAutoConfirm.test';
 import quotaPolicyTest from './ets/test/QuotaPolicy.test';
 import operationLogPolicyTest from './ets/test/OperationLogPolicy.test';
 import updatePolicyTest from './ets/test/UpdatePolicy.test';
@@ -38,6 +39,7 @@ export default function testsuite() {
   remoteFilePolicyTest();
   managementQueueTest();
   autoConfirmPolicyTest();
+  remoteAutoConfirmTest();
   quotaPolicyTest();
   operationLogPolicyTest();
   updatePolicyTest();

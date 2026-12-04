@@ -67,7 +67,9 @@ export struct TerminalTile {
           Text(this.session.autoConfirmRemainingSeconds > 0 ?
             `自动确认倒计时 ${this.session.autoConfirmRemainingSeconds}s` :
             (this.sendFeedback.length > 0 ? this.sendFeedback :
-              (this.clipboardNotice.length > 0 ? this.clipboardNotice : this.session.status)))
+              (this.clipboardNotice.length > 0 ? this.clipboardNotice :
+                (this.session.remoteAutoConfirmError.length > 0 ? `远端监工异常 · ${this.session.remoteAutoConfirmError}` :
+                  (this.session.remoteAutoConfirmReady ? this.session.remoteAutoConfirmStatus : this.session.status)))))
             .fontSize(7)
             .fontColor(this.session.connectionState === 'connected' ? '#52C8A0' : '#E4B36A')
             .maxLines(1)
@@ -187,7 +189,11 @@ export struct TerminalTile {
       if (submitted) this.showSendFeedback('已发送到远端');
     } catch (error) {
       if (submitted) this.showSendFeedback('发送失败');
-      this.session.setStatus(`未发送 · ${errorText(error)}`, 'disconnected');
+      if (this.session.connectionState === 'connected') {
+        this.session.setRemoteAutoConfirmStatus('远端输入未发送', this.session.remoteAutoConfirmReady, errorText(error));
+      } else {
+        this.session.setStatus(`未发送 · ${errorText(error)}`, 'disconnected');
+      }
     }
   }
 

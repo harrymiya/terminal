@@ -14,12 +14,18 @@ export function createRemoteAutoConfirmState({ sessionId, hostId }) {
     startReply: null,
     error: '',
     ready: false,
+    monitorReady: false,
     syncPending: false,
   };
 }
 
 function validReply(reply) {
   return reply?.protocol_version === REMOTE_AUTO_CONFIRM_PROTOCOL_VERSION && reply?.ok === true;
+}
+
+export function remoteAutoConfirmMonitorReady(state) {
+  return validReply(state?.configureReply) && state.configureReply.monitoring_enabled === true &&
+    validReply(state?.startReply) && state.startReply.status === 'running';
 }
 
 export function remoteAutoConfirmMode({ isRemote, enabled, state }) {

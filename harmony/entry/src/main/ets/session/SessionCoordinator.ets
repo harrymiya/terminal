@@ -66,6 +66,14 @@ export interface SessionHostCredentials {
 
 export type SessionListListener = (sessions: TerminalSessionState[], activeId: string) => void;
 
+/** Coordinates per-pane input with the remote monitor without owning the SSH transport. */
+export interface SessionRemoteMonitor {
+  onSessionConnected(state: TerminalSessionState): void;
+  onBackground(): void;
+  onSessionClosing(state: TerminalSessionState): Promise<void>;
+  sendManualInput(state: TerminalSessionState, send: () => Promise<void>): Promise<void>;
+}
+
 /** Owns task lifetime, SSH PTYs and buffers separately from route and tile components. */
 export class SessionCoordinator {
   private readonly persistence: SessionPersistence;
@@ -82,6 +90,7 @@ export class SessionCoordinator {
   private hostKeyApproval: SessionHostKeyApproval = async (): Promise<boolean> => false;
   private networkListener: connection.NetConnection | undefined = undefined;
   private readonly pendingResizes: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+  private remoteMonitor: SessionRemoteMonitor | undefined = undefined;
   private readonly netAvailable = (_handle: connection.NetHandle): void => {
     void this.reconnectDisconnected();
   };
@@ -106,6 +115,10 @@ export class SessionCoordinator {
 
   setHostKeyApprovalHandler(handler: SessionHostKeyApproval): void {
     this.hostKeyApproval = handler;
+  }
+
+  setRemoteMonitor(monitor: SessionRemoteMonitor): void {
+    this.remoteMonitor = monitor;
   }
 
   subscribe(listener: SessionListListener): () => void {
@@ -300,6 +313,7 @@ export class SessionCoordinator {
     if (state === undefined) return;
 
     autoConfirmEngine.cancel(id);
+    await this.remoteMonitor?.onSessionClosing(state);
     if (terminateRemote) await this.terminateRemote(state);
     const connectionId: number = state.markClosed();
     this.sessionsById.delete(id);
@@ -319,22 +333,26 @@ export class SessionCoordinator {
       throw new Error('SSH 会话当前未连接，输入未发送');
     }
     if (data.length > 0) autoConfirmEngine.cancel(id);
-    const connectionId: number = state.currentConnectionId();
-    const previous: Promise<void> = this.pendingWrites.get(id) ?? Promise.resolve();
-    const queued: Promise<void> = previous.catch((): void => {}).then(async (): Promise<void> => {
-      const current: TerminalSessionState | undefined = this.sessionsById.get(id);
-      if (current === undefined || current.connectionState !== 'connected' ||
-        current.currentConnectionId() !== connectionId) {
-        throw new Error('SSH 会话已变化，输入未发送');
+    const send = async (): Promise<void> => {
+      const connectionId: number = state.currentConnectionId();
+      const previous: Promise<void> = this.pendingWrites.get(id) ?? Promise.resolve();
+      const queued: Promise<void> = previous.catch((): void => {}).then(async (): Promise<void> => {
+        const current: TerminalSessionState | undefined = this.sessionsById.get(id);
+        if (current !== state || current.connectionState !== 'connected' ||
+          current.currentConnectionId() !== connectionId) {
+          throw new Error('SSH 会话已变化，输入未发送');
+        }
+        await this.ssh.write(connectionId, data);
+      });
+      this.pendingWrites.set(id, queued);
+      try {
+        await queued;
+      } finally {
+        if (this.pendingWrites.get(id) === queued) this.pendingWrites.delete(id);
       }
-      await this.ssh.write(connectionId, data);
-    });
-    this.pendingWrites.set(id, queued);
-    try {
-      await queued;
-    } finally {
-      if (this.pendingWrites.get(id) === queued) this.pendingWrites.delete(id);
-    }
+    };
+    if (this.remoteMonitor !== undefined) await this.remoteMonitor.sendManualInput(state, send);
+    else await send();
   }
 
   async execInSession(id: string, command: string, timeoutMs: number = 30000): Promise<SessionExecResult> {
@@ -426,6 +444,7 @@ export class SessionCoordinator {
     // connect must start a fresh read from the local vault.
     this.credentialsByHost.clear();
     this.reconnecting.clear();
+    this.remoteMonitor?.onBackground();
     this.sessions.forEach((state: TerminalSessionState): void => {
       state.interruptPendingConnection('应用进入后台时连接中断，返回后将自动重试…');
     });
@@ -502,6 +521,7 @@ export class SessionCoordinator {
         return;
       }
       state.setConnection(connectionId, token, activeRoute.isLan ? '局域网' : '外网');
+      this.remoteMonitor?.onSessionConnected(state);
       this.publish();
       if (!restoreOnly && initialCommand.length > 0) await this.ssh.write(connectionId, `${initialCommand}\r`);
       void this.readLoop(state, connectionId, token);

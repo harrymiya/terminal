@@ -407,20 +407,19 @@ public partial class MainWindow : Window
                 {
                     case "sync":
                         await EnsureRemoteAutoConfirmSidecarAsync(hostClone, hostKey).ConfigureAwait(false);
-                        if (enabled) await RunRemoteAutoConfirmRequestAsync(hostClone, "install", null).ConfigureAwait(false);
+                        await RunRemoteAutoConfirmRequestAsync(hostClone, "install", null).ConfigureAwait(false);
                         var configuration = await RunRemoteAutoConfirmRequestAsync(hostClone, "configure", new Dictionary<string, object?>
                         {
                             ["enabled"] = enabled,
+                            ["monitoring_enabled"] = true,
                             ["delay_seconds"] = delaySeconds,
                         }).ConfigureAwait(false);
-                        JsonElement? started = enabled
-                            ? await RunRemoteAutoConfirmRequestAsync(hostClone, "start", new Dictionary<string, object?>
-                            {
-                                ["session_id"] = pane,
-                            }).ConfigureAwait(false)
-                            : null;
-                        if (enabled && (started is not JsonElement startedReply || startedReply.GetProperty("status").GetString() != "running"))
-                            throw new InvalidOperationException("远端自动确认监视器未进入运行状态。");
+                        JsonElement? started = await RunRemoteAutoConfirmRequestAsync(hostClone, "start", new Dictionary<string, object?>
+                        {
+                            ["session_id"] = pane,
+                        }).ConfigureAwait(false);
+                        if (started is not JsonElement startedReply || startedReply.GetProperty("status").GetString() != "running")
+                            throw new InvalidOperationException("远端任务监视器未进入运行状态。");
                         result = new JsonObject
                         {
                             ["configure_reply"] = JsonNode.Parse(configuration.GetRawText()),

@@ -86,6 +86,25 @@ class RemoteAutoConfirmTests(unittest.TestCase):
         self.assertEqual(self.store.tick(other_session, now=13.1)["state"], "sent")
         self.assertEqual(self.tmux.sends, ["rdt_a1b2c3", other_session])
 
+    def test_task_monitor_stays_running_and_records_completion_when_auto_confirm_is_disabled(self):
+        self.store.configure(enabled=False, delay_seconds=2, monitoring_enabled=True)
+        status = self.store.monitor_status("rdt_a1b2c3")
+        self.assertTrue(status["config"]["monitoring_enabled"])
+        self.assertFalse(status["config"]["enabled"])
+        self.assertEqual(status["monitor"]["status"], "running")
+        self.tmux.panes["rdt_a1b2c3"] = "All 12 tests passed"
+
+        result = self.store.tick("rdt_a1b2c3", now=10)
+
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual([event["kind"] for event in self.store.list_events()], ["completed"])
+        self.assertEqual(self.tmux.sends, [])
+
+    def test_legacy_configure_keeps_monitoring_tied_to_auto_confirm(self):
+        self.store.configure(enabled=False, delay_seconds=2)
+        self.assertFalse(self.store.monitor_status()["config"]["monitoring_enabled"])
+        self.assertEqual(self.store.monitor_status("rdt_a1b2c3")["monitor"]["status"], "stopped")
+
     def test_only_stable_supported_prompt_is_sent_once(self):
         self.tmux.panes["rdt_a1b2c3"] = "Do you want to run this command?\n> 1. Yes, proceed\n  2. No"
         first = self.store.tick("rdt_a1b2c3", now=10)

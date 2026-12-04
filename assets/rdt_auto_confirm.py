@@ -265,7 +265,8 @@ class AutoConfirmStore:
     def _default_state(self) -> dict:
         return {
             "schema_version": PROTOCOL_VERSION,
-            "config": {"enabled": False, "delay_seconds": DEFAULT_DELAY_SECONDS,
+            "config": {"enabled": False, "monitoring_enabled": False,
+                       "delay_seconds": DEFAULT_DELAY_SECONDS,
                        "policy_version": PROMPT_POLICY_VERSION},
             "monitors": {},
             "leases": {},
@@ -279,6 +280,8 @@ class AutoConfirmStore:
             value = json.loads(self.state_file.read_text(encoding="utf-8"))
             if value.get("schema_version") != PROTOCOL_VERSION:
                 raise RuntimeError("Remote state protocol mismatch; upgrade the client and sidecar")
+            config = value.setdefault("config", {})
+            config.setdefault("monitoring_enabled", bool(config.get("enabled", False)))
             return value
         except (OSError, json.JSONDecodeError, AttributeError) as error:
             raise RuntimeError("Remote auto-confirm state is unreadable") from error
@@ -300,27 +303,41 @@ class AutoConfirmStore:
                 os.unlink(temporary)
 
     def configure(self, enabled: bool, delay_seconds: int = DEFAULT_DELAY_SECONDS,
-                  policy_version: int = PROMPT_POLICY_VERSION) -> dict:
+                  policy_version: int = PROMPT_POLICY_VERSION,
+                  monitoring_enabled: bool | None = None) -> dict:
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
+        if monitoring_enabled is None:
+            monitoring_enabled = enabled
+        if not isinstance(monitoring_enabled, bool):
+            raise ValueError("monitoring_enabled must be a boolean")
         if isinstance(delay_seconds, bool) or not isinstance(delay_seconds, int) or not MIN_DELAY_SECONDS <= delay_seconds <= MAX_DELAY_SECONDS:
             raise ValueError(f"delay_seconds must be between {MIN_DELAY_SECONDS} and {MAX_DELAY_SECONDS}")
         if policy_version != PROMPT_POLICY_VERSION:
             raise ValueError("Unsupported prompt policy version; auto-confirm remains disabled")
         with _exclusive_lock(self.state_lock):
             state = self._read_state()
-            state["config"] = {"enabled": enabled, "delay_seconds": delay_seconds,
+            state["config"] = {"enabled": enabled, "monitoring_enabled": monitoring_enabled,
+                               "delay_seconds": delay_seconds,
                                "policy_version": policy_version}
-            if not enabled:
+            if not monitoring_enabled:
                 for monitor in state["monitors"].values():
                     monitor["status"] = "stopped"
                     monitor["prompt_signature"] = ""
                     monitor["first_seen"] = 0
+                    monitor["send_state"] = "idle"
+                state["leases"] = {}
+            elif not enabled:
+                for monitor in state["monitors"].values():
+                    monitor["prompt_signature"] = ""
+                    monitor["first_seen"] = 0
+                    monitor["send_state"] = "idle"
                 state["leases"] = {}
             self._write_state(state)
-        if not enabled:
+        if not monitoring_enabled:
             self._terminate_workers()
-        return {"enabled": enabled, "delay_seconds": delay_seconds,
+        return {"enabled": enabled, "monitoring_enabled": monitoring_enabled,
+                "delay_seconds": delay_seconds,
                 "policy_version": policy_version}
 
     def start_monitor(self, session_name: str, socket_path: str | None = None, now: float | None = None) -> dict:
@@ -339,8 +356,8 @@ class AutoConfirmStore:
                 raise TmuxSessionMissing(f"tmux session {session_name} disappeared while starting its monitor")
             with _exclusive_lock(self.state_lock):
                 state = self._read_state()
-                if not state["config"]["enabled"]:
-                    raise RuntimeError("Auto-confirm is disabled in the host-wide configuration")
+                if not state["config"].get("monitoring_enabled", state["config"].get("enabled", False)):
+                    raise RuntimeError("Remote task monitoring is disabled in the host-wide configuration")
                 existing = state["monitors"].get(session_name)
                 if existing and existing.get("status") == "running" and existing.get("socket_path") == socket_path:
                     return {"monitor_id": existing["monitor_id"], "started": False,
@@ -440,10 +457,10 @@ class AutoConfirmStore:
                 config = state["config"]
                 if not monitor or monitor.get("status") != "running":
                     return {"state": "stopped"}
-                if not config.get("enabled"):
+                if not config.get("monitoring_enabled", config.get("enabled", False)):
                     monitor["status"] = "stopped"
                     self._write_state(state)
-                    return {"state": "disabled"}
+                    return {"state": "monitoring_disabled"}
                 socket_path = monitor["socket_path"]
                 monitor_id = monitor["monitor_id"]
 
@@ -463,10 +480,11 @@ class AutoConfirmStore:
                 lease = state["leases"].get(session_name)
                 if not monitor or monitor.get("monitor_id") != monitor_id or monitor.get("status") != "running":
                     return {"state": "stopped"}
-                if not state["config"].get("enabled"):
+                config = state["config"]
+                if not config.get("monitoring_enabled", config.get("enabled", False)):
                     monitor["status"] = "stopped"
                     self._write_state(state)
-                    return {"state": "disabled"}
+                    return {"state": "monitoring_disabled"}
                 if lease and lease["expires_at"] > timestamp:
                     monitor["prompt_signature"] = ""
                     monitor["first_seen"] = 0
@@ -496,6 +514,13 @@ class AutoConfirmStore:
                         monitor["task_state"] = "running"
                     self._write_state(state)
                     return {"state": task_state}
+                if not config.get("enabled"):
+                    monitor["prompt_signature"] = ""
+                    monitor["first_seen"] = 0
+                    monitor["send_state"] = "idle"
+                    monitor["task_state"] = "needs_action"
+                    self._write_state(state)
+                    return {"state": "needs_action", "signature": prompt}
                 if monitor.get("handled_signature") == prompt:
                     return {"state": "handled", "signature": prompt}
                 if monitor.get("prompt_signature") != prompt:
@@ -685,7 +710,8 @@ def handle_request(request: dict, store: AutoConfirmStore) -> dict:
             result = {"ready": True, "state_dir": str(store.root)}
         elif operation == "configure":
             result = store.configure(request.get("enabled"), request.get("delay_seconds", DEFAULT_DELAY_SECONDS),
-                                     request.get("policy_version", PROMPT_POLICY_VERSION))
+                                     request.get("policy_version", PROMPT_POLICY_VERSION),
+                                     request.get("monitoring_enabled"))
         elif operation == "start":
             session_name = request.get("session_id", "")
             result = store.start_monitor(session_name, request.get("socket_path"))
@@ -733,7 +759,7 @@ def _watch(session_name: str, socket_path: str, monitor_id: str, root: str) -> i
             store.record_event(session_name, "failed", f"远端自动确认监视器错误：{error}",
                                f"monitor-error:{monitor_id}:{type(error).__name__}:{error}")
             result = {"state": "error"}
-        if result["state"] in {"ended", "stopped", "disabled"}:
+        if result["state"] in {"ended", "stopped", "disabled", "monitoring_disabled"}:
             return 0
         time.sleep(POLL_SECONDS)
 

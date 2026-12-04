@@ -113,7 +113,7 @@ export class WatchController {
     const text: string = `${observation.hostName} · ${observation.workspacePath} · ${observation.agentCommand}`;
     const request: notificationManager.NotificationRequest = {
       id: notificationId(observation.sessionId, kind),
-      notificationSlotType: notificationManager.SlotType.OTHER_TYPES,
+      notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: { title, text: text.slice(0, 250) }

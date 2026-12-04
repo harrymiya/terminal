@@ -20,6 +20,7 @@ import {
   SessionHostCredentials,
   SessionTransport
 } from './SessionCoordinator';
+import { RemoteAutoConfirmGateway, RemoteAutoConfirmManager, RemoteExecResult } from '../settings/RemoteAutoConfirm';
 
 class LocalStoreSessionPersistence implements SessionPersistence {
   private readonly store: LocalStore;
@@ -95,6 +96,16 @@ export const sessionCoordinator: SessionCoordinator = new SessionCoordinator(
   new LocalStoreSessionPersistence(localStore),
   new SshNativeSessionTransport(new SshNative(localStore))
 );
+
+class SessionRemoteAutoConfirmGateway implements RemoteAutoConfirmGateway {
+  async exec(sessionId: string, command: string, timeoutMs: number): Promise<RemoteExecResult> {
+    return await sessionCoordinator.execInSession(sessionId, command, timeoutMs);
+  }
+}
+
+export const remoteAutoConfirmManager: RemoteAutoConfirmManager =
+  new RemoteAutoConfirmManager(new SessionRemoteAutoConfirmGateway());
+sessionCoordinator.setRemoteMonitor(remoteAutoConfirmManager);
 
 let latestSharedSessionRestore: Promise<void> = Promise.resolve();
 

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createRemoteAutoConfirmState,
   remoteAutoConfirmMode,
+  remoteAutoConfirmMonitorReady,
   withRemoteInputLease,
   createRemoteInputQueue,
   deliverRemoteEvents,
@@ -20,6 +21,14 @@ test('remote setting is host scoped and start must be acknowledged before remote
   state.startReply = null;
   assert.equal(remoteAutoConfirmMode({ isRemote: true, enabled: false, state }), 'disabled');
   assert.equal(remoteAutoConfirmMode({ isRemote: false, enabled: true, state }), 'local');
+});
+
+test('completion monitoring remains ready while automatic confirmation is disabled', () => {
+  const state = createRemoteAutoConfirmState({ sessionId: 'rdt_0123456789abcdef01', hostId: 'host-a' });
+  state.configureReply = { protocol_version: 1, ok: true, enabled: false, monitoring_enabled: true };
+  state.startReply = { protocol_version: 1, ok: true, started: true, status: 'running' };
+  assert.equal(remoteAutoConfirmMode({ isRemote: true, enabled: false, state }), 'disabled');
+  assert.equal(remoteAutoConfirmMonitorReady(state), true);
 });
 
 test('monitor pane identity uses the shared remote session ID after local view ID remapping', () => {

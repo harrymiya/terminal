@@ -251,7 +251,7 @@ export struct SettingsPage {
   @Builder
   private autoConfirmSection() {
     Column({ space: 8 }) {
-      this.sectionHeader('自动确认与配额', '仅识别明确的默认“是”或当前选中的肯定选项；可随时由人工输入取消');
+      this.sectionHeader('自动确认与配额', '自动确认和任务结束监测由远端 tmux 运行，需要 Python 3；鸿蒙与 Windows 共用主机账号设置。旧客户端和直接 SSH 输入不参与人工输入锁。');
       this.switchRow('自动确认', this.settings.autoEnterEnabled, (value: boolean): void => {
         void autoConfirmEngine.setEnabled(value, this.settings.autoEnterDelaySeconds).then((): void => { this.settings.autoEnterEnabled = value; });
       });

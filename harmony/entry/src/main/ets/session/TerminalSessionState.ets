@@ -20,6 +20,9 @@ export class TerminalSessionState {
   autoConfirmDeadline: number = 0;
   autoConfirmPrompt: string = '';
   autoConfirmRemainingSeconds: number = 0;
+  remoteAutoConfirmStatus: string = '远端监工未同步';
+  remoteAutoConfirmError: string = '';
+  remoteAutoConfirmReady: boolean = false;
   private connectionId: number = 0;
   private generation: number = 0;
   private readonly decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
@@ -111,6 +114,13 @@ export class TerminalSessionState {
   setUnread(unread: boolean): void {
     if (this.unread === unread) return;
     this.unread = unread;
+    this.publish();
+  }
+
+  setRemoteAutoConfirmStatus(status: string, ready: boolean, error: string = ''): void {
+    this.remoteAutoConfirmStatus = status;
+    this.remoteAutoConfirmReady = ready;
+    this.remoteAutoConfirmError = error;
     this.publish();
   }
 
