@@ -913,7 +913,7 @@ function renderSessions({ focus = true } = {}) {
     card.className='terminal-card';
     card.classList.toggle('active', s.id === activeSession);
     card.classList.toggle('inactive', !row && !s.floating);
-    card.innerHTML=`<div class="terminal-head"><svg class="terminal-running-outline" aria-hidden="true"><rect x="2.5" y="2.5" width="calc(100% - 5px)" height="calc(100% - 5px)" rx="2"></rect></svg><span class="terminal-card-title agent-label" title="双击重命名"><span class="terminal-card-name">${escapeHtml(s.title)}</span><button class="terminal-close rename-session" title="编辑实例名称">✎</button></span><span class="terminal-quota quota-batteries" hidden></span><span class="terminal-tools"><button type="button" class="terminal-close reconnect-session" title="重新连接 SSH">重新连接</button><button type="button" class="terminal-close copy-session" title="复制选中文字；按住 Shift 拖动可选择">⧉</button><button type="button" class="terminal-close image-session" title="发送图片或文件">▧</button><button type="button" class="terminal-close minimize-session" title="最小化">−</button><button type="button" class="terminal-close float-session" title="${s.floating ? '还原到工作区' : '浮动窗口'}">□</button><button type="button" class="terminal-close close-session" title="关闭终端">×</button></span></div><div class="terminal-body"></div>`;
+    card.innerHTML=`<div class="terminal-head"><svg class="terminal-running-outline" aria-hidden="true"><rect x="2.5" y="2.5" width="calc(100% - 5px)" height="calc(100% - 5px)" rx="2"></rect></svg><span class="terminal-card-title agent-label" title="双击重命名"><span class="terminal-card-name">${escapeHtml(s.title)}</span><button class="terminal-close rename-session" title="编辑实例名称">✎</button></span><span class="terminal-quota quota-batteries" hidden></span><span class="terminal-tools"><button type="button" class="terminal-close reconnect-session" title="重新连接 SSH">重新连接</button><button type="button" class="terminal-close copy-session" title="复制选中文字；按住 Shift 拖动可选择">⧉</button><button type="button" class="terminal-close image-session" title="上传图片或文件" aria-label="上传图片或文件"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13V3m0 0L6 7m4-4 4 4M3 12v5h14v-5"/></svg></button><button type="button" class="terminal-close minimize-session" title="最小化">−</button><button type="button" class="terminal-close float-session" title="${s.floating ? '还原到工作区' : '浮动窗口'}">□</button><button type="button" class="terminal-close close-session" title="关闭终端">×</button></span></div><div class="terminal-body"></div>`;
     const head = card.querySelector('.terminal-head');
     const title = card.querySelector('.terminal-card-title');
     const icon = sessionAgentIcon(s);
@@ -2234,25 +2234,27 @@ $('image-send').addEventListener('click',()=>{
   setImageDialogControlsDisabled(true);
   if(selectedFile){
     setImageStatus('正在上传文件…');
-    post({action:'upload-file',id:imageTargetSession.id,file_name:selectedFile.name,data:selectedFile.data});
+    post({action:'upload-file',id:imageTargetSession.id,file_name:selectedFile.name,data:selectedFile.data,prompt:$('image-prompt').value});
   }else{
     setImageStatus('正在上传图片…');
-    post({action:'upload-image',id:imageTargetSession.id,data:selectedImage.data});
+    post({action:'upload-image',id:imageTargetSession.id,data:selectedImage.data,prompt:$('image-prompt').value});
   }
 });
 imageDialog.addEventListener('keydown',event=>{
+  if(event.target?.closest('#image-prompt'))return;
   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='v'){
     event.preventDefault();
     event.stopPropagation();
     readClipboardImage();
   }
 });
-imageDialog.addEventListener('paste',event=>{event.preventDefault();readClipboardImage();});
+imageDialog.addEventListener('paste',event=>{if(event.target?.closest('#image-prompt'))return;event.preventDefault();readClipboardImage();});
 imageDialog.addEventListener('cancel',event=>{if(imageUploadBusy)event.preventDefault();});
 imageDialog.addEventListener('close',()=>{
   imageTargetSession=null;
   selectedImage=null;
   selectedFile=null;
+  $('image-prompt').value='';
   $('image-file').value='';
   $('file-file').value='';
   imageUploadBusy=false;
@@ -2293,6 +2295,7 @@ function setImageDialogControlsDisabled(disabled){
   $('image-paste').disabled=disabled||clipboardReadPending;
   for(const button of imageDialog.querySelectorAll('[data-close-dialog]'))button.disabled=disabled;
   $('image-send').disabled=disabled||(!selectedImage&&!selectedFile);
+  $('image-prompt').disabled=disabled;
 }
 function readClipboardImage(){
   if(!imageDialog.open||!imageTargetSession||imageUploadBusy||clipboardReadPending)return;

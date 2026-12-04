@@ -1575,10 +1575,10 @@ class App(Gtk.Window):
         self.tab_header_quota_box.hide()
         self.tab_header_actions.pack_start(self.tab_header_quota_box, False, False, 0)
 
-        self.tab_header_image_button = Gtk.Button.new_from_icon_name("image-x-generic-symbolic", Gtk.IconSize.MENU)
+        self.tab_header_image_button = Gtk.Button.new_from_icon_name("go-up-symbolic", Gtk.IconSize.MENU)
         self.tab_header_image_button.set_relief(Gtk.ReliefStyle.NONE)
         self.tab_header_image_button.get_style_context().add_class("session-header-action")
-        self.tab_header_image_button.set_tooltip_text("发送图片或文件给此终端的 Agent")
+        self.tab_header_image_button.set_tooltip_text("上传图片或文件并发送给此终端的 Agent")
         self.tab_header_image_button.set_no_show_all(True)
         self.tab_header_image_button.connect("clicked", lambda *_: self._click_tab_header_action("image_button"))
         self.tab_header_actions.pack_start(self.tab_header_image_button, False, False, 0)
@@ -4441,6 +4441,9 @@ class App(Gtk.Window):
         box.add(preview)
         status = Gtk.Label(label="尚未选择图片或文件", xalign=0, wrap=True)
         box.add(status)
+        prompt_entry = Gtk.Entry()
+        prompt_entry.set_placeholder_text("附带说明（可选），将与图片或文件一起发送")
+        box.add(prompt_entry)
         buttons = Gtk.Box(spacing=8)
         choose = Gtk.Button(label="选择本地图片…")
         choose_file = Gtk.Button(label="选择文件…")
@@ -4536,6 +4539,8 @@ class App(Gtk.Window):
             set_image(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_image(), "剪贴板图片")
 
         def on_key(_dialog, event):
+            if prompt_entry.has_focus():
+                return False
             if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval in (Gdk.KEY_v, Gdk.KEY_V):
                 if not selected["busy"]:
                     paste_image()
@@ -4556,6 +4561,7 @@ class App(Gtk.Window):
             is_file = selected["file"] is not None
             file_info = selected["file"]
             image, generation = selected["image"], state["generation"]
+            companion_text = " ".join(prompt_entry.get_text().split())
             dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
             choose.set_sensitive(False)
             choose_file.set_sensitive(False)
@@ -4584,9 +4590,10 @@ class App(Gtk.Window):
                         status.set_text(f"{target_type}已上传，但终端连接已变化，未发送路径：" + path)
                     else:
                         if is_file:
-                            terminal.paste_text(f"请查看文件 {shlex.quote(file_info['name'])}，路径：{shlex.quote(path)}")
+                            instruction = f"请查看文件 {shlex.quote(file_info['name'])}，路径：{shlex.quote(path)}"
                         else:
-                            terminal.paste_text("请查看这张图片：" + path)
+                            instruction = "请查看这张图片：" + path
+                        terminal.paste_text((companion_text + " " if companion_text else "") + instruction)
                         terminal.feed_child(b"\r")
                         selected["alive"] = False
                         dialog.destroy()

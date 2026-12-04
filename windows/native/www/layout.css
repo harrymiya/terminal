@@ -797,6 +797,10 @@ body.resizing-tiles-y * {
   margin-top: 11px;
 }
 
+.image-prompt-label { display:block; margin-top:12px; color:var(--muted); font-size:12px; }
+.image-prompt { display:block; min-height:76px; margin-top:5px; resize:vertical; }
+.terminal-tools .image-session svg { display:block; width:15px; height:15px; }
+
 .terminal-head.running .terminal-running-outline,
 .flat-list-button.running .terminal-running-outline {
   opacity: 1;

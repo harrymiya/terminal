@@ -98,6 +98,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Dns
@@ -5579,8 +5580,9 @@ private fun TerminalWorkspace(
     val context = LocalContext.current
     var showUploadDialog by remember { mutableStateOf(false) }
     var isUploading by remember { mutableStateOf(false) }
+    var uploadPrompt by remember { mutableStateOf("") }
 
-    fun processUpload(uri: Uri, isImage: Boolean) {
+    fun processUpload(uri: Uri, isImage: Boolean, prompt: String) {
         if (!currentSession.status.startsWith("已连接") && !currentSession.controller.isConnected()) {
             Toast.makeText(context, "无法发送图片或文件：请先等待该终端连接成功", Toast.LENGTH_SHORT).show()
             return
@@ -5624,12 +5626,15 @@ private fun TerminalWorkspace(
                 val remotePath = currentSession.controller.uploadRemoteFile(bytes, displayName, isImage)
                 withContext(Dispatchers.Main) {
                     isUploading = false
+                    val companionText = prompt.trim().replace(Regex("\\s+"), " ")
                     if (isImage) {
-                        currentSession.controller.send("请查看这张图片：$remotePath\r")
+                        val instruction = "请查看这张图片：$remotePath"
+                        currentSession.controller.send((if (companionText.isBlank()) instruction else "$companionText $instruction") + "\r")
                     } else {
                         val escapedName = displayName.replace("'", "'\\''")
                         val escapedPath = remotePath.replace("'", "'\\''")
-                        currentSession.controller.send("请查看文件 '$escapedName'，路径：'$escapedPath'\r")
+                        val instruction = "请查看文件 '$escapedName'，路径：'$escapedPath'"
+                        currentSession.controller.send((if (companionText.isBlank()) instruction else "$companionText $instruction") + "\r")
                     }
                     Toast.makeText(context, if (isImage) "图片已上传并发送给 Agent" else "文件已上传并发送给 Agent", Toast.LENGTH_SHORT).show()
                 }
@@ -5645,13 +5650,13 @@ private fun TerminalWorkspace(
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        if (uri != null) processUpload(uri, isImage = true)
+        if (uri != null) processUpload(uri, isImage = true, prompt = uploadPrompt)
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        if (uri != null) processUpload(uri, isImage = false)
+        if (uri != null) processUpload(uri, isImage = false, prompt = uploadPrompt)
     }
 
     LaunchedEffect(sessionIds) {
@@ -5685,14 +5690,14 @@ private fun TerminalWorkspace(
                 }
             }
             IconButton(
-                onClick = { showUploadDialog = true },
+                onClick = { uploadPrompt = ""; showUploadDialog = true },
                 enabled = !isUploading,
                 modifier = Modifier.size(40.dp)
             ) {
                 if (isUploading) {
                     CircularProgressIndicator(color = Mint, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(Icons.Default.Add, "上传图片或文件", tint = Mint)
+                    Icon(Icons.Default.FileUpload, "上传图片或文件", tint = Mint)
                 }
             }
         }
@@ -5792,6 +5797,15 @@ private fun TerminalWorkspace(
                             }
                         }
                     }
+                    OutlinedTextField(
+                        value = uploadPrompt,
+                        onValueChange = { uploadPrompt = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("附带说明（可选）") },
+                        placeholder = { Text("输入要和图片或文件一起发送的内容") },
+                        maxLines = 3,
+                        enabled = !isUploading,
+                    )
                 }
             },
             confirmButton = {},

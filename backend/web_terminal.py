@@ -775,15 +775,18 @@ class WebTerminals:
             raise ValueError("文件为空或超过 20 MB")
         if data.get("image") is True:
             command = core.image_upload_command(".jpg")
-            prompt = "请查看这张图片："
+            instruction = "请查看这张图片："
         else:
             extension = Path(string(data, "file_name", 256)).suffix.lower()
             command = core.file_upload_command(extension if re.fullmatch(r"\.[a-z0-9]{1,15}", extension) else "")
-            prompt = "请查看这个文件："
+            file_name = Path(string(data, "file_name", 256)).name
+            instruction = f"请查看文件 {shlex.quote(file_name)}："
         output, _ = self.run(owner, term.host, command, data=content, endpoints=[term.endpoint], timeout=60)
         parts = output.split(b"\0")
         path = parts[-2].decode("utf-8", "replace") if len(parts) >= 3 and parts[-1] == b"" else ""
         if not path.startswith("/") or "\r" in path or "\n" in path:
             raise ValueError("远端未返回有效的文件路径")
-        term.send((prompt + shlex.quote(path) + "\r").encode())
+        prompt = " ".join(string(data, "prompt", 4000).split())
+        message = (prompt + " " if prompt else "") + instruction + shlex.quote(path)
+        term.send((message + "\r").encode())
         return {"path": path}

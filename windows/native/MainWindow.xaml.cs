@@ -1883,7 +1883,7 @@ public partial class MainWindow : Window
             var bytes = Convert.FromBase64String(encoded);
             if (bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片超过 20 MB。");
             var path = await UploadImageBytesAsync(host, bytes, "jpg").ConfigureAwait(false);
-            session.Write("请查看这张图片：" + path + "\r");
+            session.Write(WithAttachmentPrompt(Text(message, "prompt"), "请查看这张图片：" + path) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "image-uploaded", id, path }));
         }
         catch (Exception ex) { Dispatcher.BeginInvoke(() => Send(new { type = "error", id, message = ex.Message })); }
@@ -1905,10 +1905,16 @@ public partial class MainWindow : Window
             var extension = Path.GetExtension(fileName).ToLowerInvariant();
             if (extension.Length < 2 || extension.Length > 16 || extension.Skip(1).Any(character => !((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9')))) extension = "";
             var path = await UploadFileBytesAsync(host, bytes, extension).ConfigureAwait(false);
-            session.Write("请查看文件 " + QuoteShell(fileName) + "，路径：" + QuoteShell(path) + "\r");
+            session.Write(WithAttachmentPrompt(Text(message, "prompt"), "请查看文件 " + QuoteShell(fileName) + "，路径：" + QuoteShell(path)) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "file-uploaded", id, path, file_name = fileName }));
         }
         catch (Exception ex) { Dispatcher.BeginInvoke(() => Send(new { type = "error", id, message = ex.Message })); }
+    }
+
+    private static string WithAttachmentPrompt(string prompt, string instruction)
+    {
+        var normalized = string.Join(" ", prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return normalized.Length == 0 ? instruction : normalized + " " + instruction;
     }
 
     private void ReadClipboardImage(JsonElement message)

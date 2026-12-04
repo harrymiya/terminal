@@ -418,7 +418,7 @@
     const image = message.action === 'upload-image';
     try {
       if (!item?.ready || item.ending) throw new Error('请先连接终端');
-      await web('upload', {channel: item.channel, image, file_name: message.file_name || '', data: message.data});
+      await web('upload', {channel: item.channel, image, file_name: message.file_name || '', data: message.data, prompt: message.prompt || ''});
       emit(image ? 'image-uploaded' : 'file-uploaded', {id: message.id});
     } catch (error) {
       emit('error', {id: message.id, message: error.message});
