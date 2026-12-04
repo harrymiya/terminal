@@ -270,69 +270,18 @@ class PcSessionAutoSyncDuplicationTest(unittest.TestCase):
                 run.assert_called_once()
                 self.assertEqual(run.call_args.args[0][:2], ["/bin/bash", "-c"])
 
-    def test_refresh_host_shared_inflow_preserves_parallel_instances(self):
-        """A second remote session for the same workspace must be restored separately."""
+    def test_desktop_workspace_agent_identity_matches_android_uniqueness_rule(self):
         for platform in ("ubuntu", "omarchy"):
             with self.subTest(platform=platform):
-                client = load_module(f"{platform}/remote-dev-terminal.py", f"client_{platform}")
-                app = client.App.__new__(client.App)
-                host = {
-                    "id": "host_1",
-                    "address": "10.0.0.1",
-                    "port": 22,
-                    "username": "user",
-                    "directories": [{"name": "proj", "path": "/home/user/proj"}],
+                core = load_module(f"{platform}/core.py", f"core_{platform}_workspace_agent_identity")
+                matches = core.matches_workspace_agent_session
+                session = {
+                    "host": {"id": "host_1"},
+                    "item": {"directory_path": "/home/user/proj", "agent_command": "bash -l"},
                 }
-                app.data = {
-                    "hosts": [host],
-                    "sync_url": "http://127.0.0.1:8000",
-                    "auto_sync_enabled": True,
-                    "sync_token": "valid_token",
-                    "sync_username": "testuser",
-                    "pending_session_sync": [],
-                }
-                app.sessions = [
-                    {
-                        "terminal": MagicMock(),
-                        "label": MagicMock(),
-                        "key": ("host_1", 22, "user", "/home/user/proj", "bash -l"),
-                        "id": "local_uuid_abc",
-                        "host": host,
-                        "state": {},
-                        "started_at": time.monotonic(),
-                        "close_button": MagicMock(),
-                    }
-                ]
-                app.canonical_session_host = lambda h: h
-                app.shared_host_key = client.App.shared_host_key
-                app.open_terminal = MagicMock()
-                app.update_sync_status = MagicMock()
-                app.clear_session_sync_mutations = MagicMock()
-                app.pending_session_sync_for = MagicMock(return_value=[])
-
-                # Simulate incoming sessions list with a DIFFERENT session ID for the same workspace
-                incoming_sessions = [
-                    {
-                        "id": "remote_uuid_xyz",
-                        "directory_path": "/home/user/proj",
-                        "directory_name": "proj",
-                        "agent_name": "Bash",
-                        "agent_command": "bash -l",
-                        "display_name": "proj · Bash",
-                    }
-                ]
-
-                # The reconciliation identity is the session ID, not the workspace.
-                remote_ids = {item.get("id") for item in incoming_sessions}
-                key = app.shared_host_key(host)
-                snapshot = dict(host)
-
-                for item in incoming_sessions:
-                    already_active = any(session.get("id") == item.get("id") for session in app.sessions)
-                    if not already_active:
-                        app.open_terminal(None, snapshot, item, activate=False)
-
-                app.open_terminal.assert_called_once()
+                self.assertTrue(matches(session, {"id": "host_1"}, {"path": "/HOME/USER/PROJ"}, {"command": "bash -l"}))
+                self.assertFalse(matches(session, {"id": "host_2"}, {"path": "/home/user/proj"}, {"command": "bash -l"}))
+                self.assertFalse(matches(session, {"id": "host_1"}, {"path": "/home/user/proj"}, {"command": "codex"}))
 
 
 class BackendServerSessionIdempotencyTest(unittest.TestCase):

@@ -130,6 +130,10 @@ assert.equal(
   localSession,
 );
 assert.equal(
+  findExistingSession([localSession], { hostId: 'host-1', directoryPath: '/PROJ/A', agentCommand: 'codex' }),
+  localSession,
+);
+assert.equal(
   findExistingSession([localSession], { hostId: 'host-2', directoryPath: '/proj/a', agentCommand: 'codex' }),
   null,
 );
@@ -210,7 +214,24 @@ const parallelSessionPlan = planSyncedSessionChanges({
   },
   now,
 });
-assert.deepEqual(parallelSessionPlan.toOpen.map(({ item }) => item.id), [id2]);
+assert.deepEqual(parallelSessionPlan.toOpen, []);
+
+const duplicateWorkspacePlan = planSyncedSessionChanges({
+  currentSessions: [
+    {id: id1, remoteId: id1, host: hostCanon, workspace: {path: '/proj/once'}, agent: {command: 'codex'}, startedAt: now - 30_000},
+    {id: id2, remoteId: id2, host: hostCanon, workspace: {path: '/PROJ/ONCE'}, agent: {command: 'codex'}, startedAt: now - 30_000},
+  ],
+  hosts: [hostCanon],
+  syncedHosts: {
+    'canon-host': [
+      {id: id1, directory_path: '/proj/once', directory_name: 'once', agent_name: 'Codex', agent_command: 'codex'},
+      {id: id2, directory_path: '/PROJ/ONCE', directory_name: 'once', agent_name: 'Codex', agent_command: 'codex'},
+    ],
+  },
+  now,
+});
+assert.deepEqual(duplicateWorkspacePlan.toClose, [id2]);
+assert.deepEqual(duplicateWorkspacePlan.toOpen, []);
 
 const manualTitlePlan = planSyncedSessionChanges({
   currentSessions: [{

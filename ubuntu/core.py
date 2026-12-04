@@ -919,6 +919,18 @@ def should_close_missing_shared_session(session, remote_ids, now=None):
     return current_time - session.get("started_at", 0) > 15
 
 
+def matches_workspace_agent_session(session, host, directory, agent):
+    """Match the Android uniqueness key: host, case-insensitive path, and agent command."""
+    current_host = session.get("host") or {}
+    item = session.get("item") or {}
+    path = str(directory.get("path", ""))
+    command = str(agent.get("command", ""))
+    return bool(path and command
+                and current_host.get("id") == host.get("id")
+                and str(item.get("directory_path", "")).casefold() == path.casefold()
+                and item.get("agent_command") == command)
+
+
 def _normalize_signature(sig):
     if not sig:
         return ""

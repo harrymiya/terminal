@@ -21,7 +21,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Vte, GLib, Gdk, GdkPixbuf, Pango
-from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, MAX_SESSIONS, upload_file, download_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
+from core import load_config, save_config, ssh_argv, close_remote_session_command, should_close_missing_shared_session, matches_workspace_agent_session, auto_enter_signature, confirmation_pending, AutoEnterController, quota_agent, quota_key, read_agent_quota, hourly_quota, upload_image, MAX_IMAGE_BYTES, MAX_SESSIONS, upload_file, download_file, MAX_FILE_BYTES, format_file_size, sync_request, sync_data_request, sync_operation_logs, merge_operation_logs, filter_operation_logs, apply_active_session_titles_to_operation_logs, sync_host_key, legacy_sync_keys, ssh_address, ssh_port, ssh_host_fingerprint, sync_auth_request, save_sync_password, load_sync_password, clear_sync_password, render_battery_pixbuf, save_host_password, load_host_password, clear_host_password, ssh_auth_environment, agent_session_title_command, fetch_synced_host_passwords, push_synced_host_password, DEFAULT_AGENTS
 from core import tmux_install_argv
 from core import activate_config_profile
 from version import VERSION
@@ -4712,6 +4712,7 @@ class App(Gtk.Window):
                         overlay = applicable_mutations + self.pending_session_sync_for(host)
                         sessions = self.merge_session_sync_items(sessions, overlay)
                         remote_ids = {item.get("id") for item in sessions}
+                        seen_workspace_agents = set()
                         self.shared_by_host[key] = sessions
                         for session in list(self.sessions):
                             session_host = self.canonical_session_host(session.get("host", {}))
@@ -4730,6 +4731,20 @@ class App(Gtk.Window):
                                     if isinstance(state, dict):
                                         state["closed_by_sync"] = True
                                     session.get("close_button").clicked()
+                                    continue
+                                item = session.get("item") or {}
+                                workspace_path = str(item.get("directory_path", "")).casefold()
+                                agent_command = str(item.get("agent_command", ""))
+                                workspace_agent = (workspace_path, agent_command)
+                                if workspace_path and agent_command:
+                                    if workspace_agent in seen_workspace_agents:
+                                        if time.monotonic() - session.get("started_at", 0) > 15:
+                                            state = session.get("state")
+                                            if isinstance(state, dict):
+                                                state["closed_by_sync"] = True
+                                            session.get("close_button").clicked()
+                                    else:
+                                        seen_workspace_agents.add(workspace_agent)
                         for item in sessions:
                             if len(self.sessions) >= MAX_SESSIONS:
                                 break
@@ -5777,6 +5792,21 @@ class App(Gtk.Window):
                 existing["floating_window"].activate()
             else:
                 terminal = existing["terminal"]
+                if not self.tiled:
+                    self.tabs.set_current_page(self.tabs.page_num(terminal))
+                terminal.grab_focus()
+            return
+        existing_workspace = next((item for item in self.sessions
+                                   if matches_workspace_agent_session(item, host, directory, agent)), None)
+        if existing_workspace:
+            if not activate:
+                return
+            if existing_workspace.get("minimized_button") is not None:
+                self.restore_minimized_session(existing_workspace)
+            elif existing_workspace.get("floating_window") is not None:
+                existing_workspace["floating_window"].activate()
+            else:
+                terminal = existing_workspace["terminal"]
                 if not self.tiled:
                     self.tabs.set_current_page(self.tabs.page_num(terminal))
                 terminal.grab_focus()

@@ -1401,12 +1401,10 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
 function openSession(workspaceIndex) {
   const host=currentHost(), agent=currentAgent(), workspace=host?.directories?.[workspaceIndex];
   if(!host||!agent||!workspace){showError('请先配置主机、开发者和工作区。');return '';}
-  if (browserClient) {
-    const existing = findExistingSession(sessions.values(), {hostId: host.id, directoryPath: workspace.path, agentCommand: agent.command});
-    if (existing) {
-      restoreSession(existing.id);
-      return existing.id;
-    }
+  const existing = findExistingSession(sessions.values(), {hostId: host.id, directoryPath: workspace.path, agentCommand: agent.command});
+  if (existing) {
+    restoreSession(existing.id);
+    return existing.id;
   }
   if(sessions.size>=MAX_SESSIONS){showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);return '';}
   return startSession(host, workspace, agent, true);
@@ -1428,6 +1426,12 @@ function openSyncedSession(host, item) {
   const id = normalizeSessionId(item.id);
   const existing = findExistingSyncedSession(sessions.values(), { id, hostId: host.id });
   if (existing) return null;
+  const existingWorkspace = findExistingSession(sessions.values(), {
+    hostId: host.id,
+    directoryPath: item.directory_path,
+    agentCommand: item.agent_command,
+  });
+  if (existingWorkspace) return null;
   const workspace = (host.directories || []).find((dir) => dir.path === item.directory_path) || {
     name: item.directory_name || item.directory_path,
     path: item.directory_path,
@@ -2019,18 +2023,13 @@ async function executeMcpTool(name,a){
     sendConfig();
     render();
     let id='';
-    if(a.force_new){
+    const existing=findExistingSession(sessions.values(),{hostId:host.id,directoryPath:workspace.path,agentCommand:agent.command});
+    if(existing){
+      if(activate)restoreSession(existing.id);
+      id=existing.id;
+    }else{
       if(sessions.size>=MAX_SESSIONS)throw new Error(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
       id=startSession(host,workspace,agent,activate);
-    }else{
-      const existing=findExistingSession(sessions.values(),{hostId:host.id,directoryPath:workspace.path,agentCommand:agent.command});
-      if(existing&&(browserClient||a.reuse_existing===true)){
-        if(activate)restoreSession(existing.id);
-        id=existing.id;
-      }else{
-        if(sessions.size>=MAX_SESSIONS)throw new Error(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
-        id=startSession(host,workspace,agent,activate);
-      }
     }
     if(!id)throw new Error(`无法打开终端，可能已达到 ${MAX_SESSIONS} 个会话上限`);
     return {session:sessionState(sessions.get(id),[...sessions.keys()].indexOf(id))};

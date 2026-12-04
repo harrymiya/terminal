@@ -139,7 +139,7 @@ export function findExistingSession(sessions, { id = '', hostId = '', directoryP
       list.find(
         (session) =>
           session.host?.id === hostId &&
-          session.workspace?.path === directoryPath &&
+          String(session.workspace?.path || '').toLowerCase() === String(directoryPath).toLowerCase() &&
           session.agent?.command === agentCommand,
       ) || null
     );
@@ -193,6 +193,7 @@ export function planSyncedSessionChanges({
   const renames = [];
   const toClose = [];
   const remainingSessions = [];
+  const claimedWorkspaceAgents = new Set();
 
   for (const session of currentSessions) {
     const currentHostId = session.host?.id || '';
@@ -227,8 +228,23 @@ export function planSyncedSessionChanges({
       normalizeSessionId(item?.id) === sessionRemoteId ||
       normalizeSessionId(item?.id) === normalizeSessionId(session.id),
     );
+    const workspacePath = String(session.workspace?.path || '').toLowerCase();
+    const agentCommand = String(session.agent?.command || '');
+    const workspaceAgentKey = workspacePath && agentCommand
+      ? `${effectiveHostId}\0${workspacePath}\0${agentCommand}`
+      : '';
+    const duplicateWorkspaceAgent = workspaceAgentKey && claimedWorkspaceAgents.has(workspaceAgentKey);
+    if (duplicateWorkspaceAgent) {
+      if (now - (session.startedAt || 0) > gracePeriodMs) {
+        toClose.push(session.id);
+      } else {
+        remainingSessions.push({ ...session, host: { ...latestHost } });
+      }
+      continue;
+    }
 
     if (matched) {
+      if (workspaceAgentKey) claimedWorkspaceAgents.add(workspaceAgentKey);
       const nextRemoteId = normalizeSessionId(matched.id) || sessionRemoteId;
       const keepLocalTitle = (session.titleSource === 'manual' && matched.title_source !== 'manual')
         || (session.titleSource === 'agent' && (!matched.title_source || matched.title_source === 'default'));
@@ -255,17 +271,21 @@ export function planSyncedSessionChanges({
     } else if (!remoteIds.has(sessionRemoteId) && now - (session.startedAt || 0) > gracePeriodMs) {
       toClose.push(session.id);
     } else {
+      if (workspaceAgentKey) claimedWorkspaceAgents.add(workspaceAgentKey);
       remainingSessions.push({ ...session, host: { ...latestHost } });
     }
   }
 
   const toOpen = [];
+  const plannedWorkspaceAgents = new Set(claimedWorkspaceAgents);
   for (const [hostId, items] of syncedByHost.entries()) {
     const host = hostsById.get(hostId);
     if (!host) continue;
     for (const item of items) {
       if (remainingSessions.length + toOpen.length >= maxSessions) break;
       if (!isValidSessionId(item?.id) || !item?.directory_path || !item?.agent_command) continue;
+      const workspaceAgentKey = `${hostId}\0${String(item.directory_path).toLowerCase()}\0${item.agent_command}`;
+      if (plannedWorkspaceAgents.has(workspaceAgentKey)) continue;
       const plannedSessions = [...remainingSessions, ...toOpen.map((entry) => ({
         id: normalizeSessionId(entry.item.id),
         remoteId: normalizeSessionId(entry.item.id),
@@ -275,6 +295,7 @@ export function planSyncedSessionChanges({
       const existing = findExistingSyncedSession(plannedSessions, { id: sessionId, hostId: host.id });
       if (!existing) {
         toOpen.push({ host, item: { ...item, id: sessionId } });
+        plannedWorkspaceAgents.add(workspaceAgentKey);
       }
     }
   }
