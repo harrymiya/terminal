@@ -13,6 +13,12 @@
       { "name": "ohos.permission.GET_NETWORK_INFO" },
       { "name": "ohos.permission.VIBRATE" },
       {
+        "name": "ohos.permission.MICROPHONE",
+        "reason": "$string:microphone_reason",
+        "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+      },
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
+      {
         "name": "ohos.permission.READ_PASTEBOARD",
         "reason": "$string:read_pasteboard_reason",
         "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
@@ -28,6 +34,7 @@
         "startWindowIcon": "$media:app_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        "backgroundModes": ["audioRecording"],
         "skills": [
           {
             "entities": ["entity.system.home"],

@@ -18,6 +18,7 @@ import { MemoryManager } from '../MemoryManager';
 import { JarvisConfig } from '../JarvisConfig';
 import { JarvisCoordinatorPort } from '../JarvisCoordinator';
 import { normalizeModelEndpoint } from '../JarvisPolicy';
+import { WatchController } from '../watcher/WatchController';
 import { JarvisToolConfirmation, JarvisToolExecutor, ToolArguments, ToolOpResult } from './McpTool';
 
 interface RemoteEntrySummary { name: string; path: string; directory: boolean; size: number; modified_at?: number; }
@@ -65,6 +66,7 @@ export class HarmonyJarvisToolAdapter implements JarvisToolExecutor, JarvisCoord
   private readonly fileBrowser: RemoteFileBrowser;
   private readonly fileTransfer: RemoteFileTransfer;
   private readonly updateController: AppUpdateController;
+  private watcher: WatchController | undefined = undefined;
   private readonly routeResolver: HostRouteResolver = new HostRouteResolver();
 
   constructor(sessions: SessionCoordinator, memory: MemoryManager, config: JarvisConfig, ui: JarvisAppToolUi,
@@ -82,6 +84,8 @@ export class HarmonyJarvisToolAdapter implements JarvisToolExecutor, JarvisCoord
     this.updateController = new AppUpdateController();
     this.updateController.configure(ui.context());
   }
+
+  setWatchController(watcher: WatchController): void { this.watcher = watcher; }
 
   async appState(): Promise<string> {
     const hosts: HostProfile[] = await this.store.loadHosts();
@@ -106,7 +110,7 @@ export class HarmonyJarvisToolAdapter implements JarvisToolExecutor, JarvisCoord
   async execute(name: string, args: ToolArguments): Promise<ToolOpResult> {
     try {
       switch (name) {
-        case 'get_capabilities': return success('HarmonyOS 原生支持主机/Agent/工作区管理、SSH/tmux 多会话、文件、同步、历史与 Jarvis MCP。语音、监工和会议由后续生命周期模块接入。');
+        case 'get_capabilities': return success('HarmonyOS 原生支持主机/Agent/工作区管理、SSH/tmux 多会话、文件、同步、历史、Jarvis 语音、会议录音/纪要和任务监工提醒。');
         case 'manage_app_update': return await this.manageAppUpdate(argString(args, 'action', 'status'));
         case 'run_terminal_command': return await this.runTerminalCommand(args);
         case 'get_app_state': return success(await this.appState());
@@ -147,9 +151,9 @@ export class HarmonyJarvisToolAdapter implements JarvisToolExecutor, JarvisCoord
         case 'manage_logs': return await this.manageLogs(args);
         case 'update_settings': return await this.updateSettings(args);
         case 'manage_session_window': return this.manageSessionWindow(args);
-        case 'start_watching_task': return unsupported('后台监工由 Task 10 的前台可见长期任务模块接入。');
-        case 'stop_watching_task': return unsupported('当前没有已接入的后台监工控制器。');
-        case 'get_watch_status': return success('后台监工尚未启动。');
+        case 'start_watching_task': return await this.startWatching(argString(args, 'session_id'));
+        case 'stop_watching_task': return this.stopWatching(argString(args, 'session_id'));
+        case 'get_watch_status': return success(this.watcher?.status() ?? '后台监工控制器尚未初始化。');
         case 'manage_memory': return await this.manageMemory(args);
         case 'web_search': return await this.webSearch(args);
         case 'web_fetch': return await this.webFetch(args);
@@ -705,6 +709,16 @@ export class HarmonyJarvisToolAdapter implements JarvisToolExecutor, JarvisCoord
     this.sessions.focus(state.task.id);
     this.ui.navigate('terminal');
     return success(`已恢复会话 ${state.task.displayName}。`);
+  }
+
+  private async startWatching(sessionId: string): Promise<ToolOpResult> {
+    if (this.watcher === undefined) return failure('后台监工控制器尚未初始化。');
+    return success(await this.watcher.start(sessionId));
+  }
+
+  private stopWatching(sessionId: string): ToolOpResult {
+    if (this.watcher === undefined) return failure('后台监工控制器尚未初始化。');
+    return success(this.watcher.stop(sessionId));
   }
 
   private async manageMemory(args: ToolArguments): Promise<ToolOpResult> {

@@ -6,7 +6,9 @@
   "main": "",
   "author": "",
   "license": "",
-  "dependencies": {},
+  "dependencies": {
+    "sherpa_onnx": "file:../vendor/sherpa_onnx-2.0.2.har"
+  },
   "devDependencies": {
     "@ohos/hypium": "1.0.30"
   }

@@ -26,6 +26,16 @@ import { JarvisToolRegistry } from '../jarvis/mcp/JarvisToolRegistry';
 import { HarmonyJarvisToolAdapter, JarvisAppToolUi } from '../jarvis/mcp/HarmonyJarvisToolAdapter';
 import { ToolArguments } from '../jarvis/mcp/McpTool';
 import { JarvisPanel } from '../jarvis/ui/JarvisPanel';
+import { AudioTaskService } from '../jarvis/AudioTaskService';
+import { SherpaModelManager } from '../jarvis/SherpaModelManager';
+import { VoicePerceptor } from '../jarvis/VoicePerceptor';
+import { SpeakerGuard } from '../jarvis/SpeakerGuard';
+import { VoiceSynthesizer } from '../jarvis/VoiceSynthesizer';
+import { MeetingStore } from '../jarvis/meeting/MeetingStore';
+import { MeetingRecorder } from '../jarvis/meeting/MeetingRecorder';
+import { WatchController } from '../jarvis/watcher/WatchController';
+import { MeetingPage } from './MeetingPage';
+import { AudioLifecycleRegistry } from '../jarvis/AudioLifecycleRegistry';
 
 interface AppRouteItem {
   id: string;
@@ -40,6 +50,7 @@ const APP_ROUTES: AppRouteItem[] = [
   { id: 'logs', title: '日志' },
   { id: 'settings', title: '设置' },
   { id: 'jarvis', title: 'Jarvis' },
+  { id: 'meetings', title: '会议' },
   { id: 'login', title: '同步登录' }
 ];
 
@@ -101,6 +112,13 @@ struct Index {
   private readonly agentsCallbacks: AgentsPageCallbacks = new AgentsPageCallbacks();
   private readonly logsCallbacks: OperationLogsPageCallbacks = new OperationLogsPageCallbacks();
   private readonly settingsCallbacks: SettingsPageCallbacks = new SettingsPageCallbacks();
+  private audioTaskService: AudioTaskService | undefined = undefined;
+  private sherpaModelManager: SherpaModelManager | undefined = undefined;
+  private voicePerceptor: VoicePerceptor | undefined = undefined;
+  private voiceSynthesizer: VoiceSynthesizer | undefined = undefined;
+  private meetingStore: MeetingStore | undefined = undefined;
+  private meetingRecorder: MeetingRecorder | undefined = undefined;
+  private watchController: WatchController | undefined = undefined;
 
   aboutToAppear(): void {
     this.unsubscribe = sessionCoordinator.subscribe((sessions: TerminalSessionState[]): void => {
@@ -250,7 +268,16 @@ struct Index {
       } else if (this.currentRoute === 'settings') {
         SettingsPage({ hosts: this.hosts, agents: this.agents, callbacks: this.settingsCallbacks }).layoutWeight(1);
       } else if (this.currentRoute === 'jarvis' && this.jarvisCoordinator !== undefined) {
-        JarvisPanel({ coordinator: this.jarvisCoordinator, hosts: this.hosts, agents: this.agents, sessions: this.sessions }).layoutWeight(1);
+        JarvisPanel({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
+          perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager,
+          synthesizer: this.voiceSynthesizer as VoiceSynthesizer, meetingRecorder: this.meetingRecorder as MeetingRecorder,
+          watcher: this.watchController as WatchController,
+          hosts: this.hosts, agents: this.agents, sessions: this.sessions }).layoutWeight(1);
+      } else if (this.currentRoute === 'meetings' && this.jarvisCoordinator !== undefined) {
+        MeetingPage({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
+          store: this.meetingStore as MeetingStore, recorder: this.meetingRecorder as MeetingRecorder,
+          perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager })
+          .layoutWeight(1);
       } else {
         this.placeholderPage();
       }
@@ -310,6 +337,21 @@ struct Index {
 
   private initializeJarvis(): void {
     const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    this.audioTaskService = new AudioTaskService(context, (_pcm: ArrayBuffer): void => {});
+    this.sherpaModelManager = new SherpaModelManager(context);
+    const speakerGuard: SpeakerGuard = new SpeakerGuard(localStore, this.sherpaModelManager);
+    this.voicePerceptor = new VoicePerceptor(context, this.audioTaskService, this.sherpaModelManager, speakerGuard);
+    this.voiceSynthesizer = new VoiceSynthesizer();
+    this.meetingStore = new MeetingStore(localStore);
+    this.meetingRecorder = new MeetingRecorder(this.meetingStore, this.voicePerceptor);
+    this.watchController = new WatchController(sessionCoordinator, context);
+    const recorder: MeetingRecorder = this.meetingRecorder;
+    const perceptor: VoicePerceptor = this.voicePerceptor;
+    AudioLifecycleRegistry.registerBackgroundHandler((): void => {
+      void recorder.onAppBackground().then((): Promise<void> => perceptor.onAppBackground()).catch((error: Error): void => {
+        console.warn(`Could not suspend microphone capture on background: ${error.message}`);
+      });
+    });
     const ui: IndexJarvisUiPort = new IndexJarvisUiPort(context);
     this.jarvisUiPort = ui;
     ui.onNavigate = (route: string): void => { this.currentRoute = route; };
@@ -321,11 +363,15 @@ struct Index {
     ui.onVibrate = async (durationMs: number): Promise<void> => {
       await vibrator.startVibration({ type: 'time', duration: durationMs }, { usage: 'notification' });
     };
-    ui.onCloseAwake = (): void => { this.jarvisCoordinator?.stop(); };
+    ui.onCloseAwake = (): void => {
+      this.jarvisCoordinator?.stop();
+      if (this.voicePerceptor?.isRunning()) void this.voicePerceptor.stop();
+    };
     ui.onLayout = (tiled: boolean): void => { this.tiledMode = tiled; };
     const memory: MemoryManager = new MemoryManager(localStore);
     const adapter: HarmonyJarvisToolAdapter = new HarmonyJarvisToolAdapter(sessionCoordinator, memory,
       new JarvisConfig(localStore, syncCoordinator), ui);
+    adapter.setWatchController(this.watchController);
     const registry: JarvisToolRegistry = new JarvisToolRegistry(adapter, ui);
     this.jarvisCoordinator = new JarvisCoordinator(new JarvisConfig(localStore, syncCoordinator), new ModelClient(),
       new RemoteCliModel(sessionCoordinator), registry, memory, adapter);

@@ -13,6 +13,17 @@ export interface JarvisRuntimeConfig {
   targetHostId: string;
   targetAgentCommand: string;
   targetWorkspacePath: string;
+  asrMode: string;
+  wakeWord: string;
+  cloudAsrEnabled: boolean;
+  cloudAsrUrl: string;
+  cloudAsrModel: string;
+  cloudAsrApiKey: string;
+  voiceRate: number;
+  voicePitch: number;
+  voiceVolume: number;
+  watchSpeakEnabled: boolean;
+  meetingContinueInBackground: boolean;
 }
 
 /** Loads account preferences and API credentials through the encrypted LocalStore vault. */
@@ -38,7 +49,18 @@ export class JarvisConfig {
       effort: settings.jarvisEffort,
       targetHostId: settings.jarvisTargetHostId,
       targetAgentCommand: settings.jarvisTargetAgentCommand,
-      targetWorkspacePath: await this.store.loadSecret(account, 'jarvis.targetWorkspacePath') ?? ''
+      targetWorkspacePath: await this.store.loadSecret(account, 'jarvis.targetWorkspacePath') ?? '',
+      asrMode: settings.jarvisAsrMode,
+      wakeWord: settings.jarvisWakeWord,
+      cloudAsrEnabled: settings.jarvisCloudAsrEnabled,
+      cloudAsrUrl: settings.jarvisCloudAsrUrl,
+      cloudAsrModel: settings.jarvisCloudAsrModel,
+      cloudAsrApiKey: await this.store.loadSecret(account, 'jarvis.cloudAsr.apiKey') ?? '',
+      voiceRate: 1,
+      voicePitch: 1,
+      voiceVolume: 1,
+      watchSpeakEnabled: settings.jarvisWatchSpeakEnabled,
+      meetingContinueInBackground: settings.meetingContinueInBackground
     };
   }
 

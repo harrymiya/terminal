@@ -191,7 +191,7 @@ export struct SettingsPage {
   @Builder
   private jarvisSection() {
     Column({ space: 8 }) {
-      this.sectionHeader('Jarvis 与音频', '语音、模型和后台服务的完整集成会在后续任务接入');
+      this.sectionHeader('Jarvis 与音频', '语音识别使用设备离线模型或你配置的 HTTPS 云端 ASR；唤醒录音由你从前台启动');
       this.switchRow('启用 Jarvis', this.settings.jarvisEnabled, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisEnabled = value; void this.saveSettings(next); });
       TextInput({ text: this.settings.jarvisWakeWord, placeholder: '唤醒词' }).onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisWakeWord = value; void this.saveSettings(next); });
       this.switchRow('Jarvis 自动确认', this.settings.jarvisAutoConfirm, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisAutoConfirm = value; void this.saveSettings(next); });
@@ -234,7 +234,7 @@ export struct SettingsPage {
       this.switchRow('允许用户发起的会议录音继续后台运行', this.settings.meetingContinueInBackground, (value: boolean): void => {
         const next = copySettings(this.settings); next.meetingContinueInBackground = value; void this.saveSettings(next);
       });
-      Text('录音按钮和前台服务状态会在语音与会议任务接入时启用；不会在后台静默启动麦克风。')
+      Text('首次录音会请求麦克风权限。只有从前台主动开始的录音才会继续后台运行，并显示系统持续任务状态；关闭此项后由系统管理应用切后台后的录音生命周期。')
         .fontSize(10).fontColor('#91A4C0');
     }
     .alignItems(HorizontalAlign.Start).padding(12).width('100%').backgroundColor('#121C2D')

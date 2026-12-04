@@ -18,6 +18,10 @@ import jarvisMemoryTest from './ets/test/JarvisMemory.test';
 import jarvisMcpTest from './ets/test/JarvisMcp.test';
 import jarvisRemoteCliTest from './ets/test/JarvisRemoteCli.test';
 import jarvisAgentTest from './ets/test/JarvisAgent.test';
+import jarvisSpeechPolicyTest from './ets/test/JarvisSpeechPolicy.test';
+import meetingStoreTest from './ets/test/MeetingStore.test';
+import workspaceTaskTrackerTest from './ets/test/WorkspaceTaskTracker.test';
+import audioLifecyclePolicyTest from './ets/test/AudioLifecyclePolicy.test';
 
 export default function testsuite() {
   modelsTest();
@@ -40,4 +44,8 @@ export default function testsuite() {
   jarvisMcpTest();
   jarvisRemoteCliTest();
   jarvisAgentTest();
+  jarvisSpeechPolicyTest();
+  meetingStoreTest();
+  workspaceTaskTrackerTest();
+  audioLifecyclePolicyTest();
 }
