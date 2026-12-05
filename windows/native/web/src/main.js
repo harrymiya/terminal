@@ -30,7 +30,6 @@ import {
 import {
   rememberTerminalSelection,
   resolveTerminalSelection,
-  terminalCtrlCAction,
 } from './terminal-selection.js';
 
 const $ = (id) => document.getElementById(id);
@@ -213,6 +212,79 @@ function copyTerminalSelection(session) {
   pendingTerminalCopies.set(requestId, { session, text, timeout });
   post({ action: 'write-clipboard-text', request_id: requestId, text });
   return true;
+}
+
+function attachShiftDragSelection(session) {
+  const terminalElement = session.term?.element;
+  if (!terminalElement || session.shiftSelectionCleanup) return;
+
+  let dragCleanup = null;
+  const cellAt = (clientX, clientY, bufferTop) => {
+    const screen = terminalElement.querySelector('.xterm-screen') || terminalElement;
+    const rect = screen.getBoundingClientRect();
+    const columns = Math.max(1, session.term.cols);
+    const rows = Math.max(1, session.term.rows);
+    if (!rect.width || !rect.height) return null;
+    const column = Math.max(0, Math.min(columns - 1, Math.floor((clientX - rect.left) / rect.width * columns)));
+    const viewportRow = Math.max(0, Math.min(rows - 1, Math.floor((clientY - rect.top) / rect.height * rows)));
+    return { column, row: bufferTop + viewportRow };
+  };
+  const selectRange = (start, end) => {
+    if (!start || !end) return;
+    const columns = Math.max(1, session.term.cols);
+    const startOffset = start.row * columns + start.column;
+    const endOffset = end.row * columns + end.column;
+    const first = startOffset <= endOffset ? start : end;
+    const length = Math.abs(endOffset - startOffset) + 1;
+    session.term.select(first.column, first.row, length);
+  };
+  const onMouseDown = event => {
+    if (!event.shiftKey || event.button !== 0) return;
+    const bufferTop = Number(session.term.buffer.active.viewportY) || 0;
+    const start = cellAt(event.clientX, event.clientY, bufferTop);
+    if (!start) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    session.term.focus();
+    session.selectedText = '';
+    session.term.clearSelection();
+    selectRange(start, start);
+
+    const finishDrag = () => {
+      if (!dragCleanup) return;
+      dragCleanup();
+      dragCleanup = null;
+    };
+    const onMouseMove = moveEvent => {
+      moveEvent.preventDefault();
+      moveEvent.stopImmediatePropagation();
+      selectRange(start, cellAt(moveEvent.clientX, moveEvent.clientY, bufferTop));
+    };
+    const onMouseUp = upEvent => {
+      upEvent.preventDefault();
+      upEvent.stopImmediatePropagation();
+      selectRange(start, cellAt(upEvent.clientX, upEvent.clientY, bufferTop));
+      finishDrag();
+    };
+    const onWindowBlur = () => finishDrag();
+    dragCleanup = () => {
+      document.removeEventListener('mousemove', onMouseMove, true);
+      document.removeEventListener('mouseup', onMouseUp, true);
+      window.removeEventListener('blur', onWindowBlur, true);
+    };
+    document.addEventListener('mousemove', onMouseMove, true);
+    document.addEventListener('mouseup', onMouseUp, true);
+    window.addEventListener('blur', onWindowBlur, true);
+  };
+
+  terminalElement.addEventListener('mousedown', onMouseDown, true);
+  session.shiftSelectionCleanup = () => {
+    dragCleanup?.();
+    dragCleanup = null;
+    terminalElement.removeEventListener('mousedown', onMouseDown, true);
+    session.shiftSelectionCleanup = null;
+  };
 }
 function showTerminalCopyFeedback(session, success, message, token = makeId()) {
   const button = session?.card?.querySelector('.copy-session');
@@ -1126,6 +1198,7 @@ function renderSessions({ focus = true } = {}) {
     renderSessionQuota(s);
     if (!s.opened) { s.term.open(body); s.opened=true; }
     else if (s.term.element && s.term.element.parentElement!==body) body.append(s.term.element);
+    attachShiftDragSelection(s);
     if (!s.selectionPointerAttached && s.term.element) {
       s.term.element.addEventListener('pointerdown', event => {
         if (!event.shiftKey) s.selectedText = '';
@@ -1550,6 +1623,7 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     tmuxInstalling: false,
     outputProbe: '',
     selectedText: '',
+    shiftSelectionCleanup: null,
     selectionPointerAttached: false,
     focusEventsAttached: false,
     opened: false,
@@ -1565,21 +1639,6 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     release: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'release', owner: session.remoteOwner }),
     send: data => post({ action: 'input', id: normalizedId, data }),
     onError: error => remoteInputError(session, error),
-  });
-  term.attachCustomKeyEventHandler((event) => {
-    const key = String(event.key || '').toLowerCase();
-    const copyShortcut = (event.ctrlKey || event.metaKey) && key === 'c';
-    if (event.type !== 'keydown' || !copyShortcut) return true;
-    const liveText = term.hasSelection() ? term.getSelection() : '';
-    const action = terminalCtrlCAction({
-      liveSelection: liveText,
-      cachedSelection: session.selectedText,
-      shiftKey: event.shiftKey,
-    });
-    if (action === 'interrupt') return true;
-    if (action === 'copy') copyTerminalSelection(session);
-    event.preventDefault();
-    return false;
   });
   term.onSelectionChange(() => {
     session.selectedText = rememberTerminalSelection(session.selectedText, term.getSelection());
@@ -1778,7 +1837,7 @@ function closeSession(id, { syncDeletion = true, terminateRemote = true, skipRen
   }
   post({action:'close',id,terminate_remote:Boolean(terminateRemote)});
   clearTimeout(session.retryTimer);
-  clearInterval(session.autoTimer);clearInterval(session.remoteEventsTimer);void session.remoteInputQueue?.close();session.term.dispose();sessions.delete(id);
+  clearInterval(session.autoTimer);clearInterval(session.remoteEventsTimer);void session.remoteInputQueue?.close();session.shiftSelectionCleanup?.();session.term.dispose();sessions.delete(id);
   if(session.host?.is_local)sendConfig();
   if(activeSession===id)activeSession=sessions.keys().next().value||'';
   setBusy([...sessions.values()].some(s=>s.connecting));
