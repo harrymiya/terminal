@@ -197,7 +197,7 @@ async function pollRemoteAutoConfirmEvents(session) {
 }
 function copyTerminalSelection(session) {
   if (!session?.term) return false;
-  const liveText = session.term.hasSelection() ? session.term.getSelection() : '';
+  const liveText = currentTerminalSelection(session);
   const text = resolveTerminalSelection(liveText, session.selectedText);
   if (!text) {
     showTerminalCopyFeedback(session, false, '没有可复制的选中文字。');
@@ -214,77 +214,19 @@ function copyTerminalSelection(session) {
   return true;
 }
 
-function attachShiftDragSelection(session) {
-  const terminalElement = session.term?.element;
-  if (!terminalElement || session.shiftSelectionCleanup) return;
+function browserTerminalSelection(session) {
+  const terminalElement = session?.term?.element;
+  const selection = window.getSelection?.();
+  if (!terminalElement || !selection || selection.isCollapsed) return '';
+  if (!terminalElement.contains(selection.anchorNode) || !terminalElement.contains(selection.focusNode)) return '';
+  return selection.toString();
+}
 
-  let dragCleanup = null;
-  const cellAt = (clientX, clientY, bufferTop) => {
-    const screen = terminalElement.querySelector('.xterm-screen') || terminalElement;
-    const rect = screen.getBoundingClientRect();
-    const columns = Math.max(1, session.term.cols);
-    const rows = Math.max(1, session.term.rows);
-    if (!rect.width || !rect.height) return null;
-    const column = Math.max(0, Math.min(columns - 1, Math.floor((clientX - rect.left) / rect.width * columns)));
-    const viewportRow = Math.max(0, Math.min(rows - 1, Math.floor((clientY - rect.top) / rect.height * rows)));
-    return { column, row: bufferTop + viewportRow };
-  };
-  const selectRange = (start, end) => {
-    if (!start || !end) return;
-    const columns = Math.max(1, session.term.cols);
-    const startOffset = start.row * columns + start.column;
-    const endOffset = end.row * columns + end.column;
-    const first = startOffset <= endOffset ? start : end;
-    const length = Math.abs(endOffset - startOffset) + 1;
-    session.term.select(first.column, first.row, length);
-  };
-  const onMouseDown = event => {
-    if (!event.shiftKey || event.button !== 0) return;
-    const bufferTop = Number(session.term.buffer.active.viewportY) || 0;
-    const start = cellAt(event.clientX, event.clientY, bufferTop);
-    if (!start) return;
-
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    session.term.focus();
-    session.selectedText = '';
-    session.term.clearSelection();
-    selectRange(start, start);
-
-    const finishDrag = () => {
-      if (!dragCleanup) return;
-      dragCleanup();
-      dragCleanup = null;
-    };
-    const onMouseMove = moveEvent => {
-      moveEvent.preventDefault();
-      moveEvent.stopImmediatePropagation();
-      selectRange(start, cellAt(moveEvent.clientX, moveEvent.clientY, bufferTop));
-    };
-    const onMouseUp = upEvent => {
-      upEvent.preventDefault();
-      upEvent.stopImmediatePropagation();
-      selectRange(start, cellAt(upEvent.clientX, upEvent.clientY, bufferTop));
-      finishDrag();
-    };
-    const onWindowBlur = () => finishDrag();
-    dragCleanup = () => {
-      document.removeEventListener('mousemove', onMouseMove, true);
-      document.removeEventListener('mouseup', onMouseUp, true);
-      window.removeEventListener('blur', onWindowBlur, true);
-    };
-    document.addEventListener('mousemove', onMouseMove, true);
-    document.addEventListener('mouseup', onMouseUp, true);
-    window.addEventListener('blur', onWindowBlur, true);
-  };
-
-  terminalElement.addEventListener('mousedown', onMouseDown, true);
-  session.shiftSelectionCleanup = () => {
-    dragCleanup?.();
-    dragCleanup = null;
-    terminalElement.removeEventListener('mousedown', onMouseDown, true);
-    session.shiftSelectionCleanup = null;
-  };
+function currentTerminalSelection(session) {
+  const browserText = browserTerminalSelection(session);
+  if (browserText) return browserText;
+  const xtermText = session?.term?.hasSelection() ? session.term.getSelection() : '';
+  return xtermText;
 }
 function showTerminalCopyFeedback(session, success, message, token = makeId()) {
   const button = session?.card?.querySelector('.copy-session');
@@ -1146,7 +1088,11 @@ function renderSessions({ focus = true } = {}) {
     reconnect.textContent = s.connecting ? '连接中…' : '重新连接';
     reconnect.addEventListener('click', () => connectSession(s));
     const copyButton = card.querySelector('.terminal-close.copy-session');
-    copyButton.addEventListener('pointerdown', event => event.stopPropagation());
+    copyButton.addEventListener('pointerdown', event => {
+      event.stopPropagation();
+      const selectedText = currentTerminalSelection(s);
+      if (selectedText) s.selectedText = rememberTerminalSelection(s.selectedText, selectedText);
+    });
     copyButton.addEventListener('click', () => copyTerminalSelection(s));
     card.querySelector('.terminal-close.close-session').addEventListener('click',()=>closeSession(s.id));
     card.querySelector('.terminal-close.rename-session').addEventListener('click',event=>{event.stopPropagation();renameSession(s);});
@@ -1198,10 +1144,9 @@ function renderSessions({ focus = true } = {}) {
     renderSessionQuota(s);
     if (!s.opened) { s.term.open(body); s.opened=true; }
     else if (s.term.element && s.term.element.parentElement!==body) body.append(s.term.element);
-    attachShiftDragSelection(s);
     if (!s.selectionPointerAttached && s.term.element) {
       s.term.element.addEventListener('pointerdown', event => {
-        if (!event.shiftKey) s.selectedText = '';
+        if (event.button === 0) s.selectedText = '';
         s.term.focus();
       });
       s.selectionPointerAttached = true;
@@ -1623,7 +1568,7 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     tmuxInstalling: false,
     outputProbe: '',
     selectedText: '',
-    shiftSelectionCleanup: null,
+    browserSelectionChange: null,
     selectionPointerAttached: false,
     focusEventsAttached: false,
     opened: false,
@@ -1643,6 +1588,11 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
   term.onSelectionChange(() => {
     session.selectedText = rememberTerminalSelection(session.selectedText, term.getSelection());
   });
+  session.browserSelectionChange = () => {
+    const selectedText = browserTerminalSelection(session);
+    if (selectedText) session.selectedText = rememberTerminalSelection(session.selectedText, selectedText);
+  };
+  document.addEventListener('selectionchange', session.browserSelectionChange);
   session.term.onTitleChange((terminalTitle) => {
     const marker = 'RDT_TITLE:';
     if (!String(terminalTitle || '').startsWith(marker)) return;
@@ -1837,7 +1787,7 @@ function closeSession(id, { syncDeletion = true, terminateRemote = true, skipRen
   }
   post({action:'close',id,terminate_remote:Boolean(terminateRemote)});
   clearTimeout(session.retryTimer);
-  clearInterval(session.autoTimer);clearInterval(session.remoteEventsTimer);void session.remoteInputQueue?.close();session.shiftSelectionCleanup?.();session.term.dispose();sessions.delete(id);
+  clearInterval(session.autoTimer);clearInterval(session.remoteEventsTimer);void session.remoteInputQueue?.close();if(session.browserSelectionChange)document.removeEventListener('selectionchange',session.browserSelectionChange);session.term.dispose();sessions.delete(id);
   if(session.host?.is_local)sendConfig();
   if(activeSession===id)activeSession=sessions.keys().next().value||'';
   setBusy([...sessions.values()].some(s=>s.connecting));
