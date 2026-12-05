@@ -51,7 +51,7 @@ export async function withRemoteInputLease({ acquire, send, release }) {
   }
 }
 
-export function createRemoteInputQueue({ acquire, renew, release, send, onError = () => {}, idleMs = 650, leaseMs = 8000, now = Date.now }) {
+export function createRemoteInputQueue({ acquire, renew, release, send, onError = () => {}, idleMs = 4000, leaseMs = 8000, now = Date.now }) {
   let chain = Promise.resolve();
   let leaseUntil = 0;
   let lastInputAt = 0;
