@@ -379,8 +379,9 @@ export struct TerminalCanvas {
   }
 
   private handleTouch(event: TouchEvent): void {
-    const point = event.touches.length > 0 ? event.touches[0] :
-      (event.changedTouches.length > 0 ? event.changedTouches[0] : undefined);
+    const point = event.type === TouchType.Move && event.changedTouches.length > 0 ? event.changedTouches[0] :
+      (event.touches.length > 0 ? event.touches[0] :
+        (event.changedTouches.length > 0 ? event.changedTouches[0] : undefined));
     if (point === undefined) return;
     if (event.type === TouchType.Down) {
       this.cancelLongPress();
@@ -420,7 +421,10 @@ export struct TerminalCanvas {
           this.callbacks.onSend(wheelSequence);
         } else if (this.scrollState.isFollowingBottom() && this.snapshot.alternateScreen) {
           this.callbacks.onPageScroll(rowsMoved > 0);
-        } else this.scrollState.scrollRows(rowsMoved, rows.length, this.viewportRows);
+        } else {
+          // Match wheel-up: a finger moving up reveals older terminal output.
+          this.scrollState.scrollRows(-rowsMoved, rows.length, this.viewportRows);
+        }
         this.lastTouchY -= rowsMoved * this.lineHeight;
         this.renderCanvas();
       }
