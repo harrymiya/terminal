@@ -4,7 +4,7 @@ import { AccountSettings, AgentPreset, HostProfile, ProjectDirectory, defaultAcc
 import { localStore } from '../storage/LocalStore';
 import { syncCoordinator } from '../sync/SyncCoordinator';
 import { remoteAutoConfirmManager, sessionCoordinator, syncAndRestoreSharedSessions } from '../session/SessionCoordinatorRuntime';
-import { LayoutOverride, resolveWorkspaceLayout } from '../session/SessionPolicy';
+import { LayoutOverride, resolveWorkspaceLayout, returnRouteAfterSettings } from '../session/SessionPolicy';
 import { PadPaneLayout, nextPadPaneLayout } from '../session/PadPaneLayout';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { HostKeyChallenge } from '../ssh/SshNative';
@@ -194,9 +194,9 @@ struct Index {
       this.hosts = hosts.slice();
       this.ensureHomeSelection();
     };
-    this.logsCallbacks.onBack = (): void => { this.navigate('home'); };
+    this.logsCallbacks.onBack = (): void => { this.navigate(returnRouteAfterSettings(this.effectiveLayout())); };
     this.logsCallbacks.onOpenTerminal = (): void => { this.navigate('terminal'); };
-    this.settingsCallbacks.onBack = (): void => { this.navigate('home'); };
+    this.settingsCallbacks.onBack = (): void => { this.navigate(returnRouteAfterSettings(this.effectiveLayout())); };
     this.settingsCallbacks.onLayoutModeChanged = (mode: string): void => {
       this.layoutMode = mode === 'pad' || mode === 'phone' ? mode as LayoutOverride : 'auto';
     };
@@ -239,7 +239,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .padding({ top: this.effectiveLayout() === 'pad' ? 34 : 24, bottom: 28 })
     .backgroundColor('#0B1020')
     .onAreaChange((_oldArea: Area, newArea: Area): void => this.updateWindowArea(newArea));
   }
@@ -274,7 +273,8 @@ struct Index {
       OperationLogsPage({ hosts: this.hosts, agents: this.agents, coordinator: sessionCoordinator,
         callbacks: this.logsCallbacks }).layoutWeight(1);
     } else if (this.currentRoute === 'settings') {
-      SettingsPage({ hosts: this.hosts, agents: this.agents, callbacks: this.settingsCallbacks }).layoutWeight(1);
+      SettingsPage({ hosts: this.hosts, agents: this.agents, callbacks: this.settingsCallbacks,
+        returnToTerminal: this.effectiveLayout() === 'pad' }).layoutWeight(1);
     } else if (this.currentRoute === 'jarvis' && this.jarvisCoordinator !== undefined) {
       JarvisPanel({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
         perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager,

@@ -8,6 +8,7 @@ import { WorkspacePageCallbacks } from './WorkspaceCallbacks';
 import { QuotaWindow } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { readTerminalClipboard, TerminalClipboardReadResult, writeTerminalClipboard } from '../terminal/TerminalClipboard';
+import { codexQuotaSummary, quotaKind } from '../settings/QuotaPolicy';
 
 @Component
 export struct TerminalTile {
@@ -21,6 +22,9 @@ export struct TerminalTile {
   @State private sendFeedback: string = '';
   @State private imeEnterSends: boolean = true;
   @State private imeVisible: boolean = false;
+  @State private imeCtrlArmed: boolean = false;
+  @State private imeAltArmed: boolean = false;
+  @State private imeShiftArmed: boolean = false;
   @State private quickKeysVisible: boolean = false;
   @State private clipboardNotice: string = '';
   private readonly canvasCallbacks: TerminalCanvasCallbacks = new TerminalCanvasCallbacks();
@@ -39,6 +43,11 @@ export struct TerminalTile {
     this.inputCallbacks.onSelectionClear = (): void => { this.selectionText = ''; };
     this.inputCallbacks.onPageScroll = (up: boolean): void => { void this.send(up ? '\u001b[5~' : '\u001b[6~'); };
     this.inputCallbacks.onPaste = (): void => { void this.pasteFromClipboard(); };
+    this.inputCallbacks.onModifiersChanged = (ctrl: boolean, alt: boolean, shift: boolean): void => {
+      this.imeCtrlArmed = ctrl;
+      this.imeAltArmed = alt;
+      this.imeShiftArmed = shift;
+    };
     void this.loadTerminalSettings();
   }
 
@@ -50,6 +59,12 @@ export struct TerminalTile {
   private canvasCallbacksForBuild(): TerminalCanvasCallbacks {
     this.canvasCallbacks.onViewportChange = (columns: number, rows: number): void => {
       void this.coordinator.resize(this.session.task.id, columns, rows);
+    };
+    this.canvasCallbacks.onInputConsumed = (): void => {
+      this.imeCtrlArmed = false;
+      this.imeAltArmed = false;
+      this.imeShiftArmed = false;
+      this.inputCallbacks.onModifiersChanged(false, false, false);
     };
     return this.canvasCallbacks;
   }
@@ -103,21 +118,27 @@ export struct TerminalTile {
         selectedText: this.selectionText,
         callbacks: this.canvasCallbacksForBuild(),
         fontSize: Math.max(8, this.terminalFontSize - (this.compact ? 4 : 2)),
-        allowRemoteResize: !this.imeVisible && !this.quickKeysVisible
+        allowRemoteResize: !this.quickKeysVisible,
+        imeVisible: this.imeVisible,
+        imeEnterSends: this.imeEnterSends,
+        inputId: `terminal-ime-input-${this.session.task.id}`,
+        ctrlArmed: this.imeCtrlArmed,
+        altArmed: this.imeAltArmed,
+        shiftArmed: this.imeShiftArmed
       })
         .width('100%')
         .layoutWeight(1)
         .border({ width: 1, color: '#293952', radius: 4 });
 
-      if (this.session.quotaWindows.length > 0) {
+      if (this.session.quotaWindows.length > 0 || quotaKind(this.session.task.agent.command) === 'codex') {
         Text(this.quotaSummary()).fontSize(9).fontColor('#91A4C0').maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
       }
-      if (this.imeVisible || this.quickKeysVisible || this.clipboardNotice.length > 0) {
+      if (this.quickKeysVisible || this.clipboardNotice.length > 0) {
         TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText,
-          imeEnterSends: this.imeEnterSends, imeVisible: this.imeVisible,
           quickKeysVisible: this.quickKeysVisible, clipboardNotice: this.clipboardNotice,
-          inputId: `terminal-ime-input-${this.session.task.id}`, callbacks: this.inputCallbacks });
+          ctrlArmed: this.imeCtrlArmed, altArmed: this.imeAltArmed, shiftArmed: this.imeShiftArmed,
+          callbacks: this.inputCallbacks });
       }
       if (this.shareError.length > 0) Text(this.shareError).fontSize(10).fontColor('#F1A2A2');
     }
@@ -217,6 +238,9 @@ export struct TerminalTile {
   }
 
   private quotaSummary(): string {
+    const codex: string | undefined = codexQuotaSummary(this.session.task.agent.command,
+      this.session.quotaWindows, this.session.connectionState === 'connected', this.session.quotaLoading);
+    if (codex !== undefined) return codex;
     return this.session.quotaWindows.map((window: QuotaWindow): string => {
       const name: string = window.minutes >= 10000 ? '周' : `${Math.round(window.minutes / 60)}h`;
       const reset: string = window.resetsAt === undefined ? '' : ` · 重置 ${formatReset(window.resetsAt)}`;

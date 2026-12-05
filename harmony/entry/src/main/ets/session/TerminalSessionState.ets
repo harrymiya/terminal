@@ -17,6 +17,7 @@ export class TerminalSessionState {
   needsAction: boolean = false;
   lastOutputAt: number = 0;
   quotaWindows: QuotaWindow[] = [];
+  quotaLoading: boolean = false;
   autoConfirmDeadline: number = 0;
   autoConfirmPrompt: string = '';
   autoConfirmRemainingSeconds: number = 0;
@@ -25,6 +26,8 @@ export class TerminalSessionState {
   remoteAutoConfirmReady: boolean = false;
   private connectionId: number = 0;
   private generation: number = 0;
+  private receiveFrameTimer: number = -1;
+  private receiveFramePending: boolean = false;
   private readonly decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
   private readonly listeners: Set<() => void> = new Set<() => void>();
 
@@ -97,10 +100,25 @@ export class TerminalSessionState {
   receive(bytes: Uint8Array): void {
     if (bytes.length === 0 || this.connectionState === 'closed') return;
     const text: string = this.decoder.decodeToString(bytes, { stream: true });
-    if (text.length === 0) return;
+    this.receiveText(text);
+  }
+
+  /** Applies already-decoded SSH output and publishes at most once per display frame. */
+  receiveText(text: string): void {
+    if (text.length === 0 || this.connectionState === 'closed') return;
     this.buffer.feed(text);
-    this.snapshot = this.buffer.snapshot();
     this.lastOutputAt = Date.now();
+    if (this.receiveFramePending) return;
+    this.receiveFramePending = true;
+    this.receiveFrameTimer = setTimeout((): void => this.publishReceivedFrame(), 16);
+  }
+
+  flushPendingOutputFrame(): void {
+    if (!this.receiveFramePending) return;
+    clearTimeout(this.receiveFrameTimer);
+    this.receiveFrameTimer = -1;
+    this.receiveFramePending = false;
+    this.snapshot = this.buffer.snapshot();
     this.publish();
   }
 
@@ -130,6 +148,7 @@ export class TerminalSessionState {
   }
 
   markClosed(): number {
+    this.flushPendingOutputFrame();
     this.generation++;
     this.connectionState = 'closed';
     this.status = '已关闭本地标签';
@@ -141,6 +160,13 @@ export class TerminalSessionState {
 
   private publish(): void {
     this.listeners.forEach((listener: () => void): void => listener());
+  }
+
+  private publishReceivedFrame(): void {
+    this.receiveFrameTimer = -1;
+    this.receiveFramePending = false;
+    this.snapshot = this.buffer.snapshot();
+    this.publish();
   }
 }
 

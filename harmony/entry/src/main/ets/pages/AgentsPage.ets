@@ -3,6 +3,7 @@ import { moveItem } from '../management/ManagementPolicy';
 import { AgentEditor, AgentEditorCallbacks } from '../components/AgentEditor';
 import { localStore } from '../storage/LocalStore';
 import { syncCoordinator } from '../sync/SyncCoordinator';
+import { AgentMark } from '../components/AgentMark';
 
 export class AgentsPageCallbacks {
   onAgentsChanged: (agents: AgentPreset[]) => void = (_agents: AgentPreset[]): void => {};
@@ -40,7 +41,8 @@ export struct AgentsPage {
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start);
-            Button('＋ 添加').fontSize(11).onClick((): void => this.beginEdit(undefined));
+            Button('＋ 添加').fontSize(11).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+              .onClick((): void => this.beginEdit(undefined));
           }
           if (this.errorText.length > 0) Text(this.errorText).fontSize(11).fontColor('#F1A2A2');
           ForEach(this.items, (agent: AgentPreset, index: number) => {
@@ -60,7 +62,7 @@ export struct AgentsPage {
   @Builder
   private agentCard(agent: AgentPreset, index: number) {
     Row({ space: 8 }) {
-      Text(agent.icon).fontSize(20);
+      AgentMark({ icon: agent.icon, iconSize: 26 });
       Column({ space: 3 }) {
         Text(agent.name).fontSize(13).fontWeight(FontWeight.Medium).fontColor('#EAF0F8');
         Text(agent.command).fontSize(10).fontColor('#91A4C0').maxLines(2)
@@ -68,11 +70,15 @@ export struct AgentsPage {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
-      Button('↑').fontSize(10).enabled(index > 0).onClick((): void => { void this.reorder(index, -1); });
-      Button('↓').fontSize(10).enabled(index < this.items.length - 1)
+      Button('↑').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+        .enabled(index > 0).onClick((): void => { void this.reorder(index, -1); });
+      Button('↓').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+        .enabled(index < this.items.length - 1)
         .onClick((): void => { void this.reorder(index, 1); });
-      Button('编辑').fontSize(10).onClick((): void => this.beginEdit(agent));
-      Button('删除').fontSize(10).fontColor('#F2A3A3').onClick((): void => this.confirmDelete(agent));
+      Button('编辑').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+        .onClick((): void => this.beginEdit(agent));
+      Button('删除').fontSize(10).fontColor('#F2A3A3').backgroundColor('#3A2028')
+        .onClick((): void => this.confirmDelete(agent));
     }
     .padding(12)
     .width('100%')

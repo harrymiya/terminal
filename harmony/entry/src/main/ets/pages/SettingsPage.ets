@@ -38,6 +38,7 @@ export struct SettingsPage {
   @Prop hosts: HostProfile[] = [];
   @Prop agents: AgentPreset[] = [];
   @Prop callbacks: SettingsPageCallbacks = new SettingsPageCallbacks();
+  @Prop returnToTerminal: boolean = false;
   @State private settings: AccountSettings = defaultAccountSettings();
   @State private syncUrlDraft: string = '';
   @State private updateUrlDraft: string = '';
@@ -79,11 +80,11 @@ export struct SettingsPage {
       Row({ space: 10 }) {
         if (this.selectedSection.length === 0) {
           Text('设置').fontSize(22).fontWeight(FontWeight.Bold).fontColor('#F3F6FC').layoutWeight(1);
-          Button('‹ 首页').fontSize(13).fontColor('#D8E1EF').height(38)
-            .backgroundColor('#172236').onClick((): void => this.callbacks.onBack());
+          Button(this.returnToTerminal ? '‹ 终端' : '‹ 首页').fontSize(13).fontColor('#A3E7D0').height(38)
+            .backgroundColor('#1D3A34').onClick((): void => this.callbacks.onBack());
         } else {
-          Button('‹ 设置').fontSize(13).fontColor('#28D7D0').height(38)
-            .backgroundColor('#172236').onClick((): void => { this.selectedSection = ''; });
+          Button('‹ 设置').fontSize(13).fontColor('#A3E7D0').height(38)
+            .backgroundColor('#1D3A34').onClick((): void => { this.selectedSection = ''; });
           Text(this.selectedCategoryTitle()).fontSize(20).fontWeight(FontWeight.Bold)
             .fontColor('#F3F6FC').layoutWeight(1);
         }
@@ -162,10 +163,11 @@ export struct SettingsPage {
       this.sectionHeader('账号与同步', '手动同步、离线模式与跨设备配置');
       TextInput({ text: this.syncUrlDraft, placeholder: '同步服务 URL' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.syncUrlDraft = value; });
       Row({ space: 8 }) {
-        Button('保存同步地址').fontSize(10).onClick((): void => {
+        Button('保存同步地址').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34').onClick((): void => {
           const next: AccountSettings = copySettings(this.settings); next.syncUrl = this.syncUrlDraft.trim(); void this.saveSettings(next);
         });
-        Button('立即同步').fontSize(10).enabled(!this.busy).onClick((): void => { void this.syncNow(); });
+        Button('立即同步').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+          .enabled(!this.busy).onClick((): void => { void this.syncNow(); });
         Text(syncCoordinator.currentState().status).fontSize(10).fontColor('#28D7D0');
       }
       this.switchRow('离线模式', this.settings.offlineMode, (value: boolean): void => {
@@ -185,8 +187,10 @@ export struct SettingsPage {
           .onChange((value: string): void => { this.syncPassword = value; });
       }
       Row({ space: 8 }) {
-        Button('登录').fontSize(10).enabled(!this.busy).onClick((): void => { void this.authenticate('login'); });
-        Button('注册').fontSize(10).enabled(!this.busy).onClick((): void => { void this.authenticate('register'); });
+        Button('登录').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+          .enabled(!this.busy).onClick((): void => { void this.authenticate('login'); });
+        Button('注册').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+          .enabled(!this.busy).onClick((): void => { void this.authenticate('register'); });
       }
       if (this.syncMessage.length > 0) Text(this.syncMessage).fontSize(10).fontColor('#91A4C0');
     }
@@ -199,13 +203,15 @@ export struct SettingsPage {
     Column({ space: 8 }) {
       this.sectionHeader('本机 SSH 密钥', 'RSA-3072 私钥仅加密保存在本机；将公钥添加到服务器 authorized_keys');
       if (this.publicKey.length === 0) {
-        Button(this.busy ? '正在生成…' : '生成本机 SSH 密钥').fontSize(11).enabled(!this.busy)
+        Button(this.busy ? '正在生成…' : '生成本机 SSH 密钥').fontSize(11).fontColor('#A3E7D0')
+          .backgroundColor('#1D3A34').enabled(!this.busy)
           .onClick((): void => { void this.generateSshKey(); });
       } else {
         Text(this.publicKey).fontSize(10).fontColor('#EAF0F8').fontFamily('monospace').maxLines(5)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).padding(8).backgroundColor('#0B1020');
         Row({ space: 8 }) {
-          Button('复制公钥').fontSize(10).onClick((): void => { void this.copyPublicKey(); });
+          Button('复制公钥').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+            .onClick((): void => { void this.copyPublicKey(); });
           Text('SSH 认证会在主机未配置专用密钥时尝试该密钥。').fontSize(9).fontColor('#91A4C0').layoutWeight(1);
         }
       }
@@ -270,7 +276,8 @@ export struct SettingsPage {
         Text(`${record.taskName} · ${record.promptType} · ${record.selection}`)
           .fontSize(9).fontColor('#A9B8CF').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
       }, (record: AutoConfirmRecord): string => record.id);
-      if (this.decisionRecords.length > 0) Button('清空自动确认记录').fontSize(10).onClick((): void => { void this.clearAutoConfirmRecords(); });
+      if (this.decisionRecords.length > 0) Button('清空自动确认记录').fontSize(10).fontColor('#A3E7D0')
+        .backgroundColor('#1D3A34').onClick((): void => { void this.clearAutoConfirmRecords(); });
     }
     .alignItems(HorizontalAlign.Start).padding(12).width('100%').backgroundColor('#121C2D')
     .border({ width: 1, color: '#26364D', radius: 10 });
@@ -287,8 +294,10 @@ export struct SettingsPage {
       this.switchRow('蓝牙 SCO 音频', this.settings.jarvisScoEnabled, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisScoEnabled = value; void this.saveSettings(next); });
       this.switchRow('监控时语音播报', this.settings.jarvisWatchSpeakEnabled, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisWatchSpeakEnabled = value; void this.saveSettings(next); });
       Row({ space: 7 }) {
-        Button('离线识别').fontSize(10).onClick((): void => { const next = copySettings(this.settings); next.jarvisAsrMode = 'offline'; void this.saveSettings(next); });
-        Button('云端识别').fontSize(10).onClick((): void => { const next = copySettings(this.settings); next.jarvisAsrMode = 'cloud'; void this.saveSettings(next); });
+        Button('离线识别').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+          .onClick((): void => { const next = copySettings(this.settings); next.jarvisAsrMode = 'offline'; void this.saveSettings(next); });
+        Button('云端识别').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+          .onClick((): void => { const next = copySettings(this.settings); next.jarvisAsrMode = 'cloud'; void this.saveSettings(next); });
         Text(`识别：${this.settings.jarvisAsrMode}`).fontSize(9).fontColor('#91A4C0');
       }
       TextInput({ text: this.settings.jarvisTargetHostId, placeholder: 'Jarvis 目标主机 ID' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisTargetHostId = value; void this.saveSettings(next); });
@@ -299,12 +308,14 @@ export struct SettingsPage {
       TextInput({ text: this.settings.jarvisModel, placeholder: '远端 CLI 模型' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisModel = value; void this.saveSettings(next); });
       TextInput({ text: this.settings.jarvisEffort, placeholder: '模型推理强度' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisEffort = value; void this.saveSettings(next); });
       TextInput({ text: this.modelApiKey, placeholder: '模型 API Key（设备加密存储）' }).attributeModifier(DARK_TEXT_INPUT).type(InputType.Password).onChange((value: string): void => { this.modelApiKey = value; });
-      Button('保存模型 API Key').fontSize(10).onClick((): void => { void this.saveSecret('jarvis.model.apiKey', this.modelApiKey); });
+      Button('保存模型 API Key').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+        .onClick((): void => { void this.saveSecret('jarvis.model.apiKey', this.modelApiKey); });
       this.switchRow('启用云端 ASR', this.settings.jarvisCloudAsrEnabled, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisCloudAsrEnabled = value; void this.saveSettings(next); });
       TextInput({ text: this.settings.jarvisCloudAsrUrl, placeholder: '云端 ASR URL' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisCloudAsrUrl = value; void this.saveSettings(next); });
       TextInput({ text: this.settings.jarvisCloudAsrModel, placeholder: '云端 ASR 模型' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisCloudAsrModel = value; void this.saveSettings(next); });
       TextInput({ text: this.cloudAsrKey, placeholder: '云端 ASR API Key（设备加密存储）' }).attributeModifier(DARK_TEXT_INPUT).type(InputType.Password).onChange((value: string): void => { this.cloudAsrKey = value; });
-      Button('保存 ASR API Key').fontSize(10).onClick((): void => { void this.saveSecret('jarvis.cloudAsr.apiKey', this.cloudAsrKey); });
+      Button('保存 ASR API Key').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+        .onClick((): void => { void this.saveSecret('jarvis.cloudAsr.apiKey', this.cloudAsrKey); });
       TextInput({ text: this.settings.jarvisStallRingtoneUri, placeholder: '告警铃声 URI（后续由音频选择器接入）' }).attributeModifier(DARK_TEXT_INPUT)
         .onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisStallRingtoneUri = value; void this.saveSettings(next); });
     }
@@ -335,11 +346,13 @@ export struct SettingsPage {
       this.sectionHeader('微信好友映射', 'OpenID 映射按当前账号加密保存在本机');
       TextInput({ text: this.friendName, placeholder: '好友昵称' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.friendName = value; });
       TextInput({ text: this.friendOpenId, placeholder: '好友 OpenID' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.friendOpenId = value; });
-      Button('添加映射').fontSize(10).onClick((): void => { void this.addMapping(); });
+      Button('添加映射').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+        .onClick((): void => { void this.addMapping(); });
       ForEach(this.mappings, (mapping: WechatFriendOpenIdMapping) => {
         Row({ space: 6 }) {
           Text(`${mapping.nickname} · ${mapping.openId}`).fontSize(10).fontColor('#CBD5E5').layoutWeight(1);
-          Button('删除').fontSize(9).onClick((): void => { void this.removeMapping(mapping.id); });
+          Button('删除').fontSize(9).fontColor('#F2A3A3').backgroundColor('#3A2028')
+            .onClick((): void => { void this.removeMapping(mapping.id); });
         }
       }, (mapping: WechatFriendOpenIdMapping): string => mapping.id);
     }
@@ -353,28 +366,34 @@ export struct SettingsPage {
       this.sectionHeader('HarmonyOS 应用更新', '正式版本通过 AppGallery 检查并由系统弹窗升级；私有 HAP 仅下载校验后交给 DevEco/hdc 安装');
       TextInput({ text: this.updateUrlDraft, placeholder: 'Harmony HAP 更新清单 HTTPS URL' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.updateUrlDraft = value; });
       TextInput({ text: this.appGalleryUrlDraft, placeholder: '应用市场版本页 HTTPS URL（可选）' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { this.appGalleryUrlDraft = value; });
-      Button('保存更新来源').fontSize(10).onClick((): void => {
+      Button('保存更新来源').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34').onClick((): void => {
         const next: AccountSettings = copySettings(this.settings);
         next.updateManifestUrl = this.updateUrlDraft.trim();
         next.appGalleryUrl = this.appGalleryUrlDraft.trim();
         void this.saveSettings(next);
       });
       Row({ space: 8 }) {
-        Button(this.updateState.checking ? '检查中…' : '检查更新').fontSize(10).enabled(!this.updateState.checking && !this.updateState.downloading)
+        Button(this.updateState.checking ? '检查中…' : '检查更新').fontSize(10).fontColor('#A3E7D0')
+          .backgroundColor('#1D3A34').enabled(!this.updateState.checking && !this.updateState.downloading)
           .onClick((): void => { void appUpdateController.check(); });
-        Button(this.updateState.checking ? '检查中…' : '检查 AppGallery').fontSize(10).enabled(!this.updateState.checking && !this.updateState.downloading)
+        Button(this.updateState.checking ? '检查中…' : '检查 AppGallery').fontSize(10).fontColor('#A3E7D0')
+          .backgroundColor('#1D3A34').enabled(!this.updateState.checking && !this.updateState.downloading)
           .onClick((): void => { void appUpdateController.checkAppGallery(); });
         if (this.updateState.marketUpdateAvailable) {
-          Button('系统升级').fontSize(10).onClick((): void => { void appUpdateController.showAppGalleryUpdate(); });
+          Button('系统升级').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+            .onClick((): void => { void appUpdateController.showAppGalleryUpdate(); });
         }
         if (this.updateState.offer !== undefined && !this.updateState.downloadedPath) {
-          Button('下载 HAP').fontSize(10).enabled(!this.updateState.downloading).onClick((): void => { void appUpdateController.download(); });
+          Button('下载 HAP').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+            .enabled(!this.updateState.downloading).onClick((): void => { void appUpdateController.download(); });
         }
         if (this.updateState.downloading) {
-          Button('暂停').fontSize(10).onClick((): void => { void appUpdateController.stop(); });
+          Button('暂停').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+            .onClick((): void => { void appUpdateController.stop(); });
         }
         if (this.updateState.offer?.appGalleryUrl) {
-          Button('打开应用市场').fontSize(10).onClick((): void => { void this.openAppGallery(); });
+          Button('打开应用市场').fontSize(10).fontColor('#A3E7D0').backgroundColor('#1D3A34')
+            .onClick((): void => { void this.openAppGallery(); });
         }
       }
       if (this.updateState.downloading) Text(`下载进度 ${this.updateState.progress}%`).fontSize(10).fontColor('#28D7D0');

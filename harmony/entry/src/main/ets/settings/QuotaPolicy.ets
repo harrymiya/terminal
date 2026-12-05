@@ -35,6 +35,19 @@ export function quotaKind(command: string): 'codex' | 'claude' | 'antigravity' |
   return 'antigravity';
 }
 
+export function codexQuotaSummary(command: string, windows: QuotaWindow[], connected: boolean,
+  loading: boolean): string | undefined {
+  if (quotaKind(command) !== 'codex') return undefined;
+  const fiveHour: QuotaWindow | undefined = windows.find((item: QuotaWindow): boolean => item.minutes <= 300);
+  const weekly: QuotaWindow | undefined = windows.find((item: QuotaWindow): boolean => item.minutes >= 10000);
+  if (fiveHour !== undefined || weekly !== undefined) {
+    return `5 小时 ${fiveHour === undefined ? '—' : `${fiveHour.remainingPercent}%`} · 周 ${weekly === undefined ? '—' : `${weekly.remainingPercent}%`}`;
+  }
+  if (!connected) return '配额：连接后读取';
+  if (loading) return '配额：读取中…';
+  return '配额暂不可用';
+}
+
 export function parseCodexQuota(output: string): QuotaWindow[] | undefined {
   try {
     const root: JsonCodexEnvelope = JSON.parse(output) as JsonCodexEnvelope;

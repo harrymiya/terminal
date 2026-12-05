@@ -1,6 +1,7 @@
 import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from '../components/AgentMark';
+import { codexQuotaSummary, quotaKind } from '../settings/QuotaPolicy';
 
 export class HomePageCallbacks {
   onOpenWorkspace: () => void = (): void => {};
@@ -206,17 +207,24 @@ export struct HomePage {
           Row({ space: 8 }) {
             ForEach(row, (agent: AgentPreset) => {
               Button() {
-                Row({ space: 7 }) {
-                  AgentMark({ icon: agent.icon, iconSize: 22 });
-                  Text(agent.name).fontSize(13).fontColor(this.selectedAgentId === agent.id ? '#EAF2FA' : '#ABB6C7')
-                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                Column({ space: 4 }) {
+                  Row({ space: 7 }) {
+                    AgentMark({ icon: agent.icon, iconSize: 22 });
+                    Text(agent.name).fontSize(13).fontColor(this.selectedAgentId === agent.id ? '#EAF2FA' : '#ABB6C7')
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                  }
+                  if (this.agentQuotaSummary(agent).length > 0) {
+                    Text(this.agentQuotaSummary(agent)).fontSize(9).fontColor('#80DCC0').maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
+                  }
                 }
+                .alignItems(HorizontalAlign.Start)
                 .padding({ left: 10, right: 10 })
                 .width('100%')
                 .height('100%');
               }
               .layoutWeight(1)
-              .height(58)
+              .height(quotaKind(agent.command) === 'codex' ? 68 : 58)
               .backgroundColor(this.selectedAgentId === agent.id ? '#1B332F' : '#131A23')
               .border({ width: this.selectedAgentId === agent.id ? 2 : 1,
                 color: this.selectedAgentId === agent.id ? '#80DCC0' : '#303B4B', radius: 15 })
@@ -313,6 +321,16 @@ export struct HomePage {
   private activeAgents(): AgentPreset[] {
     const host: HostProfile | undefined = this.activeHost();
     return host !== undefined && host.agents !== undefined && host.agents.length > 0 ? host.agents : this.agents;
+  }
+
+  private agentQuotaSummary(agent: AgentPreset): string {
+    if (quotaKind(agent.command) !== 'codex') return '';
+    const session: TerminalSessionState | undefined = this.sessions.find((item: TerminalSessionState): boolean =>
+      item.task.agent.command === agent.command && item.task.host.id === this.selectedHostId) ??
+      this.sessions.find((item: TerminalSessionState): boolean => item.task.agent.command === agent.command);
+    if (session === undefined) return '配额：连接后读取';
+    return codexQuotaSummary(agent.command, session.quotaWindows, session.connectionState === 'connected',
+      session.quotaLoading) ?? '配额暂不可用';
   }
 
   private addDirectory(): void {

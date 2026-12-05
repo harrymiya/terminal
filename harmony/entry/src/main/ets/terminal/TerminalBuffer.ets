@@ -15,6 +15,7 @@ interface ScreenState {
 
 const DEFAULT_FOREGROUND: number = 7;
 const DEFAULT_BACKGROUND: number = 0;
+export const TERMINAL_SCROLLBACK_LIMIT: number = 5000;
 
 /** VT-style screen state for interactive SSH PTYs. A session owns its buffer independently of its view. */
 export class TerminalBuffer {
@@ -491,6 +492,11 @@ export class TerminalBuffer {
 
   private appendHistory(row: TerminalRow): void {
     this.scrollbackRows.push(cloneRow(row));
+    if (this.scrollbackRows.length > TERMINAL_SCROLLBACK_LIMIT) {
+      const removed: number = this.scrollbackRows.length - TERMINAL_SCROLLBACK_LIMIT;
+      this.scrollbackRows.splice(0, removed);
+      this.discardedScrollbackRows += removed;
+    }
   }
 
   private clearLine(row: number): void { this.cells[row] = createRow(this.columns); }
@@ -584,8 +590,10 @@ export class TerminalBuffer {
     return {
       columns: this.columns,
       rows: this.rows,
-      screen: cloneRows(this.cells),
-      scrollback: this.inAlternateScreen ? [] : cloneRows(this.scrollbackRows),
+      // Internal snapshots are replaced after each parsed chunk. The public snapshot()
+      // clones only the mutable screen; history rows are immutable after insertion.
+      screen: this.cells,
+      scrollback: this.inAlternateScreen ? [] : this.scrollbackRows,
       scrollbackBase: this.discardedScrollbackRows,
       cursor,
       alternateScreen: this.inAlternateScreen
@@ -678,7 +686,7 @@ function cloneSnapshot(snapshot: TerminalSnapshot): TerminalSnapshot {
     columns: snapshot.columns,
     rows: snapshot.rows,
     screen: cloneRows(snapshot.screen),
-    scrollback: cloneRows(snapshot.scrollback),
+    scrollback: snapshot.scrollback.slice(),
     scrollbackBase: snapshot.scrollbackBase,
     cursor: { column: snapshot.cursor.column, row: snapshot.cursor.row, visible: snapshot.cursor.visible },
     alternateScreen: snapshot.alternateScreen

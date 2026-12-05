@@ -1,6 +1,6 @@
 import { SessionCoordinator } from '../session/SessionCoordinator';
 import { TerminalSessionState } from '../session/TerminalSessionState';
-import { PadPaneLayout, PadPaneTracks, padPaneTracks } from '../session/PadPaneLayout';
+import { PadPaneLayout, PadPanePlacement, PadPaneTracks, padPanePlacement, padPaneTracks } from '../session/PadPaneLayout';
 import { WorkspacePageCallbacks } from './WorkspaceCallbacks';
 import { TerminalTile } from './TerminalTile';
 
@@ -23,13 +23,17 @@ export struct PadWorkspace {
         }).width('100%').height('100%').padding(8);
       } else {
         Grid() {
-          ForEach(this.sessions, (session: TerminalSessionState) => {
+          ForEach(this.sessions, (session: TerminalSessionState, index: number) => {
             GridItem() {
               TerminalTile({ session: session, coordinator: this.coordinator, compact: true,
                 workspaceCallbacks: this.callbacks })
                 .width('100%')
                 .height('100%');
             }
+            .rowStart(padPanePlacement(this.layoutMode, this.sessions.length, index).rowStart)
+            .rowEnd(padPanePlacement(this.layoutMode, this.sessions.length, index).rowEnd)
+            .columnStart(padPanePlacement(this.layoutMode, this.sessions.length, index).columnStart)
+            .columnEnd(padPanePlacement(this.layoutMode, this.sessions.length, index).columnEnd)
             .padding(4);
           }, (session: TerminalSessionState): string => session.task.id);
         }

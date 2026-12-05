@@ -37,7 +37,7 @@ export struct WorkspacePage {
         }
         Blank();
         if (this.layout === 'phone') {
-          this.iconButton('＋', 'create-session', (): void => this.callbacks.onNavigateHome());
+          this.iconButton('‹', 'return-home', (): void => this.callbacks.onNavigateHome());
         }
         if (this.layout === 'pad') {
           this.iconButton(this.syncingSessions ? '…' : '↻', 'refresh-sessions',

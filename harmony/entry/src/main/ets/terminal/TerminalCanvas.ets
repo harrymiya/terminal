@@ -6,6 +6,8 @@ import { TerminalCell, TerminalPoint, TerminalRow, TerminalSelectionRange, Termi
 import { TerminalSelection } from './TerminalSelection';
 import { TerminalScrollState } from './TerminalScrollState';
 import { measureTerminalViewport } from './TerminalViewport';
+import { committedTerminalEdit, terminalVisibleRowRange } from './TerminalRenderPolicy';
+import { DARK_TEXT_INPUT } from '../components/DarkTextInputModifier';
 
 export class TerminalCanvasCallbacks {
   onViewportChange: (columns: number, rows: number) => void = (_columns: number, _rows: number): void => {};
@@ -15,6 +17,7 @@ export class TerminalCanvasCallbacks {
   onPageScroll: (up: boolean) => void = (_up: boolean): void => {};
   onCopy: (text: string) => void = (_text: string): void => {};
   onClipboardNotice: (text: string) => void = (_text: string): void => {};
+  onInputConsumed: () => void = (): void => {};
 }
 
 @Component
@@ -28,6 +31,15 @@ export struct TerminalCanvas {
   @Prop callbacks: TerminalCanvasCallbacks = new TerminalCanvasCallbacks();
   @Prop @Watch('terminalPresentationChanged') fontSize: number = 11;
   @Prop @Watch('terminalPresentationChanged') allowRemoteResize: boolean = true;
+  @Prop @Watch('imeVisibilityChanged') imeVisible: boolean = false;
+  @Prop imeEnterSends: boolean = true;
+  @Prop inputId: string = 'terminal-ime-input';
+  @Prop ctrlArmed: boolean = false;
+  @Prop altArmed: boolean = false;
+  @Prop shiftArmed: boolean = false;
+  @State private imeValue: string = '';
+  private committedImeValue: string = '';
+  private ignoreEmptyImeEcho: boolean = false;
   private context: CanvasRenderingContext2D = new CanvasRenderingContext2D();
   private selection: TerminalSelection = new TerminalSelection((): TerminalRow[] => this.displayRows());
   private scrollState: TerminalScrollState = new TerminalScrollState();
@@ -46,21 +58,38 @@ export struct TerminalCanvas {
   private viewportResizeTimer: number = -1;
   private pendingColumns: number = 80;
   private pendingRows: number = 24;
+  private cachedRowsSnapshot: TerminalSnapshot | undefined = undefined;
+  private cachedRows: TerminalRow[] = [];
 
   build() {
-    Canvas(this.context)
-      .width('100%')
-      .height('100%')
-      .backgroundColor('#070B10')
-      .focusable(true)
-      .focusOnTouch(true)
-      .onReady((): void => {
-        this.renderCanvas();
-        this.queueViewportResize();
-      })
-      .onAreaChange((_oldArea: Area, newArea: Area): void => this.updateArea(newArea))
-      .onTouch((event: TouchEvent): void => this.handleTouch(event))
-      .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event));
+    Stack() {
+      Canvas(this.context)
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#070B10')
+        .focusable(true)
+        .focusOnTouch(true)
+        .onReady((): void => {
+          this.renderCanvas();
+          this.queueViewportResize();
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area): void => this.updateArea(newArea))
+        .onTouch((event: TouchEvent): void => this.handleTouch(event))
+        .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event));
+      // A one-pixel transparent editor lets the system IME write directly into the terminal stream.
+      TextInput({ text: this.imeValue, placeholder: '' }).attributeModifier(DARK_TEXT_INPUT)
+        .id(this.inputId)
+        .width(1)
+        .height(1)
+        .opacity(0.01)
+        .position({ x: 0, y: 0 })
+        .padding(0)
+        .onChange((value: string, previewText?: PreviewText): void => this.handleImeChange(value, previewText))
+        .onSubmit((): void => this.submitIme())
+        .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event));
+    }
+    .width('100%')
+    .height('100%');
   }
 
   private renderCanvas(): void {
@@ -82,7 +111,8 @@ export struct TerminalCanvas {
 
     const rows: TerminalRow[] = this.displayRows();
     const firstRow: number = this.scrollState.firstVisibleRow(rows.length, this.viewportRows);
-    const lastRow: number = Math.min(rows.length, firstRow + this.viewportRows + 1);
+    const visibleRows = terminalVisibleRowRange(rows.length, firstRow, this.viewportRows + 1);
+    const lastRow: number = visibleRows.last;
     const selected: TerminalSelectionRange | undefined = this.selection.getRange();
     for (let rowIndex = firstRow; rowIndex < lastRow; rowIndex++) {
       const screenRow: number = rowIndex - firstRow;
@@ -209,8 +239,54 @@ export struct TerminalCanvas {
   }
 
   private displayRows(): TerminalRow[] {
-    if (this.snapshot.alternateScreen) return this.snapshot.screen;
-    return this.snapshot.scrollback.concat(this.snapshot.screen);
+    if (this.cachedRowsSnapshot === this.snapshot) return this.cachedRows;
+    this.cachedRowsSnapshot = this.snapshot;
+    this.cachedRows = this.snapshot.alternateScreen ? this.snapshot.screen :
+      this.snapshot.scrollback.concat(this.snapshot.screen);
+    return this.cachedRows;
+  }
+
+  private imeVisibilityChanged(): void {
+    if (this.imeVisible) {
+      setTimeout((): void => this.getUIContext().getFocusController().requestFocus(this.inputId), 80);
+    } else {
+      this.getUIContext().getFocusController().clearFocus();
+    }
+  }
+
+  private handleImeChange(value: string, previewText?: PreviewText): void {
+    if (this.ignoreEmptyImeEcho && value.length === 0) {
+      this.ignoreEmptyImeEcho = false;
+      this.imeValue = '';
+      this.committedImeValue = '';
+      return;
+    }
+    if (value.length > 0) this.ignoreEmptyImeEcho = false;
+    this.imeValue = value;
+    const edit = committedTerminalEdit(this.committedImeValue, value, previewText !== undefined);
+    if (edit.isPreview) return;
+    if (edit.deletedCodePoints > 0) {
+      this.callbacks.onSend((this.ctrlArmed ? '\b' : '\u007f').repeat(edit.deletedCodePoints));
+    }
+    if (edit.sendText.length > 0) {
+      let outgoing: string = this.shiftArmed ? edit.sendText.toUpperCase() : edit.sendText;
+      if (this.ctrlArmed && outgoing.length === 1) {
+        const code: number = outgoing.toLowerCase().charCodeAt(0);
+        if (code >= 32 && code <= 126) outgoing = String.fromCharCode(code & 0x1f);
+      }
+      if (this.altArmed) outgoing = `\u001b${outgoing}`;
+      this.callbacks.onSend(outgoing);
+    }
+    this.committedImeValue = edit.nextCommittedText;
+    if (edit.deletedCodePoints > 0 || edit.sendText.length > 0) this.callbacks.onInputConsumed();
+  }
+
+  private submitIme(): void {
+    if (this.imeEnterSends) this.callbacks.onSend('\r');
+    this.ignoreEmptyImeEcho = true;
+    this.imeValue = '';
+    this.committedImeValue = '';
+    this.callbacks.onInputConsumed();
   }
 
   private handleTouch(event: TouchEvent): void {

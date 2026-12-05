@@ -3,6 +3,10 @@ import { TerminalTask } from '../model/Models';
 export type WorkspaceLayout = 'phone' | 'pad';
 export type LayoutOverride = 'auto' | WorkspaceLayout;
 
+export function returnRouteAfterSettings(layout: WorkspaceLayout): string {
+  return layout === 'pad' ? 'terminal' : 'home';
+}
+
 /** Matches the Android smallest-width/current-width rule; the shortest current window side approximates smallest width. */
 export function resolveWorkspaceLayout(mode: string, widthVp: number, smallestWidthVp: number): WorkspaceLayout {
   if (mode === 'phone') return 'phone';

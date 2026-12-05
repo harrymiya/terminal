@@ -14,7 +14,7 @@ export struct PhoneWorkspace {
   private touchStartY: number = 0;
 
   build() {
-    Column({ space: 6 }) {
+    Column({ space: 3 }) {
       SessionTabs({
         sessions: this.sessions,
         activeId: this.activeId,

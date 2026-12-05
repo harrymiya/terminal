@@ -68,6 +68,8 @@ export class QuotaReader {
       started++;
       this.inFlight.add(target.key);
       this.attemptedAt.set(target.key, now);
+      target.session.quotaLoading = true;
+      target.session.notifyChanged();
       void this.read(target.session).then((windows): void => {
         if (windows !== undefined) {
           this.cached.set(target.key, windows);
@@ -81,10 +83,15 @@ export class QuotaReader {
           target.session.quotaWindows = [];
           this.cached.delete(target.key);
         }
+        target.session.quotaLoading = false;
         target.session.notifyChanged();
       }).catch((error: Error): void => {
         console.warn(`Quota read failed: ${error.message}`);
-        target.session.quotaWindows = [];
+        const cached: QuotaWindow[] | undefined = this.cached.get(target.key);
+        const successful: number | undefined = this.successfulAt.get(target.key);
+        target.session.quotaWindows = cached !== undefined && successful !== undefined &&
+          Date.now() - successful < interval * CACHE_LIFETIME_MULTIPLIER ? cached : [];
+        target.session.quotaLoading = false;
         target.session.notifyChanged();
       }).finally((): void => { this.inFlight.delete(target.key); });
     }

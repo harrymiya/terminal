@@ -11,7 +11,6 @@ export default class EntryAbility extends UIAbility {
     localStore.initialize(this.context).then(async (): Promise<void> => {
       try {
         const mainWindow = await windowStage.getMainWindow();
-        await mainWindow.setWindowLayoutFullScreen(true);
         await mainWindow.setWindowSystemBarProperties({
           statusBarColor: '#0B1020',
           statusBarContentColor: '#EAF0F8',
