@@ -201,13 +201,17 @@ export struct TerminalTile {
 
   private toggleSystemKeyboard(): void {
     this.imeVisible = !this.imeVisible;
-    if (this.imeVisible) this.focusTerminalInput();
+    if (this.imeVisible) {
+      void this.coordinator.prepareManualInput(this.session.task.id).catch((): void => {});
+      this.focusTerminalInput();
+    }
     else this.getUIContext().getFocusController().clearFocus();
   }
 
   private requestTerminalInput(): void {
     this.quickKeysVisible = false;
     this.imeVisible = true;
+    void this.coordinator.prepareManualInput(this.session.task.id).catch((): void => {});
     this.focusTerminalInput();
   }
 
@@ -284,7 +288,16 @@ export struct TerminalTile {
     try {
       await this.coordinator.close(this.session.task.id, terminateRemote);
     } catch (error) {
-      this.session.setStatus(`远端结束失败 · ${errorText(error)}`, 'connected');
+      const message: string = errorText(error);
+      if (terminateRemote) {
+        AlertDialog.show({
+          title: '远端结束未确认',
+          message,
+          primaryButton: { value: '知道了', action: (): void => {} }
+        });
+      } else {
+        this.session.setStatus(`窗口关闭时发生错误 · ${message}`, this.session.connectionState);
+      }
     }
   }
 

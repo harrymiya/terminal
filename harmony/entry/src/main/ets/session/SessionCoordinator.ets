@@ -71,6 +71,7 @@ export interface SessionRemoteMonitor {
   onSessionConnected(state: TerminalSessionState): void;
   onBackground(): void;
   onSessionClosing(state: TerminalSessionState): Promise<void>;
+  prepareManualInput(state: TerminalSessionState): Promise<void>;
   sendManualInput(state: TerminalSessionState, send: () => Promise<void>): Promise<void>;
 }
 
@@ -313,8 +314,14 @@ export class SessionCoordinator {
     if (state === undefined) return;
 
     autoConfirmEngine.cancel(id);
-    await this.remoteMonitor?.onSessionClosing(state);
-    if (terminateRemote) await this.terminateRemote(state);
+    state.setStatus(terminateRemote ? '正在结束远端会话…' : '正在关闭本地标签…', state.connectionState);
+    let closeError: string = '';
+    try { await this.remoteMonitor?.onSessionClosing(state); }
+    catch (error) { closeError = errorText(error as Object); }
+    if (terminateRemote) {
+      try { await this.terminateRemote(state); }
+      catch (error) { closeError = errorText(error as Object); }
+    }
     const connectionId: number = state.markClosed();
     this.sessionsById.delete(id);
     if (this.activeId === id) {
@@ -322,9 +329,19 @@ export class SessionCoordinator {
       this.activeId = remaining.length > 0 ? remaining[remaining.length - 1].task.id : '';
     }
     if (connectionId > 0) await this.closeConnection(connectionId);
-    await this.persistence.removeTask(id);
+    try { await this.persistence.removeTask(id); }
+    catch (error) {
+      if (closeError.length === 0) closeError = `本地会话记录未能删除：${errorText(error as Object)}`;
+    }
     await this.queueSessionMutation(state.task, 'DELETE');
     this.publish();
+    if (closeError.length > 0) throw new Error(terminateRemote ?
+      `本地窗口已关闭，但远端结束未确认：${closeError}` : `窗口已关闭，但清理未完成：${closeError}`);
+  }
+
+  async prepareManualInput(id: string): Promise<void> {
+    const state: TerminalSessionState | undefined = this.sessionsById.get(id);
+    if (state !== undefined) await this.remoteMonitor?.prepareManualInput(state);
   }
 
   async send(id: string, data: string): Promise<void> {
@@ -559,8 +576,13 @@ export class SessionCoordinator {
     const command: string = buildRemoteTerminationCommand(state.task.id);
     const existingConnection: number = state.currentConnectionId();
     if (existingConnection > 0 && state.connectionState === 'connected') {
-      await this.ssh.exec(existingConnection, command, state.task.directory.path, 6000);
-      return;
+      try {
+        await this.ssh.exec(existingConnection, command, state.task.directory.path, 6000);
+        return;
+      } catch (_existingConnectionError) {
+        // The attached PTY can be torn down as part of killing its tmux session;
+        // retry from a short-lived SSH connection so the user action is idempotent.
+      }
     }
     const route: HostRoute = await this.routeResolver.resolve(state.task.host, true);
     const connectionId: number = await this.ssh.connect({

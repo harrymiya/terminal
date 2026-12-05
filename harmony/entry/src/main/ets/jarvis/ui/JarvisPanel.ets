@@ -5,8 +5,7 @@ import { JarvisReply } from '../JarvisAgent';
 import { JarvisRuntimeConfig } from '../JarvisConfig';
 import common from '@ohos.app.ability.common';
 import { SherpaModelManager } from '../SherpaModelManager';
-import { VoicePerceptor, VoicePerceptorConfig, VoicePerceptorListenerAdapter } from '../VoicePerceptor';
-import { requestMicrophonePermission } from '../AudioTaskService';
+import { VoicePerceptor } from '../VoicePerceptor';
 import { VoiceSynthesizer } from '../VoiceSynthesizer';
 import { MeetingRecorder } from '../meeting/MeetingRecorder';
 import { WatchController, WatchTransitionListener } from '../watcher/WatchController';
@@ -42,6 +41,9 @@ export struct JarvisPanel {
   @Prop context: common.UIAbilityContext;
   @Prop coordinator: JarvisCoordinator;
   @Prop perceptor: VoicePerceptor;
+  @Prop listening: boolean = false;
+  @Prop listeningBusy: boolean = false;
+  onToggleListening: (enabled: boolean) => void = (_enabled: boolean): void => {};
   @Prop modelManager: SherpaModelManager;
   @Prop synthesizer: VoiceSynthesizer;
   @Prop meetingRecorder: MeetingRecorder;
@@ -56,7 +58,6 @@ export struct JarvisPanel {
   @State private messages: JarvisPanelMessage[] = [];
   @State private statusText: string = '文字对话可用；首次语音使用前请下载离线模型或设置云端 ASR';
   @State private busy: boolean = false;
-  @State private listening: boolean = false;
   @State private modelProgress: number = -1;
   @State private modelReady: boolean = false;
   @State private speakerProfileReady: boolean = false;
@@ -76,8 +77,9 @@ export struct JarvisPanel {
           Text(this.statusText).fontSize(11).fontColor('#8EA3C2');
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
         Button(this.listening ? '停止监听' : '语音监听')
+          .enabled(!this.listeningBusy)
           .backgroundColor(this.listening ? '#4A2730' : '#17394A')
-          .onClick((): void => { void this.toggleListening(); });
+          .onClick((): void => this.onToggleListening(!this.listening));
         Button('手动唤醒').backgroundColor('#17394A').onClick((): void => {
           this.coordinator.manualWake();
           this.perceptor.manualWake();
@@ -169,7 +171,6 @@ export struct JarvisPanel {
       this.targetHostId = config.targetHostId;
       this.targetAgentCommand = config.targetAgentCommand;
       this.targetWorkspacePath = config.targetWorkspacePath;
-      this.listening = this.perceptor.isRunning();
       this.modelReady = await this.modelManager.verifyInstalled();
       this.speakerProfileReady = await this.perceptor.hasSpeakerProfile();
       this.speakerModelReady = await this.modelManager.hasSpeakerModel();
@@ -185,51 +186,6 @@ export struct JarvisPanel {
     this.targetWorkspacePath = state.task.directory.path;
     await this.coordinator.setTarget(this.targetHostId, this.targetAgentCommand, this.targetWorkspacePath);
     this.statusText = `远端模型目标已设为 ${state.task.host.name} / ${state.task.directory.path} / ${state.task.agent.name}`;
-  }
-
-  private async toggleListening(): Promise<void> {
-    if (this.listening) {
-      try { await this.perceptor.stop(); } catch (_) {}
-      this.coordinator.stop();
-      this.listening = false;
-      this.statusText = 'Jarvis 语音监听已停止';
-    } else {
-      if (this.meetingRecorder.isActive()) {
-        this.statusText = '会议录音正在使用麦克风，请先结束会议录音';
-        return;
-      }
-      try {
-        const granted: boolean = await requestMicrophonePermission(this.context);
-        if (!granted) throw new Error('未授予麦克风权限。');
-        const config: JarvisRuntimeConfig = await this.coordinator.configuration();
-        if (config.asrMode !== 'cloud' && !await this.modelManager.verifyInstalled()) {
-          throw new Error('请先下载并校验离线语音模型，或在设置中启用云端 ASR。');
-        }
-        await this.synthesizer.interrupt();
-        const voiceConfig: VoicePerceptorConfig = {
-          asrMode: config.asrMode, wakeWord: config.wakeWord, cloudAsrEnabled: config.cloudAsrEnabled,
-          cloudAsrUrl: config.cloudAsrUrl, cloudAsrModel: config.cloudAsrModel, cloudAsrApiKey: config.cloudAsrApiKey,
-          alwaysTranscribe: false, microphonePermissionGranted: true, foregroundStart: true,
-          continueInBackground: true
-        };
-        await this.coordinator.start();
-        await this.perceptor.start(voiceConfig, new VoicePerceptorListenerAdapter(
-          (text: string): void => { this.statusText = `识别中：${text}`; },
-          (text: string): void => { void this.processRequest(text); },
-          (): void => { this.coordinator.manualWake(); this.statusText = '已唤醒，正在聆听请求'; },
-          (message: string): void => { this.statusText = message; },
-          (message: string): void => {
-            this.statusText = message;
-            void this.perceptor.hasSpeakerProfile().then((ready: boolean): void => { this.speakerProfileReady = ready; });
-          }
-        ));
-        this.listening = true;
-        this.statusText = 'Jarvis 正在监听唤醒词；系统会显示录音状态';
-      } catch (error) {
-        this.listening = false;
-        this.statusText = error instanceof Error ? error.message : String(error);
-      }
-    }
   }
 
   private async send(): Promise<void> {

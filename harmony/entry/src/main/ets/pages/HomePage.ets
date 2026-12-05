@@ -10,7 +10,7 @@ export class HomePageCallbacks {
   onOpenAgents: () => void = (): void => {};
   onOpenLogs: () => void = (): void => {};
   onOpenSettings: () => void = (): void => {};
-  onOpenJarvis: () => void = (): void => {};
+  onToggleJarvis: (enabled: boolean) => void = (_enabled: boolean): void => {};
   onSelectHost: (hostId: string) => void = (_hostId: string): void => {};
   onSelectAgent: (agentId: string) => void = (_agentId: string): void => {};
   onOpenSession: (sessionId: string) => void = (_sessionId: string): void => {};
@@ -26,6 +26,9 @@ export struct HomePage {
   @ObjectLink sessions: TerminalSessionState[];
   @Prop selectedHostId: string = '';
   @Prop selectedAgentId: string = '';
+  @Prop jarvisListening: boolean = false;
+  @Prop jarvisListeningBusy: boolean = false;
+  @Prop jarvisListeningStatus: string = '';
   @Prop quotaRefreshVersion: number = 0;
   @Prop showCompactActions: boolean = false;
   @Prop callbacks: HomePageCallbacks = new HomePageCallbacks();
@@ -72,6 +75,10 @@ export struct HomePage {
         Text('v1.0.0')
           .fontSize(11)
           .fontColor('#8995A8');
+        if (this.jarvisListeningStatus.length > 0 && this.jarvisListeningStatus !== '未持续监听') {
+          Text(this.jarvisListeningStatus).fontSize(8).fontColor('#80DCC0').maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1);
@@ -79,7 +86,9 @@ export struct HomePage {
       this.headerAction('⌘', '开发者', (): void => this.callbacks.onOpenAgents());
       this.headerAction('◷', '历史', (): void => this.callbacks.onOpenLogs());
       this.headerAction('⚙', '设置', (): void => this.callbacks.onOpenSettings());
-      this.headerAction('◉', 'Jarvis', (): void => this.callbacks.onOpenJarvis());
+      this.headerAction(this.jarvisListening ? '◉' : '◉',
+        this.jarvisListeningBusy ? '启动中' : (this.jarvisListening ? '监听中' : 'Jarvis'),
+        (): void => this.callbacks.onToggleJarvis(!this.jarvisListening), !this.jarvisListeningBusy);
     }
     .padding({ left: 18, right: 14, top: 14, bottom: 12 })
     .width('100%')
@@ -87,10 +96,10 @@ export struct HomePage {
   }
 
   @Builder
-  private headerAction(icon: string, label: string, action: () => void) {
+  private headerAction(icon: string, label: string, action: () => void, enabled: boolean = true) {
     Button() {
       Column({ space: 1 }) {
-        Text(icon).fontSize(20).fontColor(label === 'Jarvis' ? '#28D7D0' : '#A8B2C2');
+        Text(icon).fontSize(20).fontColor(label === 'Jarvis' || label === '监听中' ? '#28D7D0' : '#A8B2C2');
         Text(label).fontSize(8).fontColor('#8D99AB');
       }
       .justifyContent(FlexAlign.Center)
@@ -101,6 +110,7 @@ export struct HomePage {
     .height(44)
     .padding(0)
     .backgroundColor('#090E13')
+    .enabled(enabled)
     .onClick(action);
   }
 

@@ -1,4 +1,4 @@
-const DEFAULT_INPUT_BATCH_DELAY_MS: number = 32;
+const DEFAULT_INPUT_BATCH_DELAY_MS: number = 8;
 
 /** Coalesce short printable key bursts while sending terminal control sequences immediately. */
 export class TerminalInputBatcher {

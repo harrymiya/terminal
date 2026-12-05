@@ -27,7 +27,7 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
   { id: 'ssh', title: 'SSH 密钥', summary: '生成并复制本机公钥，配置服务器认证' },
   { id: 'terminal', title: '终端与显示', summary: '字号、输入行为与手机/Pad 布局模式' },
   { id: 'autoConfirm', title: '自动确认与配额', summary: '确认规则、倒计时记录和配额刷新' },
-  { id: 'jarvis', title: 'Jarvis 与音频', summary: '模型、语音识别、播报与 API 密钥' },
+  { id: 'jarvis', title: '语音与播报', summary: 'Jarvis 唤醒、语音识别、播报与 API 密钥' },
   { id: 'monitor', title: '任务监控与会议', summary: '后台状态提醒、录音和持续任务' },
   { id: 'wechat', title: '微信好友映射', summary: '配置好友昵称与 OpenID' },
   { id: 'update', title: '应用更新', summary: '检查更新、下载和应用市场地址' }
@@ -286,8 +286,7 @@ export struct SettingsPage {
   @Builder
   private jarvisSection() {
     Column({ space: 8 }) {
-      this.sectionHeader('Jarvis 与音频', '语音识别使用设备离线模型或你配置的 HTTPS 云端 ASR；唤醒录音由你从前台启动');
-      this.switchRow('启用 Jarvis', this.settings.jarvisEnabled, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisEnabled = value; void this.saveSettings(next); });
+      this.sectionHeader('语音与播报', '首页 Jarvis 图标只负责开启或停止持续监听；监听会由你从前台启动，系统会显示录音状态。语音识别使用设备离线模型或你配置的 HTTPS 云端 ASR。');
       TextInput({ text: this.settings.jarvisWakeWord, placeholder: '唤醒词' }).attributeModifier(DARK_TEXT_INPUT).onChange((value: string): void => { const next = copySettings(this.settings); next.jarvisWakeWord = value; void this.saveSettings(next); });
       this.switchRow('Jarvis 自动确认', this.settings.jarvisAutoConfirm, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisAutoConfirm = value; void this.saveSettings(next); });
       this.switchRow('任务完成播报', this.settings.jarvisNotifyFinished, (value: boolean): void => { const next = copySettings(this.settings); next.jarvisNotifyFinished = value; void this.saveSettings(next); });

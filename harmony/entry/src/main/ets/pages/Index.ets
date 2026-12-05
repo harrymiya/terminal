@@ -29,7 +29,9 @@ import { ToolArguments } from '../jarvis/mcp/McpTool';
 import { JarvisPanel } from '../jarvis/ui/JarvisPanel';
 import { AudioTaskService } from '../jarvis/AudioTaskService';
 import { SherpaModelManager } from '../jarvis/SherpaModelManager';
-import { VoicePerceptor } from '../jarvis/VoicePerceptor';
+import { VoicePerceptor, VoicePerceptorConfig, VoicePerceptorListenerAdapter } from '../jarvis/VoicePerceptor';
+import { JarvisRuntimeConfig } from '../jarvis/JarvisConfig';
+import { requestMicrophonePermission } from '../jarvis/AudioTaskService';
 import { SpeakerGuard } from '../jarvis/SpeakerGuard';
 import { VoiceSynthesizer } from '../jarvis/VoiceSynthesizer';
 import { MeetingStore } from '../jarvis/meeting/MeetingStore';
@@ -99,6 +101,7 @@ struct Index {
   @State private selectedHostId: string = '';
   @State private selectedAgentId: string = '';
   @State private sessions: TerminalSessionState[] = [];
+  @State private activeSessionId: string = '';
   @State private layoutMode: LayoutOverride = 'auto';
   @State private tiledMode: boolean = true;
   @State private padPaneLayout: PadPaneLayout = 'grid';
@@ -106,6 +109,9 @@ struct Index {
   @State private activeCount: number = 0;
   @State private quotaRefreshVersion: number = 0;
   @State private jarvisCoordinator: JarvisCoordinator | undefined = undefined;
+  @State private jarvisListening: boolean = false;
+  @State private jarvisListeningBusy: boolean = false;
+  @State private jarvisListeningStatus: string = '未持续监听';
   private jarvisUiPort: IndexJarvisUiPort | undefined = undefined;
   @State private widthVp: number = 0;
   @State private heightVp: number = 0;
@@ -130,8 +136,9 @@ struct Index {
   private watchController: WatchController | undefined = undefined;
 
   aboutToAppear(): void {
-    this.unsubscribe = sessionCoordinator.subscribe((sessions: TerminalSessionState[]): void => {
+    this.unsubscribe = sessionCoordinator.subscribe((sessions: TerminalSessionState[], activeId: string): void => {
       this.sessions = sessions.slice();
+      this.activeSessionId = activeId;
       this.activeCount = sessions.length;
       if (this.maximizedSessionId.length > 0 &&
         !sessions.some((session: TerminalSessionState): boolean => session.task.id === this.maximizedSessionId)) {
@@ -147,7 +154,7 @@ struct Index {
     this.homeCallbacks.onOpenAgents = (): void => { this.navigate('agents'); };
     this.homeCallbacks.onOpenLogs = (): void => { this.navigate('logs'); };
     this.homeCallbacks.onOpenSettings = (): void => { this.navigate('settings'); };
-    this.homeCallbacks.onOpenJarvis = (): void => { this.navigate('jarvis'); };
+    this.homeCallbacks.onToggleJarvis = (enabled: boolean): void => { void this.setJarvisListening(enabled); };
     this.homeCallbacks.onSelectHost = (hostId: string): void => { this.selectHost(hostId); };
     this.homeCallbacks.onSelectAgent = (agentId: string): void => { this.selectedAgentId = agentId; };
     this.homeCallbacks.onOpenSession = (sessionId: string): void => {
@@ -224,7 +231,7 @@ struct Index {
           sessions: this.sessions,
           selectedHostId: this.selectedHostId,
           selectedAgentId: this.selectedAgentId,
-          activeSessionId: sessionCoordinator.activeSessionId,
+          activeSessionId: this.activeSessionId,
           quotaRefreshVersion: this.quotaRefreshVersion,
           callbacks: this.sidebarCallbacks
         });
@@ -252,6 +259,9 @@ struct Index {
         hosts: this.hosts,
         agents: this.agents,
         sessions: this.sessions,
+        jarvisListening: this.jarvisListening,
+        jarvisListeningBusy: this.jarvisListeningBusy,
+        jarvisListeningStatus: this.jarvisListeningStatus,
         selectedHostId: this.selectedHostId,
         selectedAgentId: this.selectedAgentId,
         showCompactActions: this.effectiveLayout() === 'phone',
@@ -265,7 +275,7 @@ struct Index {
         padPaneLayout: this.padPaneLayout,
         maximizedSessionId: this.maximizedSessionId,
         sessions: this.sessions,
-        activeSessionId: sessionCoordinator.activeSessionId,
+        activeSessionId: this.activeSessionId,
         callbacks: this.workspaceCallbacks,
         quotaRefreshVersion: this.quotaRefreshVersion
       }).layoutWeight(1);
@@ -284,6 +294,8 @@ struct Index {
         perceptor: this.voicePerceptor as VoicePerceptor, modelManager: this.sherpaModelManager as SherpaModelManager,
         synthesizer: this.voiceSynthesizer as VoiceSynthesizer, meetingRecorder: this.meetingRecorder as MeetingRecorder,
         watcher: this.watchController as WatchController,
+        listening: this.jarvisListening, listeningBusy: this.jarvisListeningBusy,
+        onToggleListening: (enabled: boolean): void => { void this.setJarvisListening(enabled); },
         hosts: this.hosts, agents: this.agents, sessions: this.sessions }).layoutWeight(1);
     } else if (this.currentRoute === 'meetings' && this.jarvisCoordinator !== undefined) {
       MeetingPage({ context: getContext(this) as common.UIAbilityContext, coordinator: this.jarvisCoordinator,
@@ -450,6 +462,96 @@ struct Index {
     const registry: JarvisToolRegistry = new JarvisToolRegistry(adapter, ui);
     this.jarvisCoordinator = new JarvisCoordinator(new JarvisConfig(localStore, syncCoordinator), new ModelClient(),
       new RemoteCliModel(sessionCoordinator), registry, memory, adapter);
+    this.jarvisListening = this.voicePerceptor.isRunning();
+  }
+
+  private async setJarvisListening(enabled: boolean): Promise<void> {
+    if (this.jarvisListeningBusy) return;
+    this.jarvisListeningBusy = true;
+    try {
+      const perceptor: VoicePerceptor | undefined = this.voicePerceptor;
+      const coordinator: JarvisCoordinator | undefined = this.jarvisCoordinator;
+      const synthesizer: VoiceSynthesizer | undefined = this.voiceSynthesizer;
+      const modelManager: SherpaModelManager | undefined = this.sherpaModelManager;
+      const recorder: MeetingRecorder | undefined = this.meetingRecorder;
+      if (perceptor === undefined || coordinator === undefined || synthesizer === undefined ||
+        modelManager === undefined || recorder === undefined) throw new Error('Jarvis 语音服务尚未初始化。');
+
+      if (!enabled) {
+        await perceptor.stop();
+        coordinator.stop();
+        await this.saveJarvisListeningPreference(false);
+        this.jarvisListening = false;
+        this.jarvisListeningStatus = '未持续监听';
+        return;
+      }
+
+      if (recorder.isActive()) throw new Error('会议录音正在使用麦克风，请先结束会议录音。');
+      if (!await requestMicrophonePermission(getContext(this) as common.UIAbilityContext)) {
+        throw new Error('未授予麦克风权限。');
+      }
+      const config: JarvisRuntimeConfig = await coordinator.configuration();
+      if (config.asrMode !== 'cloud' && !await modelManager.verifyInstalled()) {
+        throw new Error('请先下载离线语音模型，或在“语音与播报”中配置云端 ASR。');
+      }
+      await synthesizer.interrupt();
+      const voiceConfig: VoicePerceptorConfig = {
+        asrMode: config.asrMode,
+        wakeWord: config.wakeWord,
+        cloudAsrEnabled: config.cloudAsrEnabled,
+        cloudAsrUrl: config.cloudAsrUrl,
+        cloudAsrModel: config.cloudAsrModel,
+        cloudAsrApiKey: config.cloudAsrApiKey,
+        alwaysTranscribe: false,
+        microphonePermissionGranted: true,
+        foregroundStart: true,
+        continueInBackground: true
+      };
+      await coordinator.start();
+      await perceptor.start(voiceConfig, new VoicePerceptorListenerAdapter(
+        (text: string): void => { this.jarvisListeningStatus = `唤醒词识别中：${text}`; },
+        (text: string): void => { void this.handleJarvisVoiceRequest(text); },
+        (): void => { coordinator.manualWake(); this.jarvisListeningStatus = '已唤醒，正在聆听'; },
+        (message: string): void => { this.jarvisListeningStatus = message; }
+      ));
+      await this.saveJarvisListeningPreference(true);
+      this.jarvisListening = true;
+      this.jarvisListeningStatus = 'Jarvis 正在持续监听';
+    } catch (error) {
+      this.voicePerceptor?.stop().catch((): void => {});
+      this.jarvisCoordinator?.stop();
+      this.jarvisListening = false;
+      this.jarvisListeningStatus = errorText(error as Object);
+      try { await this.saveJarvisListeningPreference(false); } catch (_) {}
+    } finally {
+      this.jarvisListeningBusy = false;
+    }
+  }
+
+  private async saveJarvisListeningPreference(enabled: boolean): Promise<void> {
+    const settings = await localStore.loadAccountSettings(localStore.activeAccountName());
+    settings.jarvisEnabled = enabled;
+    await syncCoordinator.updateSettings(settings);
+  }
+
+  private async handleJarvisVoiceRequest(text: string): Promise<void> {
+    const coordinator: JarvisCoordinator | undefined = this.jarvisCoordinator;
+    const synthesizer: VoiceSynthesizer | undefined = this.voiceSynthesizer;
+    if (coordinator === undefined || synthesizer === undefined || text.trim().length === 0) return;
+    this.jarvisListeningStatus = 'Jarvis 正在处理语音请求…';
+    try {
+      const reply = await coordinator.respond(text);
+      const config: JarvisRuntimeConfig = await coordinator.configuration();
+      await synthesizer.speak(reply.text, {
+        speed: config.voiceRate,
+        pitch: config.voicePitch,
+        volume: config.voiceVolume,
+        allowBackgroundPlayback: true
+      });
+      this.jarvisListeningStatus = 'Jarvis 正在持续监听';
+    } catch (error) {
+      this.jarvisListeningStatus = `语音请求失败：${errorText(error as Object)}`;
+    }
   }
 
   private confirmJarvisTool(name: string, args: ToolArguments): Promise<boolean> {

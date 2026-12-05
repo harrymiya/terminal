@@ -11,7 +11,9 @@ const REMOTE_SIDECAR_PATH: string = '$HOME/.cache/remote-dev-terminal/auto-confi
 const REMOTE_SIDECAR_DIRECTORY: string = '$HOME/.cache/remote-dev-terminal/auto-confirm';
 const INPUT_LEASE_TTL_SECONDS: number = 8;
 const INPUT_LEASE_TTL_MILLIS: number = INPUT_LEASE_TTL_SECONDS * 1000;
-const INPUT_BURST_IDLE_MILLIS: number = 650;
+// Keep the lease across normal pauses between words; otherwise slow mobile/BT
+// typing repeatedly pays for an SSH exec round trip on the next key burst.
+const INPUT_BURST_IDLE_MILLIS: number = 2500;
 const EVENT_POLL_MILLIS: number = 6000;
 
 export interface RemoteAutoConfirmReply {
@@ -142,6 +144,13 @@ export class RemoteAutoConfirmManager implements SessionRemoteMonitor {
   }
 
   onSessionConnected(state: TerminalSessionState): void {
+    if (isInteractiveShell(state)) {
+      this.pollingSessions.delete(state.task.id);
+      this.sessionStates.delete(state.task.id);
+      state.setRemoteAutoConfirmStatus('Shell 交互终端无需远端监工', true);
+      this.ensureEventPolling();
+      return;
+    }
     if (!this.initialized) {
       state.setRemoteAutoConfirmStatus('远端监工尚未初始化', false, '请重启应用后重试。');
       return;
@@ -169,7 +178,19 @@ export class RemoteAutoConfirmManager implements SessionRemoteMonitor {
     this.ensureEventPolling();
   }
 
+  async prepareManualInput(state: TerminalSessionState): Promise<void> {
+    if (isInteractiveShell(state) || !this.enabled) return;
+    const monitor: SessionMonitorState | undefined = this.sessionStates.get(state.task.id);
+    if (monitor === undefined || monitor.pending || !monitor.ready) return;
+    const queue: RemoteInputLeaseQueue = this.inputQueue(state, monitor);
+    await queue.prepare();
+  }
+
   async sendManualInput(state: TerminalSessionState, send: () => Promise<void>): Promise<void> {
+    if (isInteractiveShell(state)) {
+      await send();
+      return;
+    }
     const monitor: SessionMonitorState | undefined = this.sessionStates.get(state.task.id);
     const disposition: RemoteInputDisposition = remoteInputDisposition(this.enabled,
       monitor?.pending ?? this.enabled, monitor?.ready ?? false);
@@ -182,6 +203,10 @@ export class RemoteAutoConfirmManager implements SessionRemoteMonitor {
       return;
     }
     if (monitor === undefined) throw new Error('远端输入租约尚未准备好，输入未发送。');
+    await this.inputQueue(state, monitor).enqueue(send);
+  }
+
+  private inputQueue(state: TerminalSessionState, monitor: SessionMonitorState): RemoteInputLeaseQueue {
     if (monitor.queue === undefined) {
       monitor.queue = new RemoteInputLeaseQueue(
         async (action: string): Promise<RemoteAutoConfirmReply> => {
@@ -196,7 +221,7 @@ export class RemoteAutoConfirmManager implements SessionRemoteMonitor {
           state.setRemoteAutoConfirmStatus('远端输入协调失败', monitor.ready, error);
         });
     }
-    await monitor.queue.enqueue(send);
+    return monitor.queue;
   }
 
   private async reconcileSession(state: TerminalSessionState): Promise<void> {
@@ -448,6 +473,24 @@ class RemoteInputLeaseQueue {
     return queued;
   }
 
+  prepare(): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('远端输入协调已关闭。'));
+    this.lastInputAt = Date.now();
+    if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);
+    this.releaseTimer = -1;
+    const queued: Promise<void> = this.chain.catch((): void => {}).then(async (): Promise<void> => {
+      if (this.closed) throw new Error('远端输入协调已关闭。');
+      if (this.leaseUntil === 0) await this.requireGrant('acquire');
+      else if (Date.now() >= this.leaseUntil - 2000) await this.requireGrant('renew');
+      this.scheduleRelease();
+    });
+    this.chain = queued.catch((error: Object): void => {
+      this.onError(errorText(error));
+      void this.release();
+    });
+    return queued;
+  }
+
   suspendTimer(): void {
     if (this.releaseTimer >= 0) clearTimeout(this.releaseTimer);
     this.releaseTimer = -1;
@@ -487,6 +530,11 @@ class RemoteInputLeaseQueue {
     try { await this.request('release'); }
     catch (error) { this.onError(errorText(error as Object)); }
   }
+}
+
+function isInteractiveShell(state: TerminalSessionState): boolean {
+  return state.task.agent.id.toLowerCase() === 'shell' || state.task.agent.name.trim().toLowerCase() === 'shell' ||
+    state.task.agent.command.trim().toLowerCase() === 'bash -l';
 }
 
 function hostScope(state: TerminalSessionState): string {
