@@ -28,6 +28,7 @@ import {
   defaultFloatingRect,
 } from './floating-layout.js';
 import {
+  attachTerminalShiftSelection,
   rememberTerminalSelection,
   resolveTerminalSelection,
 } from './terminal-selection.js';
@@ -223,6 +224,7 @@ function browserTerminalSelection(session) {
 }
 
 function currentTerminalSelection(session) {
+  if (session.shiftSelection?.text) return session.shiftSelection.text;
   const browserText = browserTerminalSelection(session);
   if (browserText) return browserText;
   const xtermText = session?.term?.hasSelection() ? session.term.getSelection() : '';
@@ -1090,6 +1092,7 @@ function renderSessions({ focus = true } = {}) {
     const copyButton = card.querySelector('.terminal-close.copy-session');
     copyButton.addEventListener('pointerdown', event => {
       event.stopPropagation();
+      if (event.button === 0) event.preventDefault();
       const selectedText = currentTerminalSelection(s);
       if (selectedText) s.selectedText = rememberTerminalSelection(s.selectedText, selectedText);
     });
@@ -1145,6 +1148,7 @@ function renderSessions({ focus = true } = {}) {
     if (!s.opened) { s.term.open(body); s.opened=true; }
     else if (s.term.element && s.term.element.parentElement!==body) body.append(s.term.element);
     if (!s.selectionPointerAttached && s.term.element) {
+      s.shiftSelection = attachTerminalShiftSelection(s.term);
       s.term.element.addEventListener('pointerdown', event => {
         if (event.button === 0) s.selectedText = '';
         s.term.focus();
@@ -1787,7 +1791,13 @@ function closeSession(id, { syncDeletion = true, terminateRemote = true, skipRen
   }
   post({action:'close',id,terminate_remote:Boolean(terminateRemote)});
   clearTimeout(session.retryTimer);
-  clearInterval(session.autoTimer);clearInterval(session.remoteEventsTimer);void session.remoteInputQueue?.close();if(session.browserSelectionChange)document.removeEventListener('selectionchange',session.browserSelectionChange);session.term.dispose();sessions.delete(id);
+  clearInterval(session.autoTimer);
+  clearInterval(session.remoteEventsTimer);
+  void session.remoteInputQueue?.close();
+  if (session.browserSelectionChange) document.removeEventListener('selectionchange', session.browserSelectionChange);
+  session.shiftSelection?.dispose();
+  session.term.dispose();
+  sessions.delete(id);
   if(session.host?.is_local)sendConfig();
   if(activeSession===id)activeSession=sessions.keys().next().value||'';
   setBusy([...sessions.values()].some(s=>s.connecting));

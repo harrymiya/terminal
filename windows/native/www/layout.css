@@ -1024,3 +1024,15 @@ body.resizing-sidebar * {
   user-select: none !important;
   cursor: col-resize !important;
 }
+
+.rdt-shift-selection {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.rdt-shift-selection > div {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 33%, transparent);
+}
