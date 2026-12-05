@@ -6,6 +6,7 @@ import { agentQuotaSession } from '../settings/QuotaPolicy';
 
 export class AppSidebarCallbacks {
   onRouteSelected: (route: string) => void = (_route: string): void => {};
+  onToggleJarvis: (enabled: boolean) => void = (_enabled: boolean): void => {};
   onHostSelected: (hostId: string) => void = (_hostId: string): void => {};
   onAgentSelected: (agentId: string) => void = (_agentId: string): void => {};
   onSessionSelected: (sessionId: string) => void = (_sessionId: string): void => {};
@@ -24,6 +25,8 @@ export struct AppSidebar {
   @Prop selectedAgentId: string = '';
   @Prop quotaRefreshVersion: number = 0;
   @Prop activeSessionId: string = '';
+  @Prop jarvisListening: boolean = false;
+  @Prop jarvisListeningBusy: boolean = false;
   @Prop callbacks: AppSidebarCallbacks = new AppSidebarCallbacks();
 
   build() {
@@ -43,7 +46,7 @@ export struct AppSidebar {
           this.routeButton('▤', '主机', 'manage');
           this.routeButton('⌘', '开发者', 'agents');
           this.routeButton('◷', '历史', 'logs');
-          this.routeButton('◉', 'Jarvis', 'jarvis');
+          this.jarvisButton();
           this.routeButton('♫', '会议', 'meetings');
         }
         .width('100%');
@@ -202,6 +205,26 @@ export struct AppSidebar {
     .padding(0)
     .backgroundColor(route === this.currentRoute ? '#173344' : '#131C2B')
     .onClick((): void => this.callbacks.onRouteSelected(route));
+  }
+
+  @Builder
+  private jarvisButton() {
+    Button() {
+      Column({ space: 1 }) {
+        Text('◉').fontSize(16).fontColor(this.jarvisListening ? '#28D7D0' : '#9BA9BC');
+        Text(this.jarvisListeningBusy ? '启动中' : (this.jarvisListening ? '监听中' : 'Jarvis'))
+          .fontSize(8).fontColor(this.jarvisListening ? '#28D7D0' : '#9BA9BC');
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center);
+    }
+    .layoutWeight(1)
+    .height(40)
+    .padding(0)
+    .enabled(!this.jarvisListeningBusy)
+    .backgroundColor(this.jarvisListening ? '#173344' : '#131C2B')
+    .onClick((): void => this.callbacks.onToggleJarvis(!this.jarvisListening));
   }
 
   @Builder

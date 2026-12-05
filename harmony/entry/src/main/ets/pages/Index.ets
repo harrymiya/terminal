@@ -161,7 +161,11 @@ struct Index {
       this.selectWorkspaceSession(sessionId);
     };
     this.homeCallbacks.onAddDirectory = (_hostId: string): void => { this.navigate('manage'); };
-    this.sidebarCallbacks.onRouteSelected = (route: string): void => { this.navigate(route); };
+    this.sidebarCallbacks.onRouteSelected = (route: string): void => {
+      if (route === 'jarvis') void this.setJarvisListening(!this.jarvisListening);
+      else this.navigate(route);
+    };
+    this.sidebarCallbacks.onToggleJarvis = (enabled: boolean): void => { void this.setJarvisListening(enabled); };
     this.sidebarCallbacks.onHostSelected = (hostId: string): void => { this.selectHost(hostId); };
     this.sidebarCallbacks.onAgentSelected = (agentId: string): void => { this.selectedAgentId = agentId; };
     this.sidebarCallbacks.onSessionSelected = (sessionId: string): void => {
@@ -232,6 +236,8 @@ struct Index {
           selectedHostId: this.selectedHostId,
           selectedAgentId: this.selectedAgentId,
           activeSessionId: this.activeSessionId,
+          jarvisListening: this.jarvisListening,
+          jarvisListeningBusy: this.jarvisListeningBusy,
           quotaRefreshVersion: this.quotaRefreshVersion,
           callbacks: this.sidebarCallbacks
         });
