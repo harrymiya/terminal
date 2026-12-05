@@ -17,17 +17,22 @@ export interface CodexQuotaLevels {
   weekly?: number;
 }
 
-/** Prefer the matching host and stable agent id so sidebar quota matches its terminal tile. */
+/** Prefer the matching host and stable agent id so developer quota matches its terminal tile. */
+export function agentQuotaSession(sessions: TerminalSessionState[], agent: AgentPreset,
+  hostId: string): TerminalSessionState | undefined {
+  return sessions.find((session: TerminalSessionState): boolean =>
+    session.task.agent.id === agent.id && session.task.host.id === hostId) ??
+    sessions.find((session: TerminalSessionState): boolean => session.task.agent.id === agent.id) ??
+    sessions.find((session: TerminalSessionState): boolean =>
+      session.task.agent.command === agent.command && session.task.host.id === hostId) ??
+    sessions.find((session: TerminalSessionState): boolean => session.task.agent.command === agent.command);
+}
+
 export function codexQuotaSession(sessions: TerminalSessionState[], agent: AgentPreset,
   hostId: string): TerminalSessionState | undefined {
   const codexSessions: TerminalSessionState[] = sessions.filter((session: TerminalSessionState): boolean =>
     quotaKind(session.task.agent.command) === 'codex');
-  return codexSessions.find((session: TerminalSessionState): boolean =>
-    session.task.agent.id === agent.id && session.task.host.id === hostId) ??
-    codexSessions.find((session: TerminalSessionState): boolean => session.task.agent.id === agent.id) ??
-    codexSessions.find((session: TerminalSessionState): boolean =>
-      session.task.agent.command === agent.command && session.task.host.id === hostId) ??
-    codexSessions.find((session: TerminalSessionState): boolean => session.task.agent.command === agent.command);
+  return agentQuotaSession(codexSessions, agent, hostId);
 }
 
 export function codexQuotaLevels(windows: QuotaWindow[]): CodexQuotaLevels {

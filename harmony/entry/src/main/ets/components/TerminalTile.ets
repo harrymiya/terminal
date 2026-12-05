@@ -2,15 +2,13 @@ import { common } from '@kit.AbilityKit';
 import { TerminalCanvas, TerminalCanvasCallbacks } from '../terminal/TerminalCanvas';
 import { resizeViewportBuffer } from '../terminal/TerminalViewport';
 import { TerminalInputBar, TerminalInputCallbacks } from '../terminal/TerminalInputBar';
-import { CodexQuotaBatteries } from './CodexQuotaBatteries';
+import { SessionQuotaBatteries } from './AgentQuotaBatteries';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { SessionCoordinator } from '../session/SessionCoordinator';
 import { SystemShare } from '../files/SystemShare';
 import { WorkspacePageCallbacks } from './WorkspaceCallbacks';
-import { QuotaWindow } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { readTerminalClipboard, TerminalClipboardReadResult, writeTerminalClipboard } from '../terminal/TerminalClipboard';
-import { codexQuotaSummary, quotaKind } from '../settings/QuotaPolicy';
 import { TerminalInputBatcher } from '../terminal/TerminalInputBatcher';
 
 @Component
@@ -18,6 +16,7 @@ export struct TerminalTile {
   @ObjectLink session: TerminalSessionState;
   @Prop coordinator: SessionCoordinator;
   @Prop compact: boolean = false;
+  @Prop quotaRefreshVersion: number = 0;
   @Prop workspaceCallbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
   @State private selectionText: string = '';
   @State private shareError: string = '';
@@ -106,16 +105,7 @@ export struct TerminalTile {
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
-        if (this.hasQuotaInfo()) {
-          if (quotaKind(this.session.task.agent.command) === 'codex') {
-            CodexQuotaBatteries({ windows: this.session.quotaWindows,
-              connected: this.session.connectionState === 'connected', loading: this.session.quotaLoading,
-              compact: true });
-          } else {
-            Text(this.quotaSummary()).fontSize(7).fontColor('#91A4C0').maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
-          }
-        }
+        SessionQuotaBatteries({ windows: this.session.quotaWindows, compact: true });
         if (this.selectionText.length > 0) {
           this.iconButton('↗', '#D8E1EF', (): void => { void this.shareSelection(); });
           this.iconButton('⧉', '#D8E1EF', (): void => { void this.copySelection(); });
@@ -135,7 +125,7 @@ export struct TerminalTile {
         this.iconButton('■', '#F2A6A6', (): void => this.confirmRemoteTermination());
       }
       .width('100%')
-      .height(22)
+      .height(20)
       .alignItems(VerticalAlign.Center);
 
       TerminalCanvas({
@@ -154,7 +144,7 @@ export struct TerminalTile {
       })
         .width('100%')
         .layoutWeight(1)
-        .border({ width: 1, color: '#293952', radius: 4 });
+        .borderRadius(0);
 
       if (this.quickKeysVisible || this.clipboardNotice.length > 0) {
         TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText,
@@ -168,17 +158,23 @@ export struct TerminalTile {
     .height('100%')
     .padding(0)
     .backgroundColor('#0D1422')
-    .border({ width: 1, color: '#24344B', radius: 10 });
+    .border({ width: 1, color: '#24344B', radius: 7 });
   }
 
   @Builder
   private iconButton(icon: string, color: string, action: () => void, active: boolean = false) {
     Button() {
-      Text(icon).fontSize(icon === '■' ? 8 : 10).fontColor(color).width('100%').height('100%')
-        .textAlign(TextAlign.Center);
+      Column() {
+        Text(icon).fontSize(icon === '■' ? 7 : 9).fontColor(color)
+          .width(18).height(18).textAlign(TextAlign.Center);
+      }
+      .width(18)
+      .height(18)
+      .alignItems(HorizontalAlign.Center)
+      .justifyContent(FlexAlign.Center);
     }
-    .width(18)
-    .height(18)
+    .width(20)
+    .height(20)
     .padding(0)
     .backgroundColor(active ? '#27453F' : (icon === '■' ? '#2B1A24' : '#172236'))
     .border({ width: 1, color: active ? '#28D7D0' : '#26364D', radius: 3 })
@@ -267,21 +263,6 @@ export struct TerminalTile {
     }
   }
 
-  private quotaSummary(): string {
-    const codex: string | undefined = codexQuotaSummary(this.session.task.agent.command,
-      this.session.quotaWindows, this.session.connectionState === 'connected', this.session.quotaLoading);
-    if (codex !== undefined) return codex;
-    return this.session.quotaWindows.map((window: QuotaWindow): string => {
-      const name: string = window.minutes >= 10000 ? '周' : `${Math.round(window.minutes / 60)}h`;
-      const reset: string = window.resetsAt === undefined ? '' : ` · 重置 ${formatReset(window.resetsAt)}`;
-      return `${name} 剩余 ${window.remainingPercent}%${reset}`;
-    }).join('　');
-  }
-
-  private hasQuotaInfo(): boolean {
-    return this.session.quotaWindows.length > 0 || quotaKind(this.session.task.agent.command) === 'codex';
-  }
-
   private syncVisibleViewport(sequence: number, columns: number, rows: number): void {
     if (sequence !== this.viewportResizeSequence) return;
     this.session.snapshot = resizeViewportBuffer(this.session.buffer, columns, rows);
@@ -323,10 +304,4 @@ export struct TerminalTile {
 
 function errorText(error: Object): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function formatReset(value: number): string {
-  const date: Date = new Date(value < 1000000000000 ? value * 1000 : value);
-  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ` +
-    `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }

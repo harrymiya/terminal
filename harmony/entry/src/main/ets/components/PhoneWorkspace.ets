@@ -9,6 +9,7 @@ export struct PhoneWorkspace {
   @Prop coordinator: SessionCoordinator;
   @ObjectLink sessions: TerminalSessionState[];
   @Prop activeId: string = '';
+  @Prop quotaRefreshVersion: number = 0;
   @Prop callbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
   private touchStartX: number = 0;
   private touchStartY: number = 0;
@@ -22,7 +23,8 @@ export struct PhoneWorkspace {
       });
       if (this.activeSessionIndex() >= 0) {
         TerminalTile({
-          session: this.sessions[this.activeSessionIndex()], coordinator: this.coordinator
+          session: this.sessions[this.activeSessionIndex()], coordinator: this.coordinator,
+          quotaRefreshVersion: this.quotaRefreshVersion
         }).layoutWeight(1);
       } else {
         Column({ space: 10 }) {

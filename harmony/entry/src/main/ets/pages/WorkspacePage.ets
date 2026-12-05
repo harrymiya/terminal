@@ -15,24 +15,25 @@ export struct WorkspacePage {
   @Prop callbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
   @ObjectLink sessions: TerminalSessionState[];
   @Prop activeSessionId: string = '';
+  @Prop quotaRefreshVersion: number = 0;
   @State private syncingSessions: boolean = false;
   @State private syncMessage: string = '';
 
   build() {
     Column({ space: 0 }) {
-      Row({ space: 8 }) {
+      Row({ space: 5 }) {
         Text('终端工作区')
-          .fontSize(16)
+          .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor('#E9EFF8');
         Text(this.layout === 'pad' ? '平板多窗口' : '手机会话')
-          .fontSize(10)
+          .fontSize(9)
           .fontColor('#28D7D0')
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           .borderRadius(8)
           .backgroundColor('#173344');
         if (this.syncMessage.length > 0) {
-          Text(this.syncMessage).fontSize(9).fontColor(this.syncingSessions ? '#91A4C0' : '#80DCC0')
+          Text(this.syncMessage).fontSize(8).fontColor(this.syncingSessions ? '#91A4C0' : '#80DCC0')
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
         }
         Blank();
@@ -47,7 +48,7 @@ export struct WorkspacePage {
             (): void => this.callbacks.onToggleMaximize(this.activeSessionId), this.activeSessionId.length > 0);
         }
       }
-      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
       .width('100%')
       .backgroundColor('#10182A');
 
@@ -57,6 +58,7 @@ export struct WorkspacePage {
           sessions: this.sessions,
           layoutMode: this.padPaneLayout,
           maximizedSessionId: this.maximizedSessionId,
+          quotaRefreshVersion: this.quotaRefreshVersion,
           callbacks: this.callbacks
         }).layoutWeight(1);
       } else {
@@ -64,6 +66,7 @@ export struct WorkspacePage {
           coordinator: this.coordinator,
           sessions: this.sessions,
           activeId: this.activeSessionId,
+          quotaRefreshVersion: this.quotaRefreshVersion,
           callbacks: this.callbacks
         }).layoutWeight(1);
       }
@@ -96,11 +99,17 @@ export struct WorkspacePage {
   @Builder
   private iconButton(icon: string, _name: string, action: () => void, enabled: boolean = true) {
     Button() {
-      Text(icon).fontSize(17).fontColor('#D8E1EF').width('100%').height('100%')
-        .textAlign(TextAlign.Center);
+      Column() {
+        Text(icon).fontSize(13).fontColor('#D8E1EF').width(26).height(26)
+          .textAlign(TextAlign.Center);
+      }
+      .width(26)
+      .height(26)
+      .alignItems(HorizontalAlign.Center)
+      .justifyContent(FlexAlign.Center);
     }
-    .width(36)
-    .height(32)
+    .width(28)
+    .height(26)
     .padding(0)
     .backgroundColor('#172236')
     .enabled(enabled)

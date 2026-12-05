@@ -1,8 +1,8 @@
 import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from '../components/AgentMark';
-import { CodexQuotaBatteries } from '../components/CodexQuotaBatteries';
-import { codexQuotaSession, quotaKind } from '../settings/QuotaPolicy';
+import { AgentQuotaBatteries, SessionQuotaBatteries } from '../components/AgentQuotaBatteries';
+import { agentQuotaSession } from '../settings/QuotaPolicy';
 
 export class HomePageCallbacks {
   onOpenWorkspace: () => void = (): void => {};
@@ -26,6 +26,7 @@ export struct HomePage {
   @ObjectLink sessions: TerminalSessionState[];
   @Prop selectedHostId: string = '';
   @Prop selectedAgentId: string = '';
+  @Prop quotaRefreshVersion: number = 0;
   @Prop showCompactActions: boolean = false;
   @Prop callbacks: HomePageCallbacks = new HomePageCallbacks();
 
@@ -214,12 +215,12 @@ export struct HomePage {
                     Text(agent.name).fontSize(13).fontColor(this.selectedAgentId === agent.id ? '#EAF2FA' : '#ABB6C7')
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
                   }
-                  if (quotaKind(agent.command) === 'codex') {
-                    CodexQuotaBatteries({
-                      windows: codexQuotaSession(this.sessions, agent, this.selectedHostId)?.quotaWindows ?? [],
-                      connected: codexQuotaSession(this.sessions, agent, this.selectedHostId)?.connectionState === 'connected',
-                      loading: codexQuotaSession(this.sessions, agent, this.selectedHostId)?.quotaLoading ?? false,
+                  if (agentQuotaSession(this.sessions, agent, this.selectedHostId) !== undefined) {
+                    SessionQuotaBatteries({
+                      windows: agentQuotaSession(this.sessions, agent, this.selectedHostId)!.quotaWindows,
                       compact: true });
+                  } else {
+                    AgentQuotaBatteries({ windows: [], compact: true });
                   }
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -228,7 +229,7 @@ export struct HomePage {
                 .height('100%');
               }
               .layoutWeight(1)
-              .height(quotaKind(agent.command) === 'codex' ? 68 : 58)
+              .height(68)
               .backgroundColor(this.selectedAgentId === agent.id ? '#1B332F' : '#131A23')
               .border({ width: this.selectedAgentId === agent.id ? 2 : 1,
                 color: this.selectedAgentId === agent.id ? '#80DCC0' : '#303B4B', radius: 15 })

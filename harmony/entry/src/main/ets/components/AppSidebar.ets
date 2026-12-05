@@ -1,8 +1,8 @@
 import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from './AgentMark';
-import { CodexQuotaBatteries } from './CodexQuotaBatteries';
-import { codexQuotaSession, quotaKind } from '../settings/QuotaPolicy';
+import { AgentQuotaBatteries, SessionQuotaBatteries } from './AgentQuotaBatteries';
+import { agentQuotaSession } from '../settings/QuotaPolicy';
 
 export class AppSidebarCallbacks {
   onRouteSelected: (route: string) => void = (_route: string): void => {};
@@ -22,6 +22,7 @@ export struct AppSidebar {
   @ObjectLink sessions: TerminalSessionState[];
   @Prop selectedHostId: string = '';
   @Prop selectedAgentId: string = '';
+  @Prop quotaRefreshVersion: number = 0;
   @Prop activeSessionId: string = '';
   @Prop callbacks: AppSidebarCallbacks = new AppSidebarCallbacks();
 
@@ -110,12 +111,12 @@ export struct AppSidebar {
                   Column({ space: 2 }) {
                     Text(agent.name).fontSize(12).fontColor('#E1E9F4').maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
-                    if (quotaKind(agent.command) === 'codex') {
-                      CodexQuotaBatteries({
-                        windows: codexQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '')?.quotaWindows ?? [],
-                        connected: codexQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '')?.connectionState === 'connected',
-                        loading: codexQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '')?.quotaLoading ?? false,
+                    if (agentQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '') !== undefined) {
+                      SessionQuotaBatteries({
+                        windows: agentQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '')!.quotaWindows,
                         compact: true });
+                    } else {
+                      AgentQuotaBatteries({ windows: [], compact: true });
                     }
                   }
                   .layoutWeight(1)

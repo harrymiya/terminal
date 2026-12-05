@@ -25,6 +25,7 @@ import meetingStoreTest from './ets/test/MeetingStore.test';
 import workspaceTaskTrackerTest from './ets/test/WorkspaceTaskTracker.test';
 import audioLifecyclePolicyTest from './ets/test/AudioLifecyclePolicy.test';
 import terminalInputBatcherTest from './ets/test/TerminalInputBatcher.test';
+import quotaReaderTest from './ets/test/QuotaReader.test';
 
 export default function testsuite() {
   modelsTest();
@@ -54,4 +55,5 @@ export default function testsuite() {
   workspaceTaskTrackerTest();
   audioLifecyclePolicyTest();
   terminalInputBatcherTest();
+  quotaReaderTest();
 }

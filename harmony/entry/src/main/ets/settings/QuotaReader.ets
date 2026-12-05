@@ -1,7 +1,7 @@
 import { QuotaWindow } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { sessionCoordinator } from '../session/SessionCoordinatorRuntime';
-import { agentQuotaExecutable, parseQuotaOutput, quotaKind } from './QuotaPolicy';
+import { agentQuotaExecutable, parseCodexQuota, parseQuotaOutput, quotaKind } from './QuotaPolicy';
 import { shellQuote } from '../session/SessionPolicy';
 
 const MAX_PARALLEL_READS: number = 4;
@@ -11,8 +11,6 @@ interface QuotaProbeTarget {
   session: TerminalSessionState;
   key: string;
 }
-
-interface CodexQuotaEnvelope { result: Object; }
 
 /** Reads quotas over the already trusted SSH session and limits concurrent remote probes. */
 export class QuotaReader {
@@ -32,26 +30,8 @@ export class QuotaReader {
       return undefined;
     }
     if (kind === 'codex') {
-      const lines: string[] = output.stdout.split(/\r?\n/);
-      for (const line of lines) {
-        const start: number = line.indexOf('{');
-        if (start < 0) continue;
-        try {
-          const message = JSON.parse(line.substring(start)) as CodexRpcMessage;
-          if (message.id === 2) {
-            if (message.result === undefined) {
-              console.warn(`Codex quota RPC returned without a result; responseFields=${Object.keys(message).join(',')}`);
-              continue;
-            }
-            const envelope: CodexQuotaEnvelope = { result: message.result };
-            const parsed = parseQuotaOutput(kind, JSON.stringify(envelope));
-            if (parsed !== undefined) return parsed;
-            console.warn(`Codex quota response did not contain supported windows; resultFields=${Object.keys(message.result).join(',')}`);
-          }
-        } catch (_) {
-          continue;
-        }
-      }
+      const parsed: QuotaWindow[] | undefined = parseCodexQuotaStream(output.stdout);
+      if (parsed !== undefined) return parsed;
       const responseIds: RegExpMatchArray | null = output.stdout.match(/"id"\s*:\s*(?:"[^"]+"|\d+)/g);
       const stderrLower: string = output.stderr.toLowerCase();
       const stderrHint: string = stderrLower.includes('not found') ? 'command-not-found' :
@@ -63,10 +43,11 @@ export class QuotaReader {
     return parseQuotaOutput(kind, output.stdout);
   }
 
-  async poll(sessions: TerminalSessionState[], intervalSeconds: number): Promise<void> {
+  async poll(sessions: TerminalSessionState[], intervalSeconds: number): Promise<boolean> {
     const interval: number = Math.min(300, Math.max(15, Math.round(intervalSeconds))) * 1000;
     const now: number = Date.now();
     const eligible: QuotaProbeTarget[] = [];
+    const pendingReads: Promise<void>[] = [];
     for (const session of sessions) {
       if (session.connectionState !== 'connected' || quotaKind(session.task.agent.command) === undefined) continue;
       const command: string = agentQuotaExecutable(session.task.agent.command) ?? '';
@@ -84,7 +65,7 @@ export class QuotaReader {
       this.attemptedAt.set(target.key, now);
       target.session.quotaLoading = true;
       target.session.notifyChanged();
-      void this.read(target.session).then((windows): void => {
+      pendingReads.push(this.read(target.session).then((windows): void => {
         if (windows !== undefined) {
           this.cached.set(target.key, windows);
           this.successfulAt.set(target.key, Date.now());
@@ -107,7 +88,7 @@ export class QuotaReader {
           Date.now() - successful < interval * CACHE_LIFETIME_MULTIPLIER ? cached : [];
         target.session.quotaLoading = false;
         target.session.notifyChanged();
-      }).finally((): void => { this.inFlight.delete(target.key); });
+      }).finally((): void => { this.inFlight.delete(target.key); }));
     }
     const staleKeys: string[] = [];
     this.attemptedAt.forEach((last: number, key: string): void => {
@@ -118,17 +99,15 @@ export class QuotaReader {
       this.cached.delete(key);
       this.successfulAt.delete(key);
     }
+    await Promise.all(pendingReads);
+    return pendingReads.length > 0;
   }
 
   private remoteCommand(kind: 'codex' | 'claude' | 'antigravity', executable: string): string {
     const invocation: string = /^[A-Za-z0-9_]+$/.test(executable) ? executable : shellQuote(executable);
     let command: string;
     if (kind === 'codex') {
-      const initialize: string = '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal_harmony","version":"1.0"}}}';
-      const initialized: string = '{"method":"initialized","params":{}}';
-      const request: string = '{"id":2,"method":"account/rateLimits/read","params":{}}';
-      const flush: string = '{"id":3,"method":"account/read","params":{"refreshToken":false}}';
-      command = `{ printf '%s\\n' ${shellQuote(initialize)}; sleep 1; printf '%s\\n' ${shellQuote(initialized)} ${shellQuote(request)} ${shellQuote(flush)}; sleep 12; } | ${invocation} app-server --listen stdio://`;
+      command = buildCodexQuotaScript(invocation);
     } else {
       command = `${invocation} -p "/usage" --output-format json`;
     }
@@ -137,9 +116,41 @@ export class QuotaReader {
 }
 
 interface CodexRpcMessage {
-  id?: number;
+  id?: number | string;
   result?: Object;
   error?: Object;
+}
+
+export function buildCodexQuotaScript(invocation: string): string {
+  const initialize: string = '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal_harmony","version":"1.0"}}}';
+  const initialized: string = '{"method":"initialized","params":{}}';
+  const request: string = '{"id":2,"method":"account/rateLimits/read","params":{}}';
+  return `coproc QUOTA_CODEX { ${invocation} app-server --listen stdio://; }; ` +
+    `printf '%s\\n' ${shellQuote(initialize)} >&"\${QUOTA_CODEX[1]}"; ` +
+    `quota_deadline=$((SECONDS + 20)); ` +
+    `while (( SECONDS < quota_deadline )); do ` +
+    `if ! IFS= read -r -t "$((quota_deadline - SECONDS))" quota_line <&"\${QUOTA_CODEX[0]}"; then break; fi; ` +
+    `if printf '%s\\n' "$quota_line" | grep -Eq '"id"[[:space:]]*:[[:space:]]*1([^0-9]|$)'; then ` +
+    `printf '%s\\n' ${shellQuote(initialized)} ${shellQuote(request)} >&"\${QUOTA_CODEX[1]}"; ` +
+    `elif printf '%s\\n' "$quota_line" | grep -Eq '"id"[[:space:]]*:[[:space:]]*2([^0-9]|$)'; then ` +
+    `printf '%s\\n' "$quota_line"; break; fi; done; ` +
+    `kill "$QUOTA_CODEX_PID" 2>/dev/null || true; wait "$QUOTA_CODEX_PID" 2>/dev/null || true`;
+}
+
+/** Selects only the matching rate-limits response from the app-server JSON-RPC stream. */
+export function parseCodexQuotaStream(output: string): QuotaWindow[] | undefined {
+  for (const line of output.split(/\r?\n/)) {
+    const start: number = line.indexOf('{');
+    if (start < 0) continue;
+    try {
+      const message: CodexRpcMessage = JSON.parse(line.substring(start)) as CodexRpcMessage;
+      if (String(message.id) !== '2' || message.result === undefined) continue;
+      return parseCodexQuota(JSON.stringify({ result: message.result }));
+    } catch (_) {
+      continue;
+    }
+  }
+  return undefined;
 }
 
 export const quotaReader: QuotaReader = new QuotaReader();

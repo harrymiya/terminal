@@ -10,6 +10,7 @@ export struct PadWorkspace {
   @ObjectLink sessions: TerminalSessionState[];
   @Prop layoutMode: PadPaneLayout = 'grid';
   @Prop maximizedSessionId: string = '';
+  @Prop quotaRefreshVersion: number = 0;
   @Prop callbacks: WorkspacePageCallbacks = new WorkspacePageCallbacks();
 
   build() {
@@ -19,13 +20,15 @@ export struct PadWorkspace {
       } else if (this.maximizedSessionIndex() >= 0) {
         TerminalTile({
           session: this.sessions[this.maximizedSessionIndex()], coordinator: this.coordinator, compact: true,
+          quotaRefreshVersion: this.quotaRefreshVersion,
           workspaceCallbacks: this.callbacks
-        }).width('100%').height('100%').padding(8);
+        }).width('100%').height('100%').padding(2);
       } else {
         Grid() {
           ForEach(this.sessions, (session: TerminalSessionState, index: number) => {
             GridItem() {
               TerminalTile({ session: session, coordinator: this.coordinator, compact: true,
+                quotaRefreshVersion: this.quotaRefreshVersion,
                 workspaceCallbacks: this.callbacks })
                 .width('100%')
                 .height('100%');
@@ -34,7 +37,7 @@ export struct PadWorkspace {
             .rowEnd(padPanePlacement(this.layoutMode, this.sessions.length, index).rowEnd)
             .columnStart(padPanePlacement(this.layoutMode, this.sessions.length, index).columnStart)
             .columnEnd(padPanePlacement(this.layoutMode, this.sessions.length, index).columnEnd)
-            .padding(4);
+            .padding(2);
           }, (session: TerminalSessionState): string => session.task.id);
         }
         .columnsTemplate(this.trackTemplate(this.tracks().columns))
@@ -44,7 +47,7 @@ export struct PadWorkspace {
         .scrollBar(BarState.Off)
         .width('100%')
         .height('100%')
-        .padding(8);
+        .padding(2);
       }
     }
     .width('100%')

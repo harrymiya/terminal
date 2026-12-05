@@ -104,6 +104,7 @@ struct Index {
   @State private padPaneLayout: PadPaneLayout = 'grid';
   @State private maximizedSessionId: string = '';
   @State private activeCount: number = 0;
+  @State private quotaRefreshVersion: number = 0;
   @State private jarvisCoordinator: JarvisCoordinator | undefined = undefined;
   private jarvisUiPort: IndexJarvisUiPort | undefined = undefined;
   @State private widthVp: number = 0;
@@ -224,6 +225,7 @@ struct Index {
           selectedHostId: this.selectedHostId,
           selectedAgentId: this.selectedAgentId,
           activeSessionId: sessionCoordinator.activeSessionId,
+          quotaRefreshVersion: this.quotaRefreshVersion,
           callbacks: this.sidebarCallbacks
         });
       }
@@ -253,7 +255,8 @@ struct Index {
         selectedHostId: this.selectedHostId,
         selectedAgentId: this.selectedAgentId,
         showCompactActions: this.effectiveLayout() === 'phone',
-        callbacks: this.homeCallbacks
+        callbacks: this.homeCallbacks,
+        quotaRefreshVersion: this.quotaRefreshVersion
       }).layoutWeight(1);
     } else if (this.currentRoute === 'terminal') {
       WorkspacePage({
@@ -263,7 +266,8 @@ struct Index {
         maximizedSessionId: this.maximizedSessionId,
         sessions: this.sessions,
         activeSessionId: sessionCoordinator.activeSessionId,
-        callbacks: this.workspaceCallbacks
+        callbacks: this.workspaceCallbacks,
+        quotaRefreshVersion: this.quotaRefreshVersion
       }).layoutWeight(1);
     } else if (this.currentRoute === 'manage') {
       ManagePage({ hosts: this.hosts, agents: this.agents, callbacks: this.manageCallbacks }).layoutWeight(1);
@@ -462,7 +466,10 @@ struct Index {
 
   private async pollQuotas(): Promise<void> {
     try {
-      await quotaReader.poll(this.sessions, this.quotaIntervalSeconds);
+      const updated: boolean = await quotaReader.poll(this.sessions, this.quotaIntervalSeconds);
+      if (updated) {
+        this.quotaRefreshVersion++;
+      }
     } catch (error) {
       console.warn(`Agent quota polling failed: ${errorText(error)}`);
     }
