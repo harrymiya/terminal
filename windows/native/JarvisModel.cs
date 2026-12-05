@@ -120,7 +120,7 @@ internal static class JarvisModel
                 && msg.ValueKind == JsonValueKind.String)
             {
                 var text = Regex.Replace(msg.GetString() ?? "", @"\s+", " ").Trim();
-                if (text.Length > 0) return "：" + (text.Length <= 160 ? text : text[..160]);
+                if (text.Length > 0) return "：" + (text.Length <= 160 ? text : text.Substring(0, 160));
             }
         }
         catch { }

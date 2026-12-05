@@ -484,7 +484,7 @@ public partial class MainWindow : Window
             ["operation"] = operation,
         };
         if (fields is not null)
-            foreach (var (key, value) in fields) request[key] = value;
+            foreach (var field in fields) request[field.Key] = field.Value;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(request);
         const string command = "python3 \"$HOME/.cache/remote-dev-terminal/auto-confirm/rdt_auto_confirm.py\"";
         var (exitCode, output, error) = await RunSshCommandAsync(host, command, bytes, 20_000).ConfigureAwait(false);
@@ -2281,7 +2281,7 @@ public partial class MainWindow : Window
             if(search)
             {
                 var fields=result.Output.Split('\0'); var files=new List<object>();
-                for(int i=0;i+1<fields.Length;i+=2) if(fields[i].StartsWith('/')) files.Add(new {name=Path.GetFileName(fields[i]),path=fields[i],size=long.TryParse(fields[i+1],out var n)?n:0});
+                for(int i=0;i+1<fields.Length;i+=2) if(fields[i].StartsWith("/", StringComparison.Ordinal)) files.Add(new {name=Path.GetFileName(fields[i]),path=fields[i],size=long.TryParse(fields[i+1],out var n)?n:0});
                 reply=new {type="remote-files-result",request_id=requestId,current=path,files};
             }
             else
@@ -2306,9 +2306,9 @@ public partial class MainWindow : Window
         try
         {
             var host=JsonNode.Parse(message.GetProperty("host").GetRawText()) as JsonObject ?? throw new InvalidDataException("主机配置无效。");
-            var path=Text(message,"path");if(!path.StartsWith('/')&&!Bool(host,"is_local"))throw new InvalidDataException("远端文件路径无效。");
+            var path=Text(message,"path");if(!path.StartsWith("/", StringComparison.Ordinal)&&!Bool(host,"is_local"))throw new InvalidDataException("远端文件路径无效。");
             byte[] bytes;
-            if(Bool(host,"is_local")) bytes=await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+            if(Bool(host,"is_local")) bytes=await ReadFileBytesAsync(path).ConfigureAwait(false);
             else
             {
                 var quoted=QuoteShell(path);var result=await Task.Run(()=>RunSshCommandAsync(host,$"test -f {quoted} && test -r {quoted} && size=$(wc -c < {quoted}) && [ \"$size\" -le 20971520 ] && base64 < {quoted}",null,90_000)).ConfigureAwait(false);
@@ -2319,10 +2319,24 @@ public partial class MainWindow : Window
             var dialog=new Microsoft.Win32.SaveFileDialog{FileName=Path.GetFileName(path),Title="保存远端文件"};
             var chosen=await Dispatcher.InvokeAsync(()=>dialog.ShowDialog(this)==true).Task.ConfigureAwait(false);
             if(!chosen){reply=new {type="remote-file-download-result",request_id=requestId,error="已取消保存。"};}
-            else{await File.WriteAllBytesAsync(dialog.FileName,bytes).ConfigureAwait(false);reply=new {type="remote-file-download-result",request_id=requestId,file_name=Path.GetFileName(path),size=bytes.Length};}
+            else{await WriteFileBytesAsync(dialog.FileName,bytes).ConfigureAwait(false);reply=new {type="remote-file-download-result",request_id=requestId,file_name=Path.GetFileName(path),size=bytes.Length};}
         }
         catch(Exception ex){reply=new {type="remote-file-download-result",request_id=requestId,error=ex.Message};}
         await Dispatcher.InvokeAsync(()=>Send(reply)).Task.ConfigureAwait(false);
+    }
+
+    private static async Task<byte[]> ReadFileBytesAsync(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        using var buffer = new MemoryStream();
+        await file.CopyToAsync(buffer).ConfigureAwait(false);
+        return buffer.ToArray();
+    }
+
+    private static async Task WriteFileBytesAsync(string path, byte[] bytes)
+    {
+        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+        await file.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
     }
 
     private async Task<(int ExitCode, string Output, string Error)> RunSshCommandAsync(JsonObject host, string remote, byte[]? input, int timeoutMs)
