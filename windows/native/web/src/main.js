@@ -1133,6 +1133,17 @@ function renderSessions({ focus = true } = {}) {
       });
       s.selectionPointerAttached = true;
     }
+    if (!s.focusEventsAttached && s.term.textarea) {
+      s.term.textarea.addEventListener('focus', () => {
+        s.terminalFocused = true;
+        if (remoteMode(s) === 'remote') void s.remoteInputQueue.setFocused(true);
+      });
+      s.term.textarea.addEventListener('blur', () => {
+        s.terminalFocused = false;
+        void s.remoteInputQueue.setFocused(false);
+      });
+      s.focusEventsAttached = true;
+    }
     s.term.element.style.height='100%';
   }
   // Populate every row before measuring so all terminals see their final widths.
@@ -1540,6 +1551,7 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     outputProbe: '',
     selectedText: '',
     selectionPointerAttached: false,
+    focusEventsAttached: false,
     opened: false,
     terminalFocused: false,
   };
@@ -1583,14 +1595,6 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     session.term.write('\x1b]0;\x07');
   });
   term.onData((data) => { resetAutoConfirm(session.autoState); sendTerminalInput(session, data); });
-  term.onFocus(() => {
-    session.terminalFocused = true;
-    if (remoteMode(session) === 'remote') void session.remoteInputQueue.setFocused(true);
-  });
-  term.onBlur(() => {
-    session.terminalFocused = false;
-    void session.remoteInputQueue.setFocused(false);
-  });
   term.onResize(({ cols, rows }) => post({ action: 'resize', id: normalizedId, cols, rows }));
   session.autoTimer = setInterval(() => watchAutoEnter(session), 250);
   sessions.set(normalizedId, session);
