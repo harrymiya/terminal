@@ -18,7 +18,6 @@ export struct CodexQuotaBatteries {
       }
     }
     .alignItems(VerticalAlign.Center)
-    .width('100%');
   }
 
   @Builder

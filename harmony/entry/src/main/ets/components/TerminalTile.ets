@@ -79,7 +79,7 @@ export struct TerminalTile {
   }
 
   build() {
-    Column({ space: 3 }) {
+    Column({ space: 0 }) {
       Row({ space: 3 }) {
         Column({ space: 1 }) {
           Text(this.session.task.displayName)
@@ -101,6 +101,16 @@ export struct TerminalTile {
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
+        if (this.hasQuotaInfo()) {
+          if (quotaKind(this.session.task.agent.command) === 'codex') {
+            CodexQuotaBatteries({ windows: this.session.quotaWindows,
+              connected: this.session.connectionState === 'connected', loading: this.session.quotaLoading,
+              compact: true });
+          } else {
+            Text(this.quotaSummary()).fontSize(7).fontColor('#91A4C0').maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }
         if (this.selectionText.length > 0) {
           this.iconButton('↗', '#D8E1EF', (): void => { void this.shareSelection(); });
           this.iconButton('⧉', '#D8E1EF', (): void => { void this.copySelection(); });
@@ -119,7 +129,9 @@ export struct TerminalTile {
         this.iconButton('×', '#D8E1EF', (): void => { void this.closeSession(false); });
         this.iconButton('■', '#F2A6A6', (): void => this.confirmRemoteTermination());
       }
-      .width('100%');
+      .width('100%')
+      .height(22)
+      .alignItems(VerticalAlign.Center);
 
       TerminalCanvas({
         buffer: this.session.buffer,
@@ -139,16 +151,6 @@ export struct TerminalTile {
         .layoutWeight(1)
         .border({ width: 1, color: '#293952', radius: 4 });
 
-      if (this.session.quotaWindows.length > 0 || quotaKind(this.session.task.agent.command) === 'codex') {
-        if (quotaKind(this.session.task.agent.command) === 'codex') {
-          CodexQuotaBatteries({ windows: this.session.quotaWindows,
-            connected: this.session.connectionState === 'connected', loading: this.session.quotaLoading,
-            compact: this.compact });
-        } else {
-          Text(this.quotaSummary()).fontSize(9).fontColor('#91A4C0').maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
-        }
-      }
       if (this.quickKeysVisible || this.clipboardNotice.length > 0) {
         TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText,
           quickKeysVisible: this.quickKeysVisible, clipboardNotice: this.clipboardNotice,
@@ -159,7 +161,7 @@ export struct TerminalTile {
     }
     .width('100%')
     .height('100%')
-    .padding(5)
+    .padding(0)
     .backgroundColor('#0D1422')
     .border({ width: 1, color: '#24344B', radius: 10 });
   }
@@ -261,6 +263,10 @@ export struct TerminalTile {
       const reset: string = window.resetsAt === undefined ? '' : ` · 重置 ${formatReset(window.resetsAt)}`;
       return `${name} 剩余 ${window.remainingPercent}%${reset}`;
     }).join('　');
+  }
+
+  private hasQuotaInfo(): boolean {
+    return this.session.quotaWindows.length > 0 || quotaKind(this.session.task.agent.command) === 'codex';
   }
 
   private syncVisibleViewport(sequence: number, columns: number, rows: number): void {

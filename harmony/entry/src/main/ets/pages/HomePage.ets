@@ -2,7 +2,7 @@ import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from '../components/AgentMark';
 import { CodexQuotaBatteries } from '../components/CodexQuotaBatteries';
-import { quotaKind } from '../settings/QuotaPolicy';
+import { codexQuotaSession, quotaKind } from '../settings/QuotaPolicy';
 
 export class HomePageCallbacks {
   onOpenWorkspace: () => void = (): void => {};
@@ -215,9 +215,11 @@ export struct HomePage {
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
                   }
                   if (quotaKind(agent.command) === 'codex') {
-                    CodexQuotaBatteries({ windows: this.agentQuotaSession(agent)?.quotaWindows ?? [],
-                      connected: this.agentQuotaSession(agent)?.connectionState === 'connected',
-                      loading: this.agentQuotaSession(agent)?.quotaLoading ?? false, compact: true });
+                    CodexQuotaBatteries({
+                      windows: codexQuotaSession(this.sessions, agent, this.selectedHostId)?.quotaWindows ?? [],
+                      connected: codexQuotaSession(this.sessions, agent, this.selectedHostId)?.connectionState === 'connected',
+                      loading: codexQuotaSession(this.sessions, agent, this.selectedHostId)?.quotaLoading ?? false,
+                      compact: true });
                   }
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -323,13 +325,6 @@ export struct HomePage {
   private activeAgents(): AgentPreset[] {
     const host: HostProfile | undefined = this.activeHost();
     return host !== undefined && host.agents !== undefined && host.agents.length > 0 ? host.agents : this.agents;
-  }
-
-  private agentQuotaSession(agent: AgentPreset): TerminalSessionState | undefined {
-    if (quotaKind(agent.command) !== 'codex') return undefined;
-    return this.sessions.find((item: TerminalSessionState): boolean =>
-      item.task.agent.command === agent.command && item.task.host.id === this.selectedHostId) ??
-      this.sessions.find((item: TerminalSessionState): boolean => item.task.agent.command === agent.command);
   }
 
   private addDirectory(): void {

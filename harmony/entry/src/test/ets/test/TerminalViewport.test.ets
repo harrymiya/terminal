@@ -2,9 +2,9 @@ import { describe, expect, it } from '@ohos/hypium';
 import { measureTerminalViewport, resizeViewportBuffer } from '../../../main/ets/terminal/TerminalViewport';
 import { PadPanePlacement, nextPadPaneLayout, padPanePlacement, padPaneTracks } from '../../../main/ets/session/PadPaneLayout';
 import { TerminalBuffer } from '../../../main/ets/terminal/TerminalBuffer';
-import { committedTerminalEdit, terminalVisibleRowRange } from '../../../main/ets/terminal/TerminalRenderPolicy';
+import { committedTerminalEdit, hardwareTerminalTextEdit, terminalVisibleRowRange } from '../../../main/ets/terminal/TerminalRenderPolicy';
 import { returnRouteAfterSettings } from '../../../main/ets/session/SessionPolicy';
-import { CodexQuotaLevels, codexQuotaLevels, codexQuotaSummary, quotaBatteryFillWidth } from '../../../main/ets/settings/QuotaPolicy';
+import { CodexQuotaLevels, codexQuotaLevels, codexQuotaSession, codexQuotaSummary, quotaBatteryFillWidth } from '../../../main/ets/settings/QuotaPolicy';
 import { TerminalSessionState } from '../../../main/ets/session/TerminalSessionState';
 import { QuotaWindow, TerminalTask } from '../../../main/ets/model/Models';
 import { TerminalSnapshot } from '../../../main/ets/terminal/TerminalTypes';
@@ -86,15 +86,35 @@ export default function terminalViewportTest() {
     });
 
     it('does not send IME preview composition and emits only the committed replacement', 0, () => {
-      const preview = committedTerminalEdit('a', 'ani', true);
+      const preview = committedTerminalEdit('', 'ni', 0, 2);
       expect(preview.sendText).assertEqual('');
-      expect(preview.nextCommittedText).assertEqual('a');
-      const committed = committedTerminalEdit('a', 'a你', false);
+      expect(preview.nextCommittedText).assertEqual('');
+      const committedPrefix = committedTerminalEdit('a', 'abni', 2, 2);
+      expect(committedPrefix.sendText).assertEqual('b');
+      expect(committedPrefix.nextCommittedText).assertEqual('ab');
+      const committed = committedTerminalEdit('ab', 'ab你');
       expect(committed.sendText).assertEqual('你');
       expect(committed.deletedCodePoints).assertEqual(0);
-      const replaced = committedTerminalEdit('a你', 'a好', false);
+      const replaced = committedTerminalEdit('a你', 'a好');
       expect(replaced.sendText).assertEqual('好');
       expect(replaced.deletedCodePoints).assertEqual(1);
+      const submittedComposition = committedTerminalEdit('', 'echo');
+      expect(submittedComposition.sendText).assertEqual('echo');
+    });
+
+    it('maps Bluetooth keyboard characters and backspace to terminal input', 0, () => {
+      const letter = hardwareTerminalTextEdit('', 'a', false, false, false);
+      expect(letter.sendText).assertEqual('a');
+      expect(letter.nextInputText).assertEqual('a');
+      const symbol = hardwareTerminalTextEdit('a', '!', false, false, false);
+      expect(symbol.sendText).assertEqual('!');
+      expect(symbol.nextInputText).assertEqual('a!');
+      const control = hardwareTerminalTextEdit('a!', 'c', false, true, false);
+      expect(control.sendText).assertEqual('\u0003');
+      expect(control.nextInputText).assertEqual('a!');
+      const backspace = hardwareTerminalTextEdit('a!', '', true, false, false);
+      expect(backspace.sendText).assertEqual('\u007f');
+      expect(backspace.nextInputText).assertEqual('a');
     });
 
     it('shows quota availability honestly and returns Pad settings to the workspace', 0, () => {
@@ -113,6 +133,28 @@ export default function terminalViewportTest() {
       expect(quotaBatteryFillWidth(50, 16)).assertEqual(8);
       expect(quotaBatteryFillWidth(150, 16)).assertEqual(16);
       expect(quotaBatteryFillWidth(-10, 16)).assertEqual(0);
+      const quotaTask: TerminalTask = {
+        id: 'codex-quota',
+        host: { id: 'quota-host', name: 'Host', address: '127.0.0.1', port: 22, username: 'u', icon: 'H',
+          directories: [], syncFingerprint: '', syncId: '', lanAddress: '', externalAddress: '', legacyAddress: '',
+          lanPort: 22, externalPort: 22 },
+        directory: { id: 'dir', name: 'Dir', path: '/tmp', icon: 'D' },
+        agent: { id: 'codex', name: 'Codex', command: 'codex', icon: 'C' },
+        displayName: 'Codex', titleSource: ''
+      };
+      const otherHostTask: TerminalTask = {
+        id: 'other-host',
+        host: { id: 'other-host', name: 'Other host', address: '127.0.0.2', port: 22, username: 'u', icon: 'H',
+          directories: [], syncFingerprint: '', syncId: '', lanAddress: '', externalAddress: '', legacyAddress: '',
+          lanPort: 22, externalPort: 22 },
+        directory: quotaTask.directory,
+        agent: quotaTask.agent,
+        displayName: 'Codex', titleSource: ''
+      };
+      const sameAgentOtherHost: TerminalSessionState = new TerminalSessionState(otherHostTask);
+      const activeHostSession: TerminalSessionState = new TerminalSessionState(quotaTask);
+      expect(codexQuotaSession([sameAgentOtherHost, activeHostSession], quotaTask.agent, quotaTask.host.id)?.task.id)
+        .assertEqual(quotaTask.id);
       expect(returnRouteAfterSettings('pad')).assertEqual('terminal');
       expect(returnRouteAfterSettings('phone')).assertEqual('home');
     });

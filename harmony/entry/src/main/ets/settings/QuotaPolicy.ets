@@ -1,4 +1,5 @@
-import { QuotaWindow } from '../model/Models';
+import { AgentPreset, QuotaWindow } from '../model/Models';
+import { TerminalSessionState } from '../session/TerminalSessionState';
 
 interface JsonCodexWindow { usedPercent?: number; windowDurationMins?: number; resetsAt?: number; }
 interface JsonCodexLimits { primary?: JsonCodexWindow; secondary?: JsonCodexWindow; }
@@ -14,6 +15,19 @@ interface JsonAntigravityEnvelope { command?: JsonAntigravityCommand; }
 export interface CodexQuotaLevels {
   fiveHour?: number;
   weekly?: number;
+}
+
+/** Prefer the matching host and stable agent id so sidebar quota matches its terminal tile. */
+export function codexQuotaSession(sessions: TerminalSessionState[], agent: AgentPreset,
+  hostId: string): TerminalSessionState | undefined {
+  const codexSessions: TerminalSessionState[] = sessions.filter((session: TerminalSessionState): boolean =>
+    quotaKind(session.task.agent.command) === 'codex');
+  return codexSessions.find((session: TerminalSessionState): boolean =>
+    session.task.agent.id === agent.id && session.task.host.id === hostId) ??
+    codexSessions.find((session: TerminalSessionState): boolean => session.task.agent.id === agent.id) ??
+    codexSessions.find((session: TerminalSessionState): boolean =>
+      session.task.agent.command === agent.command && session.task.host.id === hostId) ??
+    codexSessions.find((session: TerminalSessionState): boolean => session.task.agent.command === agent.command);
 }
 
 export function codexQuotaLevels(windows: QuotaWindow[]): CodexQuotaLevels {

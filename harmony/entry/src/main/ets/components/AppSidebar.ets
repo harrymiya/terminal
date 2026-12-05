@@ -2,7 +2,7 @@ import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from './AgentMark';
 import { CodexQuotaBatteries } from './CodexQuotaBatteries';
-import { quotaKind } from '../settings/QuotaPolicy';
+import { codexQuotaSession, quotaKind } from '../settings/QuotaPolicy';
 
 export class AppSidebarCallbacks {
   onRouteSelected: (route: string) => void = (_route: string): void => {};
@@ -111,9 +111,11 @@ export struct AppSidebar {
                     Text(agent.name).fontSize(12).fontColor('#E1E9F4').maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
                     if (quotaKind(agent.command) === 'codex') {
-                      CodexQuotaBatteries({ windows: this.agentQuotaSession(agent)?.quotaWindows ?? [],
-                        connected: this.agentQuotaSession(agent)?.connectionState === 'connected',
-                        loading: this.agentQuotaSession(agent)?.quotaLoading ?? false, compact: true });
+                      CodexQuotaBatteries({
+                        windows: codexQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '')?.quotaWindows ?? [],
+                        connected: codexQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '')?.connectionState === 'connected',
+                        loading: codexQuotaSession(this.sessions, agent, this.selectedHost()?.id ?? '')?.quotaLoading ?? false,
+                        compact: true });
                     }
                   }
                   .layoutWeight(1)
@@ -237,12 +239,6 @@ export struct AppSidebar {
   private activeAgents(): AgentPreset[] {
     const host: HostProfile | undefined = this.selectedHost();
     return host !== undefined && host.agents !== undefined && host.agents.length > 0 ? host.agents : this.agents;
-  }
-
-  private agentQuotaSession(agent: AgentPreset): TerminalSessionState | undefined {
-    const host: HostProfile | undefined = this.selectedHost();
-    return this.sessions.find((item: TerminalSessionState): boolean =>
-      item.task.agent.command === agent.command && (host === undefined || item.task.host.id === host.id));
   }
 
   private openDirectory(directory: ProjectDirectory): void {

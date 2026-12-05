@@ -6,7 +6,8 @@ import { TerminalCell, TerminalPoint, TerminalRow, TerminalSelectionRange, Termi
 import { TerminalSelection } from './TerminalSelection';
 import { TerminalScrollState } from './TerminalScrollState';
 import { measureTerminalViewport } from './TerminalViewport';
-import { committedTerminalEdit, terminalVisibleRowRange } from './TerminalRenderPolicy';
+import { CommittedTerminalEdit, committedTerminalEdit, HardwareTerminalTextEdit, hardwareTerminalTextEdit,
+  terminalVisibleRowRange } from './TerminalRenderPolicy';
 import { DARK_TEXT_INPUT } from '../components/DarkTextInputModifier';
 
 export class TerminalCanvasCallbacks {
@@ -39,6 +40,7 @@ export struct TerminalCanvas {
   @Prop shiftArmed: boolean = false;
   @State private imeValue: string = '';
   private committedImeValue: string = '';
+  private hardwareKeyboardActive: boolean = false;
   private ignoreEmptyImeEcho: boolean = false;
   private context: CanvasRenderingContext2D = new CanvasRenderingContext2D();
   private selection: TerminalSelection = new TerminalSelection((): TerminalRow[] => this.displayRows());
@@ -211,18 +213,72 @@ export struct TerminalCanvas {
   }
 
   private handleKeyEvent(event: KeyEvent): void {
-    if (event.type !== KeyType.Down || event.getModifierKeyState?.(['Ctrl']) !== true) return;
-    if (event.keyCode === KeyCode.KEYCODE_C) {
+    if (event.type !== KeyType.Down) return;
+    const controlPressed: boolean = event.getModifierKeyState?.(['Ctrl']) === true;
+    if (controlPressed && event.keyCode === KeyCode.KEYCODE_C) {
       const selectedText: string = this.selection.finish();
       dispatchCtrlC(selectedText, (text: string): void => {
         this.copyToClipboard(text);
         this.callbacks.onCopy(text);
       }, (text: string): void => this.callbacks.onSend(text));
       event.stopPropagation();
-    } else if (event.keyCode === KeyCode.KEYCODE_V) {
+    } else if (controlPressed && event.keyCode === KeyCode.KEYCODE_V) {
       this.pasteFromClipboard();
       event.stopPropagation();
+    } else if (event.keySource === KeySource.Keyboard) {
+      this.handleHardwareKeyEvent(event, controlPressed);
     }
+  }
+
+  private handleHardwareKeyEvent(event: KeyEvent, controlPressed: boolean): void {
+    if (event.keyCode === KeyCode.KEYCODE_ENTER) return;
+    const altPressed: boolean = event.getModifierKeyState?.(['Alt']) === true;
+    const shiftPressed: boolean = event.getModifierKeyState?.(['Shift']) === true;
+    if (event.keyCode === KeyCode.KEYCODE_DEL) {
+      this.hardwareKeyboardActive = true;
+      this.applyHardwareTextEdit(hardwareTerminalTextEdit(this.imeValue, '', true, false, altPressed));
+      event.stopPropagation();
+      return;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_UP || event.keyCode === KeyCode.KEYCODE_DPAD_DOWN ||
+      event.keyCode === KeyCode.KEYCODE_DPAD_LEFT || event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT) {
+      const direction: string = event.keyCode === KeyCode.KEYCODE_DPAD_UP ? 'A' :
+        (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN ? 'B' :
+          (event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT ? 'C' : 'D'));
+      this.callbacks.onSend(this.buffer.cursorSequence(direction, controlPressed, altPressed, shiftPressed));
+      this.hardwareKeyboardActive = true;
+      event.stopPropagation();
+      return;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_TAB) {
+      const tab: string = controlPressed ? '\u001b[Z' : '\t';
+      this.callbacks.onSend(altPressed ? `\u001b${tab}` : tab);
+      this.hardwareKeyboardActive = true;
+      event.stopPropagation();
+      return;
+    }
+    let inputText: string = '';
+    if (event.keyCode === KeyCode.KEYCODE_SPACE) inputText = ' ';
+    else {
+      const unicode: number = event.unicode ?? 0;
+      if (unicode >= 0x21 && unicode <= 0x7e) inputText = String.fromCharCode(unicode);
+      else if (event.keyText.length === 1) {
+        const keyCode: number = event.keyText.charCodeAt(0);
+        if (keyCode >= 0x21 && keyCode <= 0x7e) inputText = event.keyText;
+      }
+    }
+    if (inputText.length === 0) return;
+    this.hardwareKeyboardActive = true;
+    this.applyHardwareTextEdit(hardwareTerminalTextEdit(this.imeValue, inputText, false,
+      controlPressed, altPressed));
+    event.stopPropagation();
+  }
+
+  private applyHardwareTextEdit(edit: HardwareTerminalTextEdit): void {
+    if (edit.sendText.length > 0) this.callbacks.onSend(edit.sendText);
+    this.imeValue = edit.nextInputText;
+    this.committedImeValue = edit.nextInputText;
+    this.callbacks.onInputConsumed();
   }
 
   private async copyToClipboard(text: string): Promise<void> {
@@ -250,11 +306,13 @@ export struct TerminalCanvas {
     if (this.imeVisible) {
       setTimeout((): void => this.getUIContext().getFocusController().requestFocus(this.inputId), 80);
     } else {
+      this.hardwareKeyboardActive = false;
       this.getUIContext().getFocusController().clearFocus();
     }
   }
 
   private handleImeChange(value: string, previewText?: PreviewText): void {
+    if (this.hardwareKeyboardActive) return;
     if (this.ignoreEmptyImeEcho && value.length === 0) {
       this.ignoreEmptyImeEcho = false;
       this.imeValue = '';
@@ -263,8 +321,15 @@ export struct TerminalCanvas {
     }
     if (value.length > 0) this.ignoreEmptyImeEcho = false;
     this.imeValue = value;
-    const edit = committedTerminalEdit(this.committedImeValue, value, previewText !== undefined);
-    if (edit.isPreview) return;
+    const previewOffset: number = previewText === undefined ? -1 : previewText.offset;
+    const previewLength: number = previewText === undefined ? 0 : previewText.value.length;
+    const edit: CommittedTerminalEdit = committedTerminalEdit(this.committedImeValue, value,
+      previewOffset, previewLength);
+    this.sendCommittedImeEdit(edit);
+    this.committedImeValue = edit.nextCommittedText;
+  }
+
+  private sendCommittedImeEdit(edit: CommittedTerminalEdit): void {
     if (edit.deletedCodePoints > 0) {
       this.callbacks.onSend((this.ctrlArmed ? '\b' : '\u007f').repeat(edit.deletedCodePoints));
     }
@@ -277,11 +342,13 @@ export struct TerminalCanvas {
       if (this.altArmed) outgoing = `\u001b${outgoing}`;
       this.callbacks.onSend(outgoing);
     }
-    this.committedImeValue = edit.nextCommittedText;
     if (edit.deletedCodePoints > 0 || edit.sendText.length > 0) this.callbacks.onInputConsumed();
   }
 
   private submitIme(): void {
+    const pendingEdit: CommittedTerminalEdit = committedTerminalEdit(this.committedImeValue, this.imeValue);
+    this.sendCommittedImeEdit(pendingEdit);
+    this.committedImeValue = pendingEdit.nextCommittedText;
     if (this.imeEnterSends) this.callbacks.onSend('\r');
     this.ignoreEmptyImeEcho = true;
     this.imeValue = '';
