@@ -11,6 +11,7 @@ import { QuotaWindow } from '../model/Models';
 import { localStore } from '../storage/LocalStore';
 import { readTerminalClipboard, TerminalClipboardReadResult, writeTerminalClipboard } from '../terminal/TerminalClipboard';
 import { codexQuotaSummary, quotaKind } from '../settings/QuotaPolicy';
+import { TerminalInputBatcher } from '../terminal/TerminalInputBatcher';
 
 @Component
 export struct TerminalTile {
@@ -33,11 +34,13 @@ export struct TerminalTile {
   private readonly inputCallbacks: TerminalInputCallbacks = new TerminalInputCallbacks();
   private sendFeedbackTimer: number = -1;
   private viewportResizeSequence: number = 0;
+  private inputBatcher: TerminalInputBatcher | undefined = undefined;
 
   aboutToAppear(): void {
+    this.inputBatcher = new TerminalInputBatcher((text: string): void => { void this.send(text); });
     this.canvasCallbacks.onRequestInput = (): void => this.requestTerminalInput();
     this.canvasCallbacks.onSelectionChange = (text: string): void => { this.selectionText = text; };
-    this.canvasCallbacks.onSend = (text: string): void => { void this.send(text); };
+    this.canvasCallbacks.onSend = (text: string): void => this.queueTerminalInput(text);
     this.canvasCallbacks.onPageScroll = (up: boolean): void => { void this.send(up ? '\u001b[5~' : '\u001b[6~'); };
     this.canvasCallbacks.onCopy = (_text: string): void => { this.selectionText = ''; };
     this.canvasCallbacks.onClipboardNotice = (notice: string): void => { this.clipboardNotice = notice; };
@@ -57,6 +60,8 @@ export struct TerminalTile {
   aboutToDisappear(): void {
     if (this.sendFeedbackTimer >= 0) clearTimeout(this.sendFeedbackTimer);
     this.sendFeedbackTimer = -1;
+    this.inputBatcher?.dispose();
+    this.inputBatcher = undefined;
   }
 
   private canvasCallbacksForBuild(): TerminalCanvasCallbacks {
@@ -233,6 +238,14 @@ export struct TerminalTile {
         this.session.setStatus(`未发送 · ${errorText(error)}`, 'disconnected');
       }
     }
+  }
+
+  private queueTerminalInput(text: string): void {
+    if (this.inputBatcher === undefined) {
+      void this.send(text);
+      return;
+    }
+    this.inputBatcher.enqueue(text);
   }
 
   private showSendFeedback(message: string): void {

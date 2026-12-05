@@ -41,7 +41,9 @@ export struct TerminalCanvas {
   @State private imeValue: string = '';
   private committedImeValue: string = '';
   private hardwareKeyboardActive: boolean = false;
+  private hardwareInputValue: string = '';
   private ignoreEmptyImeEcho: boolean = false;
+  private focusRestoreTimer: number = -1;
   private context: CanvasRenderingContext2D = new CanvasRenderingContext2D();
   private selection: TerminalSelection = new TerminalSelection((): TerminalRow[] => this.displayRows());
   private scrollState: TerminalScrollState = new TerminalScrollState();
@@ -157,6 +159,8 @@ export struct TerminalCanvas {
   aboutToDisappear(): void {
     this.cancelLongPress();
     this.cancelViewportResize();
+    if (this.focusRestoreTimer >= 0) clearTimeout(this.focusRestoreTimer);
+    this.focusRestoreTimer = -1;
   }
 
   private updateArea(area: Area): void {
@@ -235,8 +239,8 @@ export struct TerminalCanvas {
     const altPressed: boolean = event.getModifierKeyState?.(['Alt']) === true;
     const shiftPressed: boolean = event.getModifierKeyState?.(['Shift']) === true;
     if (event.keyCode === KeyCode.KEYCODE_DEL) {
-      this.hardwareKeyboardActive = true;
-      this.applyHardwareTextEdit(hardwareTerminalTextEdit(this.imeValue, '', true, false, altPressed));
+      this.beginHardwareKeyboardInput();
+      this.applyHardwareTextEdit(hardwareTerminalTextEdit(this.hardwareInputValue, '', true, false, altPressed));
       event.stopPropagation();
       return;
     }
@@ -246,14 +250,14 @@ export struct TerminalCanvas {
         (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN ? 'B' :
           (event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT ? 'C' : 'D'));
       this.callbacks.onSend(this.buffer.cursorSequence(direction, controlPressed, altPressed, shiftPressed));
-      this.hardwareKeyboardActive = true;
+      this.beginHardwareKeyboardInput();
       event.stopPropagation();
       return;
     }
     if (event.keyCode === KeyCode.KEYCODE_TAB) {
       const tab: string = controlPressed ? '\u001b[Z' : '\t';
       this.callbacks.onSend(altPressed ? `\u001b${tab}` : tab);
-      this.hardwareKeyboardActive = true;
+      this.beginHardwareKeyboardInput();
       event.stopPropagation();
       return;
     }
@@ -268,17 +272,24 @@ export struct TerminalCanvas {
       }
     }
     if (inputText.length === 0) return;
-    this.hardwareKeyboardActive = true;
-    this.applyHardwareTextEdit(hardwareTerminalTextEdit(this.imeValue, inputText, false,
+    this.beginHardwareKeyboardInput();
+    this.applyHardwareTextEdit(hardwareTerminalTextEdit(this.hardwareInputValue, inputText, false,
       controlPressed, altPressed));
     event.stopPropagation();
   }
 
   private applyHardwareTextEdit(edit: HardwareTerminalTextEdit): void {
     if (edit.sendText.length > 0) this.callbacks.onSend(edit.sendText);
-    this.imeValue = edit.nextInputText;
-    this.committedImeValue = edit.nextInputText;
-    this.callbacks.onInputConsumed();
+    // Keep physical key traffic out of @State: rebuilding the hidden TextInput for every
+    // character adds visible latency and can cause Harmony to drop its focus after Enter.
+    this.hardwareInputValue = edit.nextInputText;
+    if (this.ctrlArmed || this.altArmed || this.shiftArmed) this.callbacks.onInputConsumed();
+  }
+
+  private beginHardwareKeyboardInput(): void {
+    if (this.hardwareKeyboardActive) return;
+    this.hardwareKeyboardActive = true;
+    this.hardwareInputValue = this.imeValue;
   }
 
   private async copyToClipboard(text: string): Promise<void> {
@@ -307,6 +318,7 @@ export struct TerminalCanvas {
       setTimeout((): void => this.getUIContext().getFocusController().requestFocus(this.inputId), 80);
     } else {
       this.hardwareKeyboardActive = false;
+      this.hardwareInputValue = '';
       this.getUIContext().getFocusController().clearFocus();
     }
   }
@@ -346,14 +358,24 @@ export struct TerminalCanvas {
   }
 
   private submitIme(): void {
-    const pendingEdit: CommittedTerminalEdit = committedTerminalEdit(this.committedImeValue, this.imeValue);
-    this.sendCommittedImeEdit(pendingEdit);
-    this.committedImeValue = pendingEdit.nextCommittedText;
+    if (!this.hardwareKeyboardActive) {
+      const pendingEdit: CommittedTerminalEdit = committedTerminalEdit(this.committedImeValue, this.imeValue);
+      this.sendCommittedImeEdit(pendingEdit);
+      this.committedImeValue = pendingEdit.nextCommittedText;
+    }
     if (this.imeEnterSends) this.callbacks.onSend('\r');
     this.ignoreEmptyImeEcho = true;
     this.imeValue = '';
     this.committedImeValue = '';
+    this.hardwareInputValue = '';
     this.callbacks.onInputConsumed();
+    if (this.imeVisible) {
+      if (this.focusRestoreTimer >= 0) clearTimeout(this.focusRestoreTimer);
+      this.focusRestoreTimer = setTimeout((): void => {
+        this.focusRestoreTimer = -1;
+        this.getUIContext().getFocusController().requestFocus(this.inputId);
+      }, 80);
+    }
   }
 
   private handleTouch(event: TouchEvent): void {
