@@ -2,4 +2,5 @@
 /ubuntu/*.py text eol=lf
 /windows/*.sh text eol=lf
 /windows/*.py text eol=lf
+/windows/native/www/app.js text eol=lf
 dist/*.apk filter=lfs diff=lfs merge=lfs -text
