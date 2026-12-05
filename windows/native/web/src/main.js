@@ -1082,7 +1082,10 @@ function renderSessions({ focus = true } = {}) {
     card.querySelector('.terminal-close.float-session').hidden = viewMode === 'tabs';
     card.querySelector('.terminal-close.minimize-session').addEventListener('click',()=>minimizeSession(s));
     card.querySelector('.terminal-close.float-session').addEventListener('click',()=>toggleFloat(s));
-    card.draggable = !s.floating;
+    // Keep native drag-and-drop on the title bar only. Making the whole card
+    // draggable steals terminal body drags from xterm's text selection, most
+    // noticeably when a TUI has enabled mouse tracking.
+    head.draggable = !s.floating;
     if (!s.floating) {
       card.addEventListener('dragstart',event=>{event.dataTransfer.setData('text/plain',s.id);event.dataTransfer.effectAllowed='move';card.classList.add('dragging');});
       card.addEventListener('dragend',()=>card.classList.remove('dragging'));
@@ -1122,6 +1125,7 @@ function renderSessions({ focus = true } = {}) {
     if (!s.selectionPointerAttached && s.term.element) {
       s.term.element.addEventListener('pointerdown', event => {
         if (!event.shiftKey) s.selectedText = '';
+        s.term.focus();
       });
       s.selectionPointerAttached = true;
     }
