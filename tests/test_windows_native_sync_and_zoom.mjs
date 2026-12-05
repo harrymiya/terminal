@@ -196,6 +196,19 @@ assert.equal(plan.toOpen.length, 1);
 assert.equal(plan.toOpen[0].host.id, 'canon-host');
 assert.equal(plan.toOpen[0].item.id, id4);
 
+const coldStartRestorePlan = planSyncedSessionChanges({
+  currentSessions: [],
+  hosts: [hostCanon],
+  syncedHosts: {
+    'canon-host': [
+      { id: id1, directory_path: '/proj/a', directory_name: 'a', agent_name: 'Codex', agent_command: 'codex' },
+      { id: id4, directory_path: '/proj/remote-only', directory_name: 'remote-only', agent_name: 'Shell', agent_command: 'bash -l' },
+    ],
+  },
+  now,
+});
+assert.deepEqual(coldStartRestorePlan.toOpen.map(({ item }) => item.id), [id1, id4]);
+
 const parallelSessionPlan = planSyncedSessionChanges({
   currentSessions: [{
     id: id1,
@@ -329,7 +342,9 @@ assert.match(windowsUi, /function sessionMatchesHost\(session, host\)/);
 assert.match(windowsUi, /const all = \[\.\.\.sessions\.values\(\)\]\.filter\(s => sessionMatchesHost\(s, host\)\);/);
 assert.match(windowsUi, /sessionMatchesHost\(session, host\)/);
 assert.match(windowsUi, /function renderOperationLogs\(\)/);
-assert.match(windowsUi, /if \(existing\.host\?\.id && existing\.host\.id !== activeHost\)/);
+assert.match(windowsUi, /function activateRestoredSession\(session\)[\s\S]*connectSession\(session\);/);
+assert.match(windowsUi, /if\(msg\.type==='config'\)\{normalizeConfig\(msg\.config\);restoreLocalSessions\(\);reconcileSyncedSessions\(config\.shared_sessions\|\|\{\}\);return;\}/);
+assert.match(windowsUi, /findExistingSession\(\[\.\.\.sessions\.values\(\)\], \{\s*hostId: host\.id,\s*directoryPath: entry\.directory_path,\s*agentCommand: entry\.agent_command/);
 assert.match(windowsUi, /setSessionTitle\(session,\s*name,\s*'manual'\)/);
 assert.match(windowsUi, /function agentsForHost\(host\)[\s\S]*host\.agents\s*=\s*\(config\.agents\|\|\[\]\)\.map/);
 assert.match(windowsUi, /function allHosts\(\)\s*\{\s*return \[config\.local_host, \...\(config\.hosts \|\| \[\]\)\]/);

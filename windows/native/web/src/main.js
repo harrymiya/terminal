@@ -1334,6 +1334,12 @@ function toggleFloat(session){
 }
 function minimizeSession(session){session.minimized=true;session.floating=false;renderSessions();}
 function restoreSession(id){const session=sessions.get(id);if(!session)return;if(session.host?.id&&session.host.id!==activeHost){activeHost=session.host.id;}session.minimized=false;activeSession=id;renderSessions();session.term.focus();}
+function activateRestoredSession(session){
+  if(session.host?.id&&session.host.id!==activeHost)activeHost=session.host.id;
+  if(session.minimized)restoreSession(session.id);
+  else{activeSession=session.id;renderSessions();session.term.focus();}
+  connectSession(session);
+}
 function renderMinimized(){const bar=$('minimized-sessions');if(!bar)return;bar.replaceChildren();bar.style.display=viewMode==='grid'?'none':'flex';if(viewMode==='grid')return;const host=currentHost();for(const s of sessions.values()){if(!s.minimized||!sessionMatchesHost(s,host))continue;const b=document.createElement('button');b.className='button quiet';b.textContent=`● ${s.title}`;b.title='恢复终端';b.addEventListener('click',()=>restoreSession(s.id));bar.append(b);}}
 function chooseImage(session){openImageDialog(session);}
 
@@ -1853,7 +1859,7 @@ function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
 function handleNativeMessage(event) {
   const msg=event.data;
   if (msg.type === 'jarvis-result') { jarvis?.receive(msg); return; }
-  if(msg.type==='config'){normalizeConfig(msg.config);restoreLocalSessions();return;}
+  if(msg.type==='config'){normalizeConfig(msg.config);restoreLocalSessions();reconcileSyncedSessions(config.shared_sessions||{});return;}
   if(msg.type==='operation-logs'){config.operation_logs=Array.isArray(msg.logs)?msg.logs:[];if($('operation-logs-dialog')?.open)renderOperationLogs();return;}
   if(msg.type==='sync-sessions'){reconcileSyncedSessions(msg.hosts||{},msg.remapped_hosts||{});return;}
   if (msg.type === 'sync-auth-result') {
@@ -2741,16 +2747,7 @@ function restoreFromOperationLog(entry) {
   const sid = normalizeSessionId(entry.session_id || '');
   const existing = [...sessions.values()].find((s) => s.id === sid || s.remoteId === sid);
   if (existing) {
-    if (existing.host?.id && existing.host.id !== activeHost) {
-      activeHost = existing.host.id;
-    }
-    if (existing.minimized) restoreSession(existing.id);
-    else {
-      activeSession = existing.id;
-      renderSessions();
-      existing.term.focus();
-    }
-    connectSession(existing);
+    activateRestoredSession(existing);
     return;
   }
   const hosts = allHosts();
@@ -2761,6 +2758,15 @@ function restoreFromOperationLog(entry) {
   }
   if (host.id !== activeHost) {
     activeHost = host.id;
+  }
+  const existingWorkspace = findExistingSession([...sessions.values()], {
+    hostId: host.id,
+    directoryPath: entry.directory_path,
+    agentCommand: entry.agent_command,
+  });
+  if (existingWorkspace) {
+    activateRestoredSession(existingWorkspace);
+    return;
   }
   if (sessions.size >= MAX_SESSIONS) {
     showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);
