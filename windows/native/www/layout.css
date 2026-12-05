@@ -89,12 +89,32 @@
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 2px;
+  justify-content: flex-end;
+  gap: 1px;
+  margin-left: auto;
 }
 
-.sidebar-brand-actions .icon-button {
-  height: 26px;
-  width: 26px;
+.sidebar-brand-actions .sidebar-action {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 23px;
+  height: 25px;
+  min-width: 23px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.sidebar-brand-actions .sidebar-action-icon {
+  display: block;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .sync-setup-guide {

@@ -19,11 +19,22 @@
           <div class="brand-slot"><span class="brand">REMOTE DEV</span></div>
           <div class="sidebar-brand-actions">
             <span id="connection-status" class="status-dot" title="就绪"></span>
-            <button id="edit-mode" class="button quiet" title="管理主机、开发者和工作区">编辑</button>
-            <button id="sync-now" class="icon-button" title="立即同步主机、开发者、工作区和会话">↻</button>
-            <button id="download-file" class="button quiet" title="浏览并下载当前主机文件">下载</button>
-            <button id="operation-logs" class="button quiet" title="查看操作日志并一键重回现场">历史</button>
-            <button id="settings" class="icon-button" title="系统设置">⚙</button>
+            <button id="edit-mode" class="icon-button sidebar-action" type="button" title="管理主机、开发者和工作区" aria-label="管理主机、开发者和工作区">
+              <svg class="sidebar-action-icon edit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
+              <svg class="sidebar-action-icon done-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="m5 12 4 4L19 6"/></svg>
+            </button>
+            <button id="sync-now" class="icon-button sidebar-action" type="button" title="立即同步主机、开发者、工作区和会话" aria-label="立即同步主机、开发者、工作区和会话">
+              <svg class="sidebar-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 1"/><path d="M18.4 15A7 7 0 0 1 6 18l-2-1"/></svg>
+            </button>
+            <button id="download-file" class="icon-button sidebar-action" type="button" title="浏览并下载当前主机文件" aria-label="浏览并下载当前主机文件">
+              <svg class="sidebar-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 17v3h14v-3"/></svg>
+            </button>
+            <button id="operation-logs" class="icon-button sidebar-action" type="button" title="查看操作日志并一键重回现场" aria-label="查看操作日志并一键重回现场">
+              <svg class="sidebar-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+            </button>
+            <button id="settings" class="icon-button sidebar-action" type="button" title="系统设置" aria-label="系统设置">
+              <svg class="sidebar-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m19.4 15 .1.1 1.1.9-1.4 2.4-1.3-.5-.2-.1a8 8 0 0 1-1.5.9l-.2.1-.2 1.4h-2.8l-.2-1.4-.2-.1a8 8 0 0 1-1.5-.9l-.2.1-1.3.5-1.4-2.4 1.1-.9.1-.1a8 8 0 0 1 0-1.8l-.1-.1-1.1-.9 1.4-2.4 1.3.5.2.1a8 8 0 0 1 1.5-.9l.2-.1.2-1.4h2.8l.2 1.4.2.1a8 8 0 0 1 1.5.9l.2-.1 1.3-.5 1.4 2.4-1.1.9-.1.1a8 8 0 0 1 0 1.8Z" transform="translate(-1 -1) scale(1.08)"/></svg>
+            </button>
           </div>
         </div>
         <button id="jarvis-button" class="button jarvis-open-button" type="button" aria-controls="jarvis-panel" aria-expanded="false">助理Jarvis</button>
@@ -48,7 +59,7 @@
           <div id="empty-workspaces" class="muted empty-note">选择主机后添加远端工作区</div>
           <div class="management-actions"><button id="add-workspace" class="button" type="button">＋ 工作区</button></div>
         </section>
-        <footer class="sidebar-footer"><span class="muted">Windows 原生 · OpenSSH</span><span id="version-label">v1.0.0</span></footer>
+        <footer class="sidebar-footer"><span class="muted">Windows 原生 · OpenSSH</span><span id="version-label">v1.0.1</span></footer>
       </aside>
       <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" title="拖动调整侧边栏宽度"></div>
       <main class="main-pane">

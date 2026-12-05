@@ -139,6 +139,7 @@ async function syncRemoteAutoConfirm(session) {
     state.monitorReady = remoteAutoConfirmMonitorReady(state);
     state.ready = remoteMode(session) === 'remote';
     session.remoteUnavailableShown = false;
+    if (session.terminalFocused) void session.remoteInputQueue.setFocused(state.ready);
     if (state.monitorReady && !session.remoteEventsTimer) {
       session.remoteEventsTimer = setInterval(() => { void pollRemoteAutoConfirmEvents(session); }, 6000);
       void pollRemoteAutoConfirmEvents(session);
@@ -455,7 +456,10 @@ function watchAutoEnter(session) {
 function updateEditing() {
   document.body.classList.toggle('editing', editing);
   $('edit-mode').classList.toggle('selected', editing);
-  $('edit-mode').textContent = editing ? '完成' : '编辑';
+  $('edit-mode').title = editing ? '完成管理' : '管理主机、开发者和工作区';
+  $('edit-mode').setAttribute('aria-label', $('edit-mode').title);
+  $('edit-mode').querySelector('.edit-icon').hidden = editing;
+  $('edit-mode').querySelector('.done-icon').hidden = !editing;
   renderHosts();
   renderAgents();
   renderWorkspaces();
@@ -1531,6 +1535,7 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     selectedText: '',
     selectionPointerAttached: false,
     opened: false,
+    terminalFocused: false,
   };
   session.autoState = createAutoConfirmState();
   const paneId = remoteMonitorPaneName(session.remoteId || normalizedId);
@@ -1572,6 +1577,14 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     session.term.write('\x1b]0;\x07');
   });
   term.onData((data) => { resetAutoConfirm(session.autoState); sendTerminalInput(session, data); });
+  term.onFocus(() => {
+    session.terminalFocused = true;
+    if (remoteMode(session) === 'remote') void session.remoteInputQueue.setFocused(true);
+  });
+  term.onBlur(() => {
+    session.terminalFocused = false;
+    void session.remoteInputQueue.setFocused(false);
+  });
   term.onResize(({ cols, rows }) => post({ action: 'resize', id: normalizedId, cols, rows }));
   session.autoTimer = setInterval(() => watchAutoEnter(session), 250);
   sessions.set(normalizedId, session);

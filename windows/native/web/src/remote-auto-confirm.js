@@ -58,6 +58,12 @@ export function createRemoteInputQueue({ acquire, renew, release, send, onError 
   let generation = 0;
   let releaseTimer = null;
   let closed = false;
+  const ensureLease = async (renewLease = false) => {
+    const result = await (renewLease ? renew() : acquire());
+    if (!(result === true || result?.granted === true))
+      throw new Error(renewLease ? 'Remote input lease renewal failed; terminal input was not sent.' : 'Remote input lease was not granted; terminal input was not sent.');
+    leaseUntil = now() + leaseMs;
+  };
   const scheduleRelease = () => {
     generation += 1;
     const scheduledGeneration = generation;
@@ -78,19 +84,28 @@ export function createRemoteInputQueue({ acquire, renew, release, send, onError 
       chain = chain.then(async () => {
         if (closed) return false;
         const current = now();
-        if (leaseUntil === 0) {
-          const result = await acquire();
-          if (!(result === true || result?.granted === true)) throw new Error('Remote input lease was not granted; terminal input was not sent.');
-        } else if (current >= leaseUntil - Math.min(2000, leaseMs / 4)) {
-          const result = await renew();
-          if (!(result === true || result?.granted === true)) throw new Error('Remote input lease renewal failed; terminal input was not sent.');
-        }
+        if (leaseUntil === 0) await ensureLease(false);
+        else if (current >= leaseUntil - Math.min(2000, leaseMs / 4)) await ensureLease(true);
         await send(data);
-        leaseUntil = now() + leaseMs;
         scheduleRelease();
         return true;
       }).catch(error => { onError(error); return false; });
       return chain;
+    },
+    setFocused(value) {
+      if (closed) return Promise.resolve(false);
+      if (value) {
+        lastInputAt = now();
+        clearTimeout(releaseTimer);
+        chain = chain.then(async () => {
+          if (!closed && leaseUntil === 0) await ensureLease(false);
+          scheduleRelease();
+          return true;
+        }).catch(error => { onError(error); return false; });
+        return chain;
+      }
+      scheduleRelease();
+      return Promise.resolve(true);
     },
     async close() {
       closed = true;

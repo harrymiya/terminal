@@ -27,12 +27,18 @@
 }
 
 .sidebar-brand-actions {
-  gap: calc(2px * var(--ui-scale));
+  gap: calc(1px * var(--ui-scale));
 }
 
-.sidebar-brand-actions .icon-button {
-  width: calc(26px * var(--ui-scale));
-  height: calc(26px * var(--ui-scale));
+.sidebar-brand-actions .sidebar-action {
+  width: calc(23px * var(--ui-scale));
+  height: calc(25px * var(--ui-scale));
+  min-width: calc(23px * var(--ui-scale));
+}
+
+.sidebar-brand-actions .sidebar-action-icon {
+  width: calc(15px * var(--ui-scale));
+  height: calc(15px * var(--ui-scale));
 }
 
 .toolbar {

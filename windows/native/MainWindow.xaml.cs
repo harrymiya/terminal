@@ -102,7 +102,7 @@ public partial class MainWindow : Window
                 case "upload-file": _ = UploadFileAsync(message); break;
                 case "read-clipboard-image": ReadClipboardImage(message); break;
                 case "write-clipboard-text": WriteClipboardText(message); break;
-                case "remote-auto-confirm": _ = RemoteAutoConfirmAsync(message.Clone()); break;
+                case "remote-auto-confirm": _ = RemoteAutoConfirmAsync(e.WebMessageAsJson); break;
                 case "upload-image-path": _ = UploadImagePathAsync(message); break;
                 case "get-ssh-public-key": _ = GetSshPublicKeyAsync(message); break;
                 case "sync-auth": _ = SyncAuthAsync(message); break;
@@ -375,8 +375,10 @@ public partial class MainWindow : Window
         if (_sessions.TryGetValue(id, out var session)) session.Write(Text(message, "data"));
     }
 
-    private async Task RemoteAutoConfirmAsync(JsonElement message)
+    private async Task RemoteAutoConfirmAsync(string serializedMessage)
     {
+        using var requestDocument = JsonDocument.Parse(serializedMessage);
+        var message = requestDocument.RootElement;
         var requestId = Text(message, "request_id");
         var id = Text(message, "id");
         var attempt = Number(message, "attempt", 0);
