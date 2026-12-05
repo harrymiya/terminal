@@ -2095,10 +2095,21 @@ public partial class MainWindow : Window
         }
     }
 
-    private static void WriteClipboardText(JsonElement message)
+    private void WriteClipboardText(JsonElement message)
     {
-        var text = Text(message, "text");
-        if (text.Length > 0) Clipboard.SetText(text, TextDataFormat.UnicodeText);
+        var requestId = Text(message, "request_id");
+        try
+        {
+            var text = Text(message, "text");
+            if (text.Length == 0) throw new InvalidDataException("没有可复制的选中文字。");
+            Clipboard.SetText(text, TextDataFormat.UnicodeText);
+            if (requestId.Length > 0) Send(new { type = "clipboard-write-result", request_id = requestId, success = true });
+        }
+        catch (Exception ex)
+        {
+            if (requestId.Length > 0) Send(new { type = "clipboard-write-result", request_id = requestId, success = false, message = ex.Message });
+            else Send(new { type = "notice", message = ex.Message });
+        }
     }
 
     private async Task<string> UploadImageBytesAsync(JsonObject host, byte[] bytes, string extension)

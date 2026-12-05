@@ -27,7 +27,10 @@ export class QuotaReader {
     const kind = quotaKind(session.task.agent.command);
     if (executable === undefined || kind === undefined) return undefined;
     const output = await sessionCoordinator.execInSession(session.task.id, this.remoteCommand(kind, executable), 30000);
-    if (output.timedOut || output.exitCode !== 0) return undefined;
+    if (output.timedOut || output.exitCode !== 0) {
+      console.warn(`Quota probe failed: kind=${kind}, timedOut=${output.timedOut}, exitCode=${output.exitCode}, stdoutChars=${output.stdout.length}, stderrChars=${output.stderr.length}`);
+      return undefined;
+    }
     if (kind === 'codex') {
       const lines: string[] = output.stdout.split(/\r?\n/);
       for (const line of lines) {
@@ -35,15 +38,26 @@ export class QuotaReader {
         if (start < 0) continue;
         try {
           const message = JSON.parse(line.substring(start)) as CodexRpcMessage;
-          if (message.id === 2 && message.result !== undefined) {
+          if (message.id === 2) {
+            if (message.result === undefined) {
+              console.warn(`Codex quota RPC returned without a result; responseFields=${Object.keys(message).join(',')}`);
+              continue;
+            }
             const envelope: CodexQuotaEnvelope = { result: message.result };
             const parsed = parseQuotaOutput(kind, JSON.stringify(envelope));
             if (parsed !== undefined) return parsed;
+            console.warn(`Codex quota response did not contain supported windows; resultFields=${Object.keys(message.result).join(',')}`);
           }
         } catch (_) {
           continue;
         }
       }
+      const responseIds: RegExpMatchArray | null = output.stdout.match(/"id"\s*:\s*(?:"[^"]+"|\d+)/g);
+      const stderrLower: string = output.stderr.toLowerCase();
+      const stderrHint: string = stderrLower.includes('not found') ? 'command-not-found' :
+        (stderrLower.includes('auth') || stderrLower.includes('login') ? 'authentication' :
+        (stderrLower.includes('error') ? 'remote-error' : (output.stderr.length > 0 ? 'other' : 'none')));
+      console.warn(`Codex quota response was not found; stdoutChars=${output.stdout.length}, responseIds=${responseIds?.join(',') ?? 'none'}, stderrHint=${stderrHint}`);
       return undefined;
     }
     return parseQuotaOutput(kind, output.stdout);
@@ -113,7 +127,8 @@ export class QuotaReader {
       const initialize: string = '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remote_dev_terminal_harmony","version":"1.0"}}}';
       const initialized: string = '{"method":"initialized","params":{}}';
       const request: string = '{"id":2,"method":"account/rateLimits/read","params":{}}';
-      command = `printf '%s\\n' ${shellQuote(initialize)} ${shellQuote(initialized)} ${shellQuote(request)} | ${invocation} app-server --listen stdio://`;
+      const flush: string = '{"id":3,"method":"account/read","params":{"refreshToken":false}}';
+      command = `{ printf '%s\\n' ${shellQuote(initialize)}; sleep 1; printf '%s\\n' ${shellQuote(initialized)} ${shellQuote(request)} ${shellQuote(flush)}; sleep 12; } | ${invocation} app-server --listen stdio://`;
     } else {
       command = `${invocation} -p "/usage" --output-format json`;
     }

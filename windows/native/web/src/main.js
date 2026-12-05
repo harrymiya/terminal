@@ -27,6 +27,11 @@ import {
   computeDraggedFloatingRect,
   defaultFloatingRect,
 } from './floating-layout.js';
+import {
+  rememberTerminalSelection,
+  resolveTerminalSelection,
+  terminalCtrlCAction,
+} from './terminal-selection.js';
 
 const $ = (id) => document.getElementById(id);
 const browserClient = window.chrome?.webview?.browser === true;
@@ -62,6 +67,7 @@ const floatingObservers = [];
 let activeFloatDragCleanup = null;
 const pendingMcp = new Map();
 const pendingRemoteAutoConfirm = new Map();
+const pendingTerminalCopies = new Map();
 const sessions = new Map();
 const MAX_SESSIONS = 20;
 const metricsByHost = new Map();
@@ -190,11 +196,35 @@ async function pollRemoteAutoConfirmEvents(session) {
   } catch {} finally { session.remoteEventsBusy = false; }
 }
 function copyTerminalSelection(session) {
-  if (!session?.term?.hasSelection()) return false;
-  const text = session.term.getSelection();
-  if (!text) return false;
-  post({ action: 'write-clipboard-text', text });
+  if (!session?.term) return false;
+  const liveText = session.term.hasSelection() ? session.term.getSelection() : '';
+  const text = resolveTerminalSelection(liveText, session.selectedText);
+  if (!text) {
+    showTerminalCopyFeedback(session, false, '没有可复制的选中文字。');
+    return false;
+  }
+  if (liveText) session.selectedText = rememberTerminalSelection(session.selectedText, liveText);
+  const requestId = makeId();
+  const timeout = setTimeout(() => {
+    pendingTerminalCopies.delete(requestId);
+    showTerminalCopyFeedback(session, false, '复制没有收到系统确认，请重试。', requestId);
+  }, 5000);
+  pendingTerminalCopies.set(requestId, { session, text, timeout });
+  post({ action: 'write-clipboard-text', request_id: requestId, text });
   return true;
+}
+function showTerminalCopyFeedback(session, success, message, token = makeId()) {
+  const button = session?.card?.querySelector('.copy-session');
+  if (!button) return;
+  button.dataset.copyFeedback = token;
+  button.textContent = success ? '✓' : '!';
+  button.title = message;
+  setTimeout(() => {
+    if (button.dataset.copyFeedback !== token) return;
+    button.textContent = '⧉';
+    button.title = '复制选中文字；按住 Shift 拖动可选择';
+    delete button.dataset.copyFeedback;
+  }, 1800);
 }
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
@@ -1039,7 +1069,9 @@ function renderSessions({ focus = true } = {}) {
     reconnect.disabled = s.connecting;
     reconnect.textContent = s.connecting ? '连接中…' : '重新连接';
     reconnect.addEventListener('click', () => connectSession(s));
-    card.querySelector('.terminal-close.copy-session').addEventListener('click', () => copyTerminalSelection(s));
+    const copyButton = card.querySelector('.terminal-close.copy-session');
+    copyButton.addEventListener('pointerdown', event => event.stopPropagation());
+    copyButton.addEventListener('click', () => copyTerminalSelection(s));
     card.querySelector('.terminal-close.close-session').addEventListener('click',()=>closeSession(s.id));
     card.querySelector('.terminal-close.rename-session').addEventListener('click',event=>{event.stopPropagation();renameSession(s);});
     card.querySelector('.terminal-close.rename-session').addEventListener('dblclick',event=>event.stopPropagation());
@@ -1087,6 +1119,12 @@ function renderSessions({ focus = true } = {}) {
     renderSessionQuota(s);
     if (!s.opened) { s.term.open(body); s.opened=true; }
     else if (s.term.element && s.term.element.parentElement!==body) body.append(s.term.element);
+    if (!s.selectionPointerAttached && s.term.element) {
+      s.term.element.addEventListener('pointerdown', event => {
+        if (!event.shiftKey) s.selectedText = '';
+      });
+      s.selectionPointerAttached = true;
+    }
     s.term.element.style.height='100%';
   }
   // Populate every row before measuring so all terminals see their final widths.
@@ -1486,6 +1524,8 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     tmuxPrompted: false,
     tmuxInstalling: false,
     outputProbe: '',
+    selectedText: '',
+    selectionPointerAttached: false,
     opened: false,
   };
   session.autoState = createAutoConfirmState();
@@ -1503,10 +1543,19 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     const key = String(event.key || '').toLowerCase();
     const copyShortcut = (event.ctrlKey || event.metaKey) && key === 'c';
     if (event.type !== 'keydown' || !copyShortcut) return true;
-    if (term.hasSelection()) copyTerminalSelection(session);
-    else if (!event.shiftKey) return true;
+    const liveText = term.hasSelection() ? term.getSelection() : '';
+    const action = terminalCtrlCAction({
+      liveSelection: liveText,
+      cachedSelection: session.selectedText,
+      shiftKey: event.shiftKey,
+    });
+    if (action === 'interrupt') return true;
+    if (action === 'copy') copyTerminalSelection(session);
     event.preventDefault();
     return false;
+  });
+  term.onSelectionChange(() => {
+    session.selectedText = rememberTerminalSelection(session.selectedText, term.getSelection());
   });
   session.term.onTitleChange((terminalTitle) => {
     const marker = 'RDT_TITLE:';
@@ -1827,6 +1876,15 @@ function handleNativeMessage(event) {
     if(!msg.success){clearSelectedImage();setImageStatus(msg.message||'剪贴板中没有可用图片。',true);return;}
     const raw=atob(msg.data),bytes=Uint8Array.from(raw,char=>char.charCodeAt(0));
     void selectImageFile(new File([bytes],'clipboard.png',{type:'image/png'}),'剪贴板图片');
+    return;
+  }
+  if (msg.type === 'clipboard-write-result') {
+    const pending = pendingTerminalCopies.get(msg.request_id);
+    if (!pending) return;
+    pendingTerminalCopies.delete(msg.request_id);
+    clearTimeout(pending.timeout);
+    if (msg.success && pending.session.selectedText === pending.text) pending.session.selectedText = '';
+    showTerminalCopyFeedback(pending.session, Boolean(msg.success), msg.success ? '已复制到系统剪贴板。' : `复制失败：${msg.message || '系统剪贴板不可用。'}`, msg.request_id);
     return;
   }
   if((msg.type==='image-uploaded'||msg.type==='file-uploaded')&&msg.id===imageTargetSession?.id){

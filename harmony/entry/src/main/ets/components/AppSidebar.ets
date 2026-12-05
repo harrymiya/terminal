@@ -1,6 +1,7 @@
 import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from './AgentMark';
+import { codexQuotaSummary, quotaKind } from '../settings/QuotaPolicy';
 
 export class AppSidebarCallbacks {
   onRouteSelected: (route: string) => void = (_route: string): void => {};
@@ -105,8 +106,16 @@ export struct AppSidebar {
               Button() {
                 Row({ space: 8 }) {
                   AgentMark({ icon: agent.icon, iconSize: 21 });
-                  Text(agent.name).fontSize(12).fontColor('#E1E9F4').maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                  Column({ space: 2 }) {
+                    Text(agent.name).fontSize(12).fontColor('#E1E9F4').maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    if (quotaKind(agent.command) === 'codex') {
+                      Text(this.agentQuotaSummary(agent)).fontSize(9).fontColor('#91A4C0').maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
                   if (this.selectedAgentId === agent.id) Text('●').fontSize(8).fontColor('#80DCC0');
                 }
                 .padding({ left: 9, right: 9, top: 8, bottom: 8 })
@@ -226,6 +235,14 @@ export struct AppSidebar {
   private activeAgents(): AgentPreset[] {
     const host: HostProfile | undefined = this.selectedHost();
     return host !== undefined && host.agents !== undefined && host.agents.length > 0 ? host.agents : this.agents;
+  }
+
+  private agentQuotaSummary(agent: AgentPreset): string {
+    const host: HostProfile | undefined = this.selectedHost();
+    const session: TerminalSessionState | undefined = this.sessions.find((item: TerminalSessionState): boolean =>
+      item.task.agent.command === agent.command && (host === undefined || item.task.host.id === host.id));
+    return codexQuotaSummary(agent.command, session?.quotaWindows ?? [], session?.connectionState === 'connected',
+      session?.quotaLoading ?? false) ?? '配额暂不可用';
   }
 
   private openDirectory(directory: ProjectDirectory): void {
