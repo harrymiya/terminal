@@ -1,7 +1,8 @@
 import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from './AgentMark';
-import { codexQuotaSummary, quotaKind } from '../settings/QuotaPolicy';
+import { CodexQuotaBatteries } from './CodexQuotaBatteries';
+import { quotaKind } from '../settings/QuotaPolicy';
 
 export class AppSidebarCallbacks {
   onRouteSelected: (route: string) => void = (_route: string): void => {};
@@ -110,8 +111,9 @@ export struct AppSidebar {
                     Text(agent.name).fontSize(12).fontColor('#E1E9F4').maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
                     if (quotaKind(agent.command) === 'codex') {
-                      Text(this.agentQuotaSummary(agent)).fontSize(9).fontColor('#91A4C0').maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis });
+                      CodexQuotaBatteries({ windows: this.agentQuotaSession(agent)?.quotaWindows ?? [],
+                        connected: this.agentQuotaSession(agent)?.connectionState === 'connected',
+                        loading: this.agentQuotaSession(agent)?.quotaLoading ?? false, compact: true });
                     }
                   }
                   .layoutWeight(1)
@@ -237,12 +239,10 @@ export struct AppSidebar {
     return host !== undefined && host.agents !== undefined && host.agents.length > 0 ? host.agents : this.agents;
   }
 
-  private agentQuotaSummary(agent: AgentPreset): string {
+  private agentQuotaSession(agent: AgentPreset): TerminalSessionState | undefined {
     const host: HostProfile | undefined = this.selectedHost();
-    const session: TerminalSessionState | undefined = this.sessions.find((item: TerminalSessionState): boolean =>
+    return this.sessions.find((item: TerminalSessionState): boolean =>
       item.task.agent.command === agent.command && (host === undefined || item.task.host.id === host.id));
-    return codexQuotaSummary(agent.command, session?.quotaWindows ?? [], session?.connectionState === 'connected',
-      session?.quotaLoading ?? false) ?? '配额暂不可用';
   }
 
   private openDirectory(directory: ProjectDirectory): void {

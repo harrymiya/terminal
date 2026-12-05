@@ -11,6 +11,25 @@ interface JsonAntigravityData { groups?: JsonAntigravityGroup[]; }
 interface JsonAntigravityCommand { data?: JsonAntigravityData; }
 interface JsonAntigravityEnvelope { command?: JsonAntigravityCommand; }
 
+export interface CodexQuotaLevels {
+  fiveHour?: number;
+  weekly?: number;
+}
+
+export function codexQuotaLevels(windows: QuotaWindow[]): CodexQuotaLevels {
+  const fiveHour: QuotaWindow | undefined = windows.find((item: QuotaWindow): boolean => item.minutes <= 300);
+  const weekly: QuotaWindow | undefined = windows.find((item: QuotaWindow): boolean => item.minutes >= 10000);
+  const levels: CodexQuotaLevels = {};
+  if (fiveHour !== undefined) levels.fiveHour = Math.max(0, Math.min(100, Math.round(fiveHour.remainingPercent)));
+  if (weekly !== undefined) levels.weekly = Math.max(0, Math.min(100, Math.round(weekly.remainingPercent)));
+  return levels;
+}
+
+export function quotaBatteryFillWidth(percent: number, trackWidth: number): number {
+  if (!Number.isFinite(percent) || !Number.isFinite(trackWidth) || trackWidth <= 0) return 0;
+  return Math.round(trackWidth * Math.max(0, Math.min(100, percent)) / 100);
+}
+
 function validWindow(minutes: number, remainingPercent: number, resetsAt?: number): QuotaWindow | undefined {
   if (!Number.isFinite(minutes) || minutes <= 0 || !Number.isFinite(remainingPercent)) return undefined;
   const window: QuotaWindow = { minutes, remainingPercent: Math.max(0, Math.min(100, Math.round(remainingPercent))) };
@@ -38,10 +57,9 @@ export function quotaKind(command: string): 'codex' | 'claude' | 'antigravity' |
 export function codexQuotaSummary(command: string, windows: QuotaWindow[], connected: boolean,
   loading: boolean): string | undefined {
   if (quotaKind(command) !== 'codex') return undefined;
-  const fiveHour: QuotaWindow | undefined = windows.find((item: QuotaWindow): boolean => item.minutes <= 300);
-  const weekly: QuotaWindow | undefined = windows.find((item: QuotaWindow): boolean => item.minutes >= 10000);
-  if (fiveHour !== undefined || weekly !== undefined) {
-    return `5 小时 ${fiveHour === undefined ? '—' : `${fiveHour.remainingPercent}%`} · 周 ${weekly === undefined ? '—' : `${weekly.remainingPercent}%`}`;
+  const levels: CodexQuotaLevels = codexQuotaLevels(windows);
+  if (levels.fiveHour !== undefined || levels.weekly !== undefined) {
+    return `5 小时 ${levels.fiveHour === undefined ? '—' : `${levels.fiveHour}%`} · 周 ${levels.weekly === undefined ? '—' : `${levels.weekly}%`}`;
   }
   if (!connected) return '配额：连接后读取';
   if (loading) return '配额：读取中…';

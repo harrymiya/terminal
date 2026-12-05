@@ -37,6 +37,7 @@ export default function sessionPolicyTest(): void {
       expect(command.indexOf('tmux has-session') >= 0).assertTrue();
       expect(command.indexOf('tmux new-session -d') >= 0).assertTrue();
       expect(command.indexOf('tmux attach-session') >= 0).assertTrue();
+      expect(command.indexOf('window-size largest') >= 0).assertTrue();
       expect(command.indexOf("'/srv/dev'\\''s project'") >= 0).assertTrue();
       expect(command.indexOf("';../../!'") < 0).assertTrue();
       expect(/[\r\n]$/.test(command)).assertFalse();
@@ -46,6 +47,7 @@ export default function sessionPolicyTest(): void {
       const command = buildSessionAttachCommand(task, true);
       expect(command.indexOf('tmux has-session') >= 0).assertTrue();
       expect(command.indexOf('tmux attach-session') >= 0).assertTrue();
+      expect(command.indexOf('window-size largest') >= 0).assertTrue();
       expect(command.indexOf('tmux new-session') < 0).assertTrue();
       expect(command.indexOf('agent') < 0).assertTrue();
       expect(/[\r\n]$/.test(command)).assertFalse();

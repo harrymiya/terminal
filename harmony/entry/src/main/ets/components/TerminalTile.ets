@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { TerminalCanvas, TerminalCanvasCallbacks } from '../terminal/TerminalCanvas';
+import { resizeViewportBuffer } from '../terminal/TerminalViewport';
 import { TerminalInputBar, TerminalInputCallbacks } from '../terminal/TerminalInputBar';
+import { CodexQuotaBatteries } from './CodexQuotaBatteries';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { SessionCoordinator } from '../session/SessionCoordinator';
 import { SystemShare } from '../files/SystemShare';
@@ -30,6 +32,7 @@ export struct TerminalTile {
   private readonly canvasCallbacks: TerminalCanvasCallbacks = new TerminalCanvasCallbacks();
   private readonly inputCallbacks: TerminalInputCallbacks = new TerminalInputCallbacks();
   private sendFeedbackTimer: number = -1;
+  private viewportResizeSequence: number = 0;
 
   aboutToAppear(): void {
     this.canvasCallbacks.onRequestInput = (): void => this.requestTerminalInput();
@@ -58,7 +61,13 @@ export struct TerminalTile {
 
   private canvasCallbacksForBuild(): TerminalCanvasCallbacks {
     this.canvasCallbacks.onViewportChange = (columns: number, rows: number): void => {
-      void this.coordinator.resize(this.session.task.id, columns, rows);
+      const sequence: number = ++this.viewportResizeSequence;
+      void this.coordinator.resize(this.session.task.id, columns, rows).then((): void => {
+        this.syncVisibleViewport(sequence, columns, rows);
+      }).catch((error: Object): void => {
+        this.syncVisibleViewport(sequence, columns, rows);
+        console.error(`Terminal viewport resize failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
     };
     this.canvasCallbacks.onInputConsumed = (): void => {
       this.imeCtrlArmed = false;
@@ -131,8 +140,14 @@ export struct TerminalTile {
         .border({ width: 1, color: '#293952', radius: 4 });
 
       if (this.session.quotaWindows.length > 0 || quotaKind(this.session.task.agent.command) === 'codex') {
-        Text(this.quotaSummary()).fontSize(9).fontColor('#91A4C0').maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
+        if (quotaKind(this.session.task.agent.command) === 'codex') {
+          CodexQuotaBatteries({ windows: this.session.quotaWindows,
+            connected: this.session.connectionState === 'connected', loading: this.session.quotaLoading,
+            compact: this.compact });
+        } else {
+          Text(this.quotaSummary()).fontSize(9).fontColor('#91A4C0').maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
+        }
       }
       if (this.quickKeysVisible || this.clipboardNotice.length > 0) {
         TerminalInputBar({ buffer: this.session.buffer, selectionText: this.selectionText,
@@ -246,6 +261,12 @@ export struct TerminalTile {
       const reset: string = window.resetsAt === undefined ? '' : ` · 重置 ${formatReset(window.resetsAt)}`;
       return `${name} 剩余 ${window.remainingPercent}%${reset}`;
     }).join('　');
+  }
+
+  private syncVisibleViewport(sequence: number, columns: number, rows: number): void {
+    if (sequence !== this.viewportResizeSequence) return;
+    this.session.snapshot = resizeViewportBuffer(this.session.buffer, columns, rows);
+    this.session.notifyChanged();
   }
 
   private async shareSelection(): Promise<void> {

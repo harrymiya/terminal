@@ -1,7 +1,8 @@
 import { AgentPreset, HostProfile, ProjectDirectory } from '../model/Models';
 import { TerminalSessionState } from '../session/TerminalSessionState';
 import { AgentMark } from '../components/AgentMark';
-import { codexQuotaSummary, quotaKind } from '../settings/QuotaPolicy';
+import { CodexQuotaBatteries } from '../components/CodexQuotaBatteries';
+import { quotaKind } from '../settings/QuotaPolicy';
 
 export class HomePageCallbacks {
   onOpenWorkspace: () => void = (): void => {};
@@ -213,9 +214,10 @@ export struct HomePage {
                     Text(agent.name).fontSize(13).fontColor(this.selectedAgentId === agent.id ? '#EAF2FA' : '#ABB6C7')
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
                   }
-                  if (this.agentQuotaSummary(agent).length > 0) {
-                    Text(this.agentQuotaSummary(agent)).fontSize(9).fontColor('#80DCC0').maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
+                  if (quotaKind(agent.command) === 'codex') {
+                    CodexQuotaBatteries({ windows: this.agentQuotaSession(agent)?.quotaWindows ?? [],
+                      connected: this.agentQuotaSession(agent)?.connectionState === 'connected',
+                      loading: this.agentQuotaSession(agent)?.quotaLoading ?? false, compact: true });
                   }
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -323,14 +325,11 @@ export struct HomePage {
     return host !== undefined && host.agents !== undefined && host.agents.length > 0 ? host.agents : this.agents;
   }
 
-  private agentQuotaSummary(agent: AgentPreset): string {
-    if (quotaKind(agent.command) !== 'codex') return '';
-    const session: TerminalSessionState | undefined = this.sessions.find((item: TerminalSessionState): boolean =>
+  private agentQuotaSession(agent: AgentPreset): TerminalSessionState | undefined {
+    if (quotaKind(agent.command) !== 'codex') return undefined;
+    return this.sessions.find((item: TerminalSessionState): boolean =>
       item.task.agent.command === agent.command && item.task.host.id === this.selectedHostId) ??
       this.sessions.find((item: TerminalSessionState): boolean => item.task.agent.command === agent.command);
-    if (session === undefined) return '配额：连接后读取';
-    return codexQuotaSummary(agent.command, session.quotaWindows, session.connectionState === 'connected',
-      session.quotaLoading) ?? '配额暂不可用';
   }
 
   private addDirectory(): void {

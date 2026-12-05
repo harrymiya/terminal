@@ -1,12 +1,13 @@
 import { describe, expect, it } from '@ohos/hypium';
-import { measureTerminalViewport } from '../../../main/ets/terminal/TerminalViewport';
+import { measureTerminalViewport, resizeViewportBuffer } from '../../../main/ets/terminal/TerminalViewport';
 import { PadPanePlacement, nextPadPaneLayout, padPanePlacement, padPaneTracks } from '../../../main/ets/session/PadPaneLayout';
 import { TerminalBuffer } from '../../../main/ets/terminal/TerminalBuffer';
 import { committedTerminalEdit, terminalVisibleRowRange } from '../../../main/ets/terminal/TerminalRenderPolicy';
 import { returnRouteAfterSettings } from '../../../main/ets/session/SessionPolicy';
-import { codexQuotaSummary } from '../../../main/ets/settings/QuotaPolicy';
+import { CodexQuotaLevels, codexQuotaLevels, codexQuotaSummary, quotaBatteryFillWidth } from '../../../main/ets/settings/QuotaPolicy';
 import { TerminalSessionState } from '../../../main/ets/session/TerminalSessionState';
 import { QuotaWindow, TerminalTask } from '../../../main/ets/model/Models';
+import { TerminalSnapshot } from '../../../main/ets/terminal/TerminalTypes';
 
 export default function terminalViewportTest() {
   describe('terminal viewport and pad pane layout', () => {
@@ -15,6 +16,15 @@ export default function terminalViewportTest() {
       expect(viewport.cellWidth).assertEqual(10);
       expect(viewport.columns).assertEqual(80);
       expect(viewport.rows).assertEqual(44);
+    });
+
+    it('resizes the visible terminal buffer to the measured fullscreen viewport', 0, () => {
+      const buffer = new TerminalBuffer(80, 32);
+      const visibleSnapshot: TerminalSnapshot = resizeViewportBuffer(buffer, 145, 45);
+      expect(visibleSnapshot.columns).assertEqual(145);
+      expect(visibleSnapshot.rows).assertEqual(45);
+      expect(buffer.snapshot().columns).assertEqual(145);
+      expect(buffer.snapshot().rows).assertEqual(45);
     });
 
     it('cycles vertical, horizontal, and grid pane layouts', 0, () => {
@@ -96,6 +106,13 @@ export default function terminalViewportTest() {
         { minutes: 10080, remainingPercent: 62 }
       ];
       expect(codexQuotaSummary('codex', windows, true, false)).assertEqual('5 小时 45% · 周 62%');
+      const levels: CodexQuotaLevels = codexQuotaLevels(windows);
+      expect(levels.fiveHour).assertEqual(45);
+      expect(levels.weekly).assertEqual(62);
+      expect(codexQuotaLevels([{ minutes: 300, remainingPercent: 0 }]).fiveHour).assertEqual(0);
+      expect(quotaBatteryFillWidth(50, 16)).assertEqual(8);
+      expect(quotaBatteryFillWidth(150, 16)).assertEqual(16);
+      expect(quotaBatteryFillWidth(-10, 16)).assertEqual(0);
       expect(returnRouteAfterSettings('pad')).assertEqual('terminal');
       expect(returnRouteAfterSettings('phone')).assertEqual('home');
     });
