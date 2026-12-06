@@ -5831,16 +5831,6 @@ private fun SessionTab(
     val transition = rememberInfiniteTransition(label = "activity")
     val pulse by transition.animateFloat(0.35f, 1f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "pulse")
     val color = when { session.needsAction -> Coral; selected -> Mint; session.unread -> Blue; else -> statusTint(session.status) }
-    val deadline = session.autoEnterDeadline
-    var remainingSeconds by remember(session, deadline) { mutableIntStateOf(0) }
-    LaunchedEffect(deadline) {
-        while (deadline != null) {
-            val remaining = deadline - android.os.SystemClock.elapsedRealtime()
-            if (remaining <= 0) { remainingSeconds = 0; break }
-            remainingSeconds = ((remaining + 999) / 1000).toInt()
-            kotlinx.coroutines.delay((remaining - (remainingSeconds - 1) * 1000L).coerceAtLeast(1))
-        }
-    }
     Surface(
         onClick = onClick,
         color = if (selected) PanelRaised else Panel,
@@ -5850,11 +5840,6 @@ private fun SessionTab(
     ) {
         Row(Modifier.padding(start = 10.dp, end = 5.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(7.dp).alpha(if (session.isStreaming) pulse else 1f).background(color, CircleShape))
-            val supportsQuota = quotaExecutable(session.task.agent.command) != null
-            if (remainingSeconds > 0) {
-                Text(remainingSeconds.toString(), color = color, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-            }
-            if (supportsQuota) HourlyQuotaLabel(session.quota, compact = true)
             AgentMark(session.task.agent.icon, 14.dp)
             Text(
                 sessionDisplayLabel(session.task),
