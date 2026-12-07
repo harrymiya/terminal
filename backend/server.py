@@ -1614,8 +1614,12 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                     request = json.loads(self.rfile.read(length))
                     items = request.get("workspaces")
                     base_revision = request.get("base_revision")
-                    order_changed = request.get("order_changed", False)
-                    if not isinstance(order_changed, bool):
+                    # Older clients do not send this field. Preserve the
+                    # original order-diff merge behavior for those requests;
+                    # only explicit false means the client is not changing
+                    # the order.
+                    order_changed = request.get("order_changed")
+                    if order_changed is not None and not isinstance(order_changed, bool):
                         raise ValueError()
                     if base_revision is not None and (not isinstance(base_revision, int) or isinstance(base_revision, bool) or base_revision < 0):
                         raise ValueError()

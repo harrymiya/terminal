@@ -888,6 +888,19 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([item["name"] for item in rev10["workspaces"]], ["Gamma", "Delta", "Beta", "Epsilon"])
 
+        # Older clients omit order_changed. Their reordered full list must
+        # still be recognized as an explicit order change.
+        legacy_order = [rev10["workspaces"][3], rev10["workspaces"][1],
+                        rev10["workspaces"][0], rev10["workspaces"][2]]
+        status, rev11 = self.request("PUT", endpoint, {
+            "workspaces": legacy_order,
+            "base_revision": rev10["revision"],
+        })
+        self.assertEqual(status, 200)
+        expected = ["Epsilon", "Delta", "Gamma", "Beta"]
+        self.assertEqual([item["name"] for item in rev11["workspaces"]], expected)
+        self.assertEqual([item["name"] for item in self.request("GET", endpoint)[1]["workspaces"]], expected)
+
 
 if __name__ == "__main__":
     unittest.main()
