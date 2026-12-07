@@ -327,13 +327,13 @@ TOOLS = [
     },
     {
         "name": "focus_terminal",
-        "description": "聚焦指定终端（标签模式下切到对应标签，平铺模式下聚焦对应卡片），支持 session_id、session_index、instance_code（如 A1）或 query。",
+        "description": "聚焦指定终端（标签模式下切到对应标签，平铺模式下聚焦对应卡片），支持 session_id、session_index、instance_code（开发者字母+工作区序号，如 A2）或 query。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": {"type": "string"},
                 "session_index": {"type": "integer"},
-                "instance_code": {"type": "string", "description": "分组序号，如 A1、B2"},
+                "instance_code": {"type": "string", "description": "开发者字母加工作区序号，如 A2"},
                 "group_index": {"type": "integer", "description": "开发者分组内 1-based 序号"},
                 "agent_name": {"type": "string"},
                 "query": {"type": "string", "description": "实例序号、标签、名称或工作区名"},
@@ -687,6 +687,45 @@ def _session_workspace_label(item, agent=None):
     return f"{base_name} · {workspace_name}" if base_name else workspace_name
 
 
+def _session_host_profile(app, session):
+    session_host = session.get("host") or {}
+    profiles = (getattr(app, "data", {}) or {}).get("hosts", [])
+    return next((host for host in profiles if host.get("id") == session_host.get("id")), session_host)
+
+
+def _configured_developer_index(app, session):
+    host = _session_host_profile(app, session)
+    host_agents = getattr(app, "host_agents", None)
+    agents = host_agents(host) if callable(host_agents) else host.get("agents") or (getattr(app, "data", {}) or {}).get("agents", [])
+    item = session.get("item") or {}
+    agent = session.get("agent") or {}
+    agent_id = agent.get("id") or item.get("agent_id")
+    if agent_id:
+        index = next((i for i, candidate in enumerate(agents) if candidate.get("id") == agent_id), -1)
+        if index >= 0:
+            return index
+    command = agent.get("command") or item.get("agent_command")
+    name = agent.get("name") or item.get("agent_name")
+    index = next((i for i, candidate in enumerate(agents)
+                  if candidate.get("command") == command and candidate.get("name") == name), -1)
+    if index >= 0:
+        return index
+    return next((i for i, candidate in enumerate(agents) if candidate.get("command") == command), -1)
+
+
+def _configured_workspace_index(app, session):
+    host = _session_host_profile(app, session)
+    item = session.get("item") or {}
+    directories = host.get("directories", [])
+    directory_id = item.get("directory_id")
+    if directory_id:
+        index = next((i for i, directory in enumerate(directories) if directory.get("id") == directory_id), -1)
+        if index >= 0:
+            return index
+    path = item.get("directory_path")
+    return next((i for i, directory in enumerate(directories) if directory.get("path") == path), -1)
+
+
 def _compute_session_annotations(app):
     annotations = {}
     sessions = getattr(app, "sessions", []) or []
@@ -694,18 +733,13 @@ def _compute_session_annotations(app):
     for s in sessions:
         host = s.get("host") or {}
         by_host.setdefault(host.get("id", ""), []).append(s)
-    current_host = app.current_host() if hasattr(app, "current_host") else None
-    current_host_id = (current_host or {}).get("id", "")
-    tiled = bool(getattr(app, "tiled", False))
     for host_id, host_sessions in by_host.items():
-        is_current = bool(current_host and host_id == current_host_id)
-        if is_current and tiled:
-            visible = [s for s in host_sessions if s.get("minimized_button") is not None]
-        else:
-            visible = [s for s in host_sessions if s.get("floating_window") is None and s.get("minimized_button") is None]
-        target_list = visible or host_sessions
+        target_list = list(host_sessions)
         by_agent = {}
         agent_keys = {}
+        agent_indexes = {}
+        workspace_indexes = {}
+        fallback_orders = {}
         for s in target_list:
             item = s.get("item") or {}
             agent = s.get("agent") or {}
@@ -714,13 +748,28 @@ def _compute_session_annotations(app):
             key = (dev_name, dev_cmd) if (dev_name or dev_cmd) else ("session", id(s))
             agent_keys[id(s)] = key
             by_agent.setdefault(key, []).append(s)
-        group_codes = {}
-        order = 0
+            agent_indexes[key] = _configured_developer_index(app, s)
+            workspace_indexes[id(s)] = _configured_workspace_index(app, s)
+            if key not in fallback_orders:
+                fallback_orders[key] = len(fallback_orders)
+        host = _session_host_profile(app, target_list[0]) if target_list else {}
+        host_agents = getattr(app, "host_agents", None)
+        agents = host_agents(host) if callable(host_agents) else host.get("agents") or (getattr(app, "data", {}) or {}).get("agents", [])
+        directories = host.get("directories", [])
+        agent_count, workspace_count = len(agents), len(directories)
+        original_order = {id(s): index for index, s in enumerate(target_list)}
+        target_list.sort(key=lambda s: (
+            agent_indexes[agent_keys[id(s)]] if agent_indexes[agent_keys[id(s)]] >= 0
+            else agent_count + fallback_orders[agent_keys[id(s)]],
+            workspace_indexes[id(s)] if workspace_indexes[id(s)] >= 0 else workspace_count + original_order[id(s)],
+        ))
+        by_agent = {}
         for s in target_list:
-            key = agent_keys[id(s)]
-            if key not in group_codes:
-                group_codes[key] = _developer_group_code(order)
-                order += 1
+            by_agent.setdefault(agent_keys[id(s)], []).append(s)
+        group_codes = {}
+        for key, index in agent_indexes.items():
+            order = index if index >= 0 else agent_count + fallback_orders[key]
+            group_codes[key] = _developer_group_code(order)
         for s in target_list:
             item = s.get("item") or {}
             agent = s.get("agent") or {}
@@ -730,9 +779,12 @@ def _compute_session_annotations(app):
             dev_idx = group.index(s) + 1
             dev_name = str(agent.get("name") or item.get("agent_name") or agent.get("command") or item.get("agent_command") or "开发者")
             code = group_codes.get(key, "")
-            inst_code = f"{code}{dev_idx}" if grouped else code
+            workspace_index = workspace_indexes[id(s)]
+            inst_code = f"{code}{workspace_index + 1}" if workspace_index >= 0 else (f"{code}{dev_idx}" if grouped else code)
             base_single = item.get("display_name") or _session_workspace_label(item, agent)
-            inst_label = f"{inst_code}.{_session_workspace_label(item, agent)}" if grouped else (f"{code}. {base_single}" if code else base_single)
+            inst_label = (f"{inst_code}. {_session_workspace_label(item, agent)}" if workspace_index >= 0
+                          else f"{inst_code}.{_session_workspace_label(item, agent)}" if grouped
+                          else f"{code}. {base_single}" if code else base_single)
             annotations[id(s)] = {
                 "grouped": grouped,
                 "developer_group": dev_name,
@@ -740,6 +792,8 @@ def _compute_session_annotations(app):
                 "group_code": code,
                 "group_index": dev_idx if grouped else None,
                 "developer_index": dev_idx,
+                "developer_order_index": agent_indexes[key],
+                "workspace_index": workspace_index if workspace_index >= 0 else None,
                 "instance_code": inst_code,
                 "instance_label": inst_label,
             }
@@ -901,6 +955,8 @@ def _serialize_session(app, idx, s, annotations=None):
         "group_code": meta.get("group_code", ""),
         "group_index": meta.get("group_index"),
         "developer_index": meta.get("developer_index"),
+        "developer_order_index": meta.get("developer_order_index"),
+        "workspace_index": meta.get("workspace_index"),
         "host_id": host.get("id", ""),
         "host_name": host.get("name", ""),
         "directory_name": item.get("directory_name", ""),

@@ -159,6 +159,15 @@ def format_single_instance_label(item, agent=None, group_code=""):
     return f"{group_code}. {title}" if group_code else title
 
 
+def format_workspace_instance_label(item, agent=None, group_code="", workspace_number=None):
+    try:
+        number = int(workspace_number)
+    except (TypeError, ValueError):
+        number = 0
+    code = f"{group_code}{number}" if number > 0 else ""
+    return f"{code}. {session_workspace_label(item, agent)}" if code else format_single_instance_label(item, agent, group_code)
+
+
 def operation_log_session_name(entry):
     """Hide duplicate formatted suffixes left by older title sync behavior."""
     name = str(entry.get("session_name") or "").strip()
@@ -2596,8 +2605,13 @@ class App(Gtk.Window):
         active_terminal = self.tabs.get_nth_page(current_page) if current_page >= 0 else None
         if active_terminal is None and getattr(self, "active_terminal", None) in [s["terminal"] for s in docked]:
             active_terminal = self.active_terminal
+        docked = list(docked)
+        original_order = {id(session): index for index, session in enumerate(docked)}
         sessions_by_agent = {}
         agent_keys = {}
+        agent_indexes = {}
+        fallback_orders = {}
+        workspace_indexes = {}
         for session in docked:
             item = session.get("item") or {}
             agent = session.get("agent") or {}
@@ -2605,15 +2619,28 @@ class App(Gtk.Window):
             developer_command = agent.get("command") or item.get("agent_command") or ""
             key = (str(developer_name), str(developer_command)) if developer_name or developer_command else ("session", id(session))
             agent_keys[id(session)] = key
-            sessions_by_agent.setdefault(key, []).append(session)
+            developer_index = self.session_developer_index(session)
+            agent_indexes[key] = developer_index
+            workspace_indexes[id(session)] = self.session_workspace_index(session)
+            if key not in fallback_orders:
+                fallback_orders[key] = len(fallback_orders)
+        agent_count = len(self.host_agents(current_host)) if current_host else 0
+        workspace_count = len((current_host or {}).get("directories", []))
+        docked.sort(key=lambda session: (
+            agent_indexes[agent_keys[id(session)]] if agent_indexes[agent_keys[id(session)]] >= 0
+            else agent_count + fallback_orders[agent_keys[id(session)]],
+            workspace_indexes[id(session)] if workspace_indexes[id(session)] >= 0
+            else workspace_count + original_order[id(session)],
+            original_order[id(session)],
+        ))
+        sessions_by_agent = {}
+        for session in docked:
+            sessions_by_agent.setdefault(agent_keys[id(session)], []).append(session)
         grouped_rows = {}
         group_codes = {}
-        group_order = 0
-        for session in docked:
-            key = agent_keys[id(session)]
-            if key not in group_codes:
-                group_codes[key] = developer_group_code(group_order)
-                group_order += 1
+        for key, index in agent_indexes.items():
+            order = index if index >= 0 else agent_count + fallback_orders[key]
+            group_codes[key] = developer_group_code(order)
 
         for session in docked:
             terminal = session["terminal"]
@@ -2644,10 +2671,18 @@ class App(Gtk.Window):
                     self.instances_list.pack_start(group, False, False, 0)
                     grouped_rows[key] = target_rows
                 group_index = developer_sessions.index(session) + 1
-                display_name = format_grouped_instance_label(item, agent, group_index, group_code)
+                workspace_index = workspace_indexes[id(session)]
+                if workspace_index >= 0:
+                    display_name = format_workspace_instance_label(item, agent, group_code, workspace_index + 1)
+                else:
+                    display_name = format_grouped_instance_label(item, agent, group_index, group_code)
             else:
                 target_rows = self.instances_list
-                display_name = format_single_instance_label(item, agent, group_code)
+                workspace_index = workspace_indexes[id(session)]
+                if workspace_index >= 0:
+                    display_name = format_workspace_instance_label(item, agent, group_code, workspace_index + 1)
+                else:
+                    display_name = format_single_instance_label(item, agent, group_code)
             row = Gtk.Box(spacing=0 if grouped else 4)
             row.set_hexpand(True)
             if grouped:
@@ -3510,6 +3545,35 @@ class App(Gtk.Window):
             host["agents"] = [dict(agent) for agent in self.data.get("agents", DEFAULT_AGENTS)]
         return host["agents"]
 
+    def session_developer_index(self, session):
+        session_host = session.get("host") or {}
+        host = next((item for item in self.data.get("hosts", []) if item.get("id") == session_host.get("id")), session_host)
+        agents = self.host_agents(host)
+        agent = session.get("agent") or {}
+        agent_id = agent.get("id")
+        if agent_id:
+            index = next((i for i, item in enumerate(agents) if item.get("id") == agent_id), -1)
+            if index >= 0:
+                return index
+        index = next((i for i, item in enumerate(agents)
+                      if item.get("command") == agent.get("command") and item.get("name") == agent.get("name")), -1)
+        if index >= 0:
+            return index
+        return next((i for i, item in enumerate(agents) if item.get("command") == agent.get("command")), -1)
+
+    def session_workspace_index(self, session):
+        session_host = session.get("host") or {}
+        host = next((item for item in self.data.get("hosts", []) if item.get("id") == session_host.get("id")), session_host)
+        item = session.get("item") or {}
+        directories = host.get("directories", [])
+        directory_id = item.get("directory_id")
+        if directory_id:
+            index = next((i for i, directory in enumerate(directories) if directory.get("id") == directory_id), -1)
+            if index >= 0:
+                return index
+        return next((i for i, directory in enumerate(directories)
+                     if directory.get("path") == item.get("directory_path")), -1)
+
     def agent_sync_identity(self, host):
         account = str(self.data.get("sync_username", "")).strip().casefold()
         return f"{account}:{sync_host_key(host)}"
@@ -3654,14 +3718,15 @@ class App(Gtk.Window):
             icon = agent_icon_widget(item.get("icon"))
             if icon is not None:
                 content.pack_start(icon, False, False, 0)
-            name = Gtk.Label(label=item["name"], valign=Gtk.Align.CENTER)
+            display_name = f"{developer_group_code(index)}. {item['name']}"
+            name = Gtk.Label(label=display_name, valign=Gtk.Align.CENTER)
             self.fit_sidebar_label(name)
             content.pack_start(name, True, True, 0)
             if quota_agent(item["command"])[0]:
                 quota, row.update_developer_quota = make_developer_quota_indicator()
                 content.pack_end(quota, False, False, 0)
             button.add(content)
-            button.get_accessible().set_name(item["name"])
+            button.get_accessible().set_name(display_name)
             button.set_hexpand(True)
             if index == active_index:
                 button.get_style_context().add_class("agent-selected")
@@ -3940,12 +4005,13 @@ class App(Gtk.Window):
             button = Gtk.Button()
             content = Gtk.Box(spacing=6)
             icon = Gtk.Image.new_from_icon_name("folder-symbolic", Gtk.IconSize.MENU)
-            label = Gtk.Label(label=item["name"])
+            display_name = f"{index + 1}. {item['name']}"
+            label = Gtk.Label(label=display_name)
             self.fit_sidebar_label(label)
             content.pack_start(icon, False, False, 0)
             content.pack_start(label, True, True, 0)
             button.add(content)
-            button.get_accessible().set_name(item["name"])
+            button.get_accessible().set_name(display_name)
             button.set_hexpand(True)
             button.set_tooltip_text(item["path"] + "\n点击使用当前开发者打开")
             button.get_style_context().add_class("project-button")
