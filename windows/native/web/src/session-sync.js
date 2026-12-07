@@ -61,6 +61,14 @@ export function formatGroupedInstanceLabel(session, groupIndex, groupCode = '') 
   return `${groupCode}${groupIndex}.${sessionWorkspaceLabel(session)}`;
 }
 
+export function formatWorkspaceInstanceLabel(session, groupCode = '', workspaceNumber = null) {
+  const number = Number(workspaceNumber);
+  const suffix = Number.isInteger(number) && number > 0 ? String(number) : '';
+  const code = `${groupCode}${suffix}`;
+  const label = sessionWorkspaceLabel(session);
+  return code ? `${code}. ${label}` : label;
+}
+
 export function groupSessionsByDeveloper(sessions) {
   const groups = new Map();
   for (const session of sessions) {
@@ -74,21 +82,37 @@ export function groupSessionsByDeveloper(sessions) {
   return [...groups].map(([key, groupedSessions]) => ({ key, sessions: groupedSessions }));
 }
 
-export function annotateSessionGroups(sessions) {
+export function annotateSessionGroups(sessions, {
+  developerIndexForSession,
+  workspaceIndexForSession,
+} = {}) {
   const annotations = new Map();
   let groupOrder = 0;
   for (const group of groupSessionsByDeveloper(sessions)) {
     const grouped = group.sessions.length >= 2;
     const developerGroup = String(group.sessions[0]?.agent?.name || group.sessions[0]?.agent?.command || '开发者');
-    const groupCode = developerGroupCode(groupOrder++);
+    const configuredDeveloperIndex = Number(developerIndexForSession?.(group.sessions[0]));
+    const developerOrderIndex = Number.isInteger(configuredDeveloperIndex) && configuredDeveloperIndex >= 0
+      ? configuredDeveloperIndex
+      : groupOrder;
+    const groupCode = developerGroupCode(developerOrderIndex);
+    groupOrder += 1;
     const developerHeading = formatDeveloperGroupHeading(developerGroup, groupCode);
     group.sessions.forEach((session, idx) => {
       const developerIndex = idx + 1;
       const groupIndex = grouped ? developerIndex : null;
-      const instanceCode = grouped ? `${groupCode}${developerIndex}` : groupCode;
-      const instanceLabel = grouped
-        ? formatGroupedInstanceLabel(session, developerIndex, groupCode)
-        : formatSingleInstanceLabel(session, groupCode);
+      const configuredWorkspaceIndex = Number(workspaceIndexForSession?.(session));
+      const workspaceIndex = Number.isInteger(configuredWorkspaceIndex) && configuredWorkspaceIndex >= 0
+        ? configuredWorkspaceIndex
+        : null;
+      const instanceCode = workspaceIndex !== null
+        ? `${groupCode}${workspaceIndex + 1}`
+        : grouped ? `${groupCode}${developerIndex}` : groupCode;
+      const instanceLabel = workspaceIndex !== null
+        ? formatWorkspaceInstanceLabel(session, groupCode, workspaceIndex + 1)
+        : grouped
+          ? formatGroupedInstanceLabel(session, developerIndex, groupCode)
+          : formatSingleInstanceLabel(session, groupCode);
       const key = session?.id || session;
       annotations.set(key, {
         grouped,
@@ -96,7 +120,9 @@ export function annotateSessionGroups(sessions) {
         developerHeading,
         groupCode,
         developerIndex,
+        developerOrderIndex,
         groupIndex,
+        workspaceIndex,
         instanceCode,
         instanceLabel,
       });

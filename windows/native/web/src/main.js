@@ -719,13 +719,35 @@ function sessionAgentIcon(session) {
     agents.find(agent => agent.command === session.agent.command && agent.name === session.agent.name);
   return agentIcon(preset?.icon ?? session.agent.icon);
 }
+function configuredDeveloperIndex(session) {
+  const host = allHosts().find(item => item.id === session?.host?.id) ?? session?.host;
+  if (!host) return -1;
+  const agents = agentsForHost(host);
+  if (session.agent?.id) {
+    const byId = agents.findIndex(agent => agent.id && agent.id === session.agent.id);
+    if (byId >= 0) return byId;
+  }
+  const exact = agents.findIndex(agent => agent.command === session.agent?.command && agent.name === session.agent?.name);
+  if (exact >= 0) return exact;
+  return agents.findIndex(agent => agent.command === session.agent?.command);
+}
+function configuredWorkspaceIndex(session) {
+  const host = allHosts().find(item => item.id === session?.host?.id) ?? session?.host;
+  const workspaces = host?.directories || [];
+  if (session.workspace?.id) {
+    const byId = workspaces.findIndex(workspace => workspace.id && workspace.id === session.workspace.id);
+    if (byId >= 0) return byId;
+  }
+  return workspaces.findIndex(workspace => workspace.path === session.workspace?.path);
+}
 function renderAgents() {
   const host=currentHost(), list=agentsForHost(host);
   agentList.replaceChildren();
   list.forEach((agent,index)=>{
     const row=document.createElement('div');row.className='flat-list-row';
     const button=document.createElement('button');button.type='button';button.className=`flat-list-button${index===(host?.selected_agent||0)?' selected':''}`;
-    const name=document.createElement('span');name.className='flat-list-name';name.textContent=agent.name||agent.command;
+    const name=document.createElement('span');name.className='flat-list-name';
+    name.textContent=`${developerGroupCode(index)}. ${agent.name||agent.command}`;
     const label = document.createElement('span');
     label.className = 'agent-label';
     const icon = agentIcon(agent.icon);
@@ -808,7 +830,8 @@ function renderWorkspaces() {
       });
     }
     const open=document.createElement('button'); open.className='workspace-button';
-    open.innerHTML=`<span class="workspace-icon" aria-hidden="true">📁</span><span class="workspace-name">${escapeHtml(workspace.name || workspace.path)}</span>`;
+    open.innerHTML=`<span class="workspace-icon" aria-hidden="true">📁</span><span class="workspace-name"></span>`;
+    open.querySelector('.workspace-name').textContent=`${index + 1}. ${workspace.name || workspace.path}`;
     open.title=workspace.path || ''; open.addEventListener('click',()=>openSession(index)); row.append(open);
     const actions=document.createElement('span'); actions.className='workspace-edit';
     const grip=document.createElement('span'); grip.className='workspace-drag-handle'; grip.textContent='⋮⋮'; grip.title='拖动调整工作区排序'; grip.setAttribute('aria-hidden','true');
@@ -1241,7 +1264,10 @@ function renderInstances() {
     }
     const name = document.createElement('span');
     name.className = 'flat-list-name';
-    name.textContent = grouped ? formatGroupedInstanceLabel(session, groupIndex, groupCode) : formatSingleInstanceLabel(session, groupCode);
+    const metadata = annotations.get(session.id) || {};
+    name.textContent = metadata.instanceLabel || (grouped
+      ? formatGroupedInstanceLabel(session, groupIndex, groupCode)
+      : formatSingleInstanceLabel(session, groupCode));
     label.append(name);
     button.append(outline, label);
     session.instanceButton = button;
@@ -1272,11 +1298,23 @@ function renderInstances() {
     row.append(button, actions);
     container.append(row);
   };
-  let groupOrder = 0;
-  for (const group of groupSessionsByDeveloper(items)) {
-    const groupCode = developerGroupCode(groupOrder++);
+  const annotations = computeSessionAnnotations();
+  const groups = groupSessionsByDeveloper(items).map((group, index) => ({ group, index,
+    developerIndex: configuredDeveloperIndex(group.sessions[0])
+  })).sort((left, right) => {
+    if (left.developerIndex >= 0 && right.developerIndex >= 0) return left.developerIndex - right.developerIndex;
+    if (left.developerIndex >= 0) return -1;
+    if (right.developerIndex >= 0) return 1;
+    return left.index - right.index;
+  });
+  for (const { group, index: fallbackOrder } of groups) {
+    const firstSession = group.sessions[0];
+    const metadata = annotations.get(firstSession.id) || {};
+    const groupCode = metadata.groupCode || developerGroupCode(configuredDeveloperIndex(firstSession) >= 0
+      ? configuredDeveloperIndex(firstSession)
+      : fallbackOrder);
     if (group.sessions.length < 2) {
-      renderInstanceRow(group.sessions[0], root, false, 1, groupCode);
+      renderInstanceRow(firstSession, root, false, 1, groupCode);
       continue;
     }
     const groupRoot = document.createElement('div');
@@ -2103,13 +2141,11 @@ function computeSessionAnnotations() {
     list.push(session);
     byHost.set(hostId, list);
   }
-  const active = currentHost();
-  for (const [hostId, hostSessions] of byHost.entries()) {
-    const isCurrent = active && hostId === active.id;
-    const visible = hostSessions.filter((session) =>
-      isCurrent ? (viewMode === 'grid' ? session.minimized : !session.floating) : !session.floating,
-    );
-    for (const [key, value] of annotateSessionGroups(visible.length ? visible : hostSessions).entries()) {
+  for (const hostSessions of byHost.values()) {
+    for (const [key, value] of annotateSessionGroups(hostSessions, {
+      developerIndexForSession: configuredDeveloperIndex,
+      workspaceIndexForSession: configuredWorkspaceIndex,
+    }).entries()) {
       annotations.set(key, value);
     }
   }
@@ -2202,6 +2238,8 @@ function sessionState(s, index, annotations = computeSessionAnnotations()) {
     group_code: meta.groupCode || '',
     group_index: meta.groupIndex ?? null,
     developer_index: meta.developerIndex ?? null,
+    developer_order_index: meta.developerOrderIndex ?? null,
+    workspace_index: meta.workspaceIndex ?? null,
     host_id: s.host.id,
     host_name: s.host.name,
     directory_name: s.workspace.name,
