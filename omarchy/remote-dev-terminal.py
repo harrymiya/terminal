@@ -1329,6 +1329,7 @@ class App(Gtk.Window):
         self.sync_pending = set()
         self.workspace_versions = {}
         self.workspace_dirty = set()
+        self.workspace_order_dirty = set()
         self.workspace_sync_in_flight = set()
         self.dirty_host_profiles = set()
         self.dirty_host_credentials = set()
@@ -1355,6 +1356,7 @@ class App(Gtk.Window):
         self.dirty_host_profiles = set(item for item in self.data.get("dirty_host_profiles", []) if isinstance(item, str))
         self.dirty_host_credentials = set(item for item in self.data.get("dirty_host_credentials", []) if isinstance(item, str))
         self.workspace_dirty = self._load_dirty_workspaces(self.data.get("dirty_workspaces", []))
+        self.workspace_order_dirty = self._load_dirty_workspaces(self.data.get("dirty_workspace_orders", []))
         self.tiled = self.data.get("tiled", True)
         self.scale = self.data.get("ui_scale", 100)
         if not isinstance(self.scale, int) or isinstance(self.scale, bool) or not 50 <= self.scale <= 200:
@@ -4118,7 +4120,7 @@ class App(Gtk.Window):
         self.persist()
         self.refresh_directories()
         self.directories.set_active(to_index)
-        self.push_workspace_list(host)
+        self.push_workspace_list(host, order_changed=True)
 
     def move_directory_to_edge(self, index, to_top):
         host = self.current_host()
@@ -4794,6 +4796,7 @@ class App(Gtk.Window):
         self.dirty_host_profiles = set(item for item in self.data.get("dirty_host_profiles", []) if isinstance(item, str))
         self.dirty_host_credentials = set(item for item in self.data.get("dirty_host_credentials", []) if isinstance(item, str))
         self.workspace_dirty = self._load_dirty_workspaces(self.data.get("dirty_workspaces", []))
+        self.workspace_order_dirty = self._load_dirty_workspaces(self.data.get("dirty_workspace_orders", []))
         self.apply_theme()
         self.refresh()
         self.persist()
@@ -4948,7 +4951,7 @@ class App(Gtk.Window):
             GLib.idle_add(finish)
         self.sync_executor.submit(worker)
 
-    def push_workspace_list(self, host, mark_dirty=True):
+    def push_workspace_list(self, host, mark_dirty=True, order_changed=False):
         if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"): return
         key = self.shared_host_key(host)
         dirty_key = self.workspace_dirty_key(host)
@@ -4956,7 +4959,10 @@ class App(Gtk.Window):
             version = self.workspace_versions.get(dirty_key, 0) + 1
             self.workspace_versions[dirty_key] = version
             self.workspace_dirty.add(dirty_key)
+            if order_changed:
+                self.workspace_order_dirty.add(dirty_key)
             self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
+            self.data["dirty_workspace_orders"] = sorted(self.workspace_order_dirty)
             self.persist()
         else:
             if dirty_key not in self.workspace_dirty:
@@ -4972,6 +4978,7 @@ class App(Gtk.Window):
                 items.append({"id": directory.get("id") or hashlib.sha256(path.encode("utf-8")).hexdigest()[:32],
                               "name": directory.get("name", path.rsplit("/", 1)[-1]), "path": path, "icon": directory.get("icon") or "📁"})
         path = "/v1/workspaces/" + sync_host_key(host)
+        order_changed_for_request = dirty_key in self.workspace_order_dirty
         identity = self.workspace_sync_identity(host)
         legacy_identity = self.data.get("sync_username", "") + ":" + sync_host_key(host)
         revisions = self.data.setdefault("workspace_sync_revisions", {})
@@ -4990,7 +4997,11 @@ class App(Gtk.Window):
                     pass
             for attempt in range(3):
                 try:
-                    response = sync_data_request(self.data, "PUT", path, {"workspaces": items, "base_revision": revision})
+                    response = sync_data_request(self.data, "PUT", path, {
+                        "workspaces": items,
+                        "base_revision": revision,
+                        "order_changed": order_changed_for_request,
+                    })
                     break
                 except Exception as exc:
                     if getattr(exc, "code", None) != 409 or attempt == 2:
@@ -5016,7 +5027,9 @@ class App(Gtk.Window):
                     self.persist()
                 else:
                     self.workspace_dirty.discard(dirty_key)
+                    self.workspace_order_dirty.discard(dirty_key)
                     self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
+                    self.data["dirty_workspace_orders"] = sorted(self.workspace_order_dirty)
                     merged = response.get("workspaces", items)
                     if local_host is not None and local_host.get("directories", []) != merged:
                         local_host["directories"] = merged
@@ -5389,6 +5402,9 @@ class App(Gtk.Window):
                                 if old_id in self.workspace_dirty:
                                     self.workspace_dirty.discard(old_id)
                                     self.workspace_dirty.add(canonical_id)
+                                if old_id in self.workspace_order_dirty:
+                                    self.workspace_order_dirty.discard(old_id)
+                                    self.workspace_order_dirty.add(canonical_id)
                                 if old_id in self.workspace_versions:
                                     self.workspace_versions[canonical_id] = max(self.workspace_versions.get(canonical_id, 0), self.workspace_versions.pop(old_id))
                                 for prefix in {username_prefix, raw_username}:
@@ -5397,6 +5413,7 @@ class App(Gtk.Window):
                                     if old_rev_key in revisions:
                                         revisions[new_rev_key] = max(revisions.get(new_rev_key, 0), revisions.pop(old_rev_key))
                         self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
+                        self.data["dirty_workspace_orders"] = sorted(self.workspace_order_dirty)
                         for entry in self.data.get("pending_session_sync", []):
                             old_h = entry.get("host_id")
                             if old_h in remapped_ids:

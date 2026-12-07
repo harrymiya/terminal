@@ -34,6 +34,7 @@ import {
   markHostDeleted,
   markHostDirty,
   markWorkspaceDirty,
+  markWorkspaceOrderDirty,
   normalizeManagementSync,
   remapPendingHostId,
   clearHostUpsert,
@@ -143,6 +144,10 @@ export class LocalStore implements AccountSecretStore {
 
   async markWorkspaceDirty(hostId: string): Promise<void> {
     await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => markWorkspaceDirty(queue, hostId));
+  }
+
+  async markWorkspaceOrderDirty(hostId: string): Promise<void> {
+    await this.updateManagementSync((queue: PendingManagementSync): PendingManagementSync => markWorkspaceOrderDirty(queue, hostId));
   }
 
   async markAgentsDirty(): Promise<void> {

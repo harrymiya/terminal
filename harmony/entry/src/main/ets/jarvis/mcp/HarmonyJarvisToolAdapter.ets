@@ -594,7 +594,8 @@ export class HarmonyJarvisToolAdapter implements JarvisToolExecutor, JarvisCoord
     }
     await this.store.saveHosts(hosts);
     await this.sync.markHostDirty(host.id);
-    await this.sync.markWorkspaceDirty(host.id);
+    if (action === 'move') await this.sync.markWorkspaceOrderDirty(host.id);
+    else await this.sync.markWorkspaceDirty(host.id);
     this.ui.hostsChanged(hosts);
     return success(`已完成工作区操作 ${action}。`);
   }

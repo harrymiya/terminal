@@ -470,7 +470,7 @@ def workspace_revision(payload):
     return hashlib.sha256((payload if payload is not None else "").encode("utf-8")).hexdigest()
 
 
-def merge_workspaces(base, current, incoming):
+def merge_workspaces(base, current, incoming, order_changed=None):
     base_by_id = {item["id"]: item for item in base}
     current_by_id = {item["id"]: item for item in current}
     incoming_by_id = {item["id"]: item for item in incoming}
@@ -497,7 +497,16 @@ def merge_workspaces(base, current, incoming):
     local_existing = [item_id for item_id in local_order if item_id in base_ids]
     remote_reordered = remote_existing != base_order
     local_reordered = local_existing != base_order
-    if not base_order and remote_ids.issubset(local_ids):
+    if order_changed is False:
+        # A normal add/edit/delete sends the complete local list, but does not
+        # claim ownership of its order. Keep the server order and append new
+        # local entries in the order supplied by the client.
+        order = remote_order + [item_id for item_id in local_order if item_id not in remote_ids]
+    elif order_changed is True:
+        # Reorder is an explicit user action. Apply that order to items known
+        # to the server, while retaining concurrent additions after it.
+        order = local_order + [item_id for item_id in remote_order if item_id not in local_ids]
+    elif not base_order and remote_ids.issubset(local_ids):
         order = local_order
     elif not remote_reordered and local_reordered:
         order = local_order + [item_id for item_id in remote_order if item_id not in local_ids]
@@ -1605,6 +1614,9 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                     request = json.loads(self.rfile.read(length))
                     items = request.get("workspaces")
                     base_revision = request.get("base_revision")
+                    order_changed = request.get("order_changed", False)
+                    if not isinstance(order_changed, bool):
+                        raise ValueError()
                     if base_revision is not None and (not isinstance(base_revision, int) or isinstance(base_revision, bool) or base_revision < 0):
                         raise ValueError()
                     if not isinstance(items, list) or len(items) > 1000:
@@ -1640,7 +1652,7 @@ def create_server(address, database, token=None, *, enable_web=False, memory_mai
                     base_row = db.execute("SELECT payload FROM workspace_history WHERE user_id = ? AND host_id = ? AND revision = ?", (self.user_id, host_id, base_revision)).fetchone()
                     if base_row is None:
                         return self.reply(409, {"error": "workspace revision expired", "revision": current_revision})
-                    merged = merge_workspaces(json.loads(base_row[0]), current, items)
+                    merged = merge_workspaces(json.loads(base_row[0]), current, items, order_changed)
                     payload = json.dumps(merged, ensure_ascii=False)
                     new_revision = current_revision + 1
                     db.execute("INSERT INTO account_workspaces VALUES (?, ?, ?) ON CONFLICT(user_id, host_id) DO UPDATE SET payload=excluded.payload", (self.user_id, host_id, payload))

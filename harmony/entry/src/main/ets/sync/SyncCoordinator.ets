@@ -205,6 +205,10 @@ export class SyncCoordinator {
     await localStore.markWorkspaceDirty(hostId);
   }
 
+  async markWorkspaceOrderDirty(hostId: string): Promise<void> {
+    await localStore.markWorkspaceOrderDirty(hostId);
+  }
+
   async markAgentsDirty(): Promise<void> {
     await localStore.markAgentsDirty();
   }
@@ -406,15 +410,16 @@ export class SyncCoordinator {
       let directories: ProjectDirectory[] = host.directories;
       managementQueue = await localStore.loadPendingManagementSync();
       if (managementQueue.workspaceHostIds.includes(host.id)) {
+        const orderChanged: boolean = managementQueue.workspaceOrderHostIds.includes(host.id);
         try {
-          const saved = await this.client.saveWorkspaces(host.id, host.directories, workspaceSnapshot.revision);
+          const saved = await this.client.saveWorkspaces(host.id, host.directories, workspaceSnapshot.revision, orderChanged);
           this.ensureCurrent(runGeneration, runAccount);
           directories = saved.items;
         } catch (error) {
           if (!(error instanceof SyncConflictError)) throw new Error(this.errorText(error));
           const latest = await this.client.getWorkspaces(host.id);
           this.ensureCurrent(runGeneration, runAccount);
-          const saved = await this.client.saveWorkspaces(host.id, host.directories, latest.revision);
+          const saved = await this.client.saveWorkspaces(host.id, host.directories, latest.revision, orderChanged);
           this.ensureCurrent(runGeneration, runAccount);
           directories = saved.items;
         }
@@ -423,7 +428,7 @@ export class SyncCoordinator {
         directories = workspaceSnapshot.items;
       } else if (host.directories.length > 0) {
         try {
-          await this.client.saveWorkspaces(host.id, host.directories, workspaceSnapshot.revision);
+          await this.client.saveWorkspaces(host.id, host.directories, workspaceSnapshot.revision, false);
         } catch (error) {
           if (!(error instanceof SyncConflictError)) throw new Error(this.errorText(error));
           const latest = await this.client.getWorkspaces(host.id);

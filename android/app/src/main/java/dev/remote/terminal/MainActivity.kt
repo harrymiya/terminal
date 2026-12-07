@@ -994,6 +994,7 @@ private fun RemoteTerminalApp(
         var syncLoading by remember { mutableStateOf(false) }
         val sessionSyncErrors = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
         val dirtyWorkspaces = remember { store.loadDirtyWorkspaces().toMutableSet() }
+        val dirtyWorkspaceOrders = remember { store.loadDirtyWorkspaceOrders().toMutableSet() }
         val dirtyHostProfiles = remember { store.loadDirtyHostProfiles().toMutableSet() }
         val workspaceVersions = remember { mutableMapOf<String, Int>() }
         val workspaceSyncInFlight = remember { mutableSetOf<String>() }
@@ -1182,12 +1183,15 @@ private fun RemoteTerminalApp(
             }
         }
 
-        fun syncWorkspaceList(host: HostProfile, directories: List<ProjectDirectory>) {
+        fun syncWorkspaceList(host: HostProfile, directories: List<ProjectDirectory>, orderChanged: Boolean = false) {
             if (offlineMode || syncUrl.isBlank()) return
             val version = (workspaceVersions[host.id] ?: 0) + 1
             workspaceVersions[host.id] = version
             dirtyWorkspaces.add(host.id)
+            if (orderChanged) dirtyWorkspaceOrders.add(host.id)
             store.saveDirtyWorkspaces(dirtyWorkspaces)
+            store.saveDirtyWorkspaceOrders(dirtyWorkspaceOrders)
+            val orderChangedForRequest = host.id in dirtyWorkspaceOrders
             if (!workspaceSyncInFlight.add(host.id)) return
             val identity = "${store.loadSyncUsername().lowercase()}:${SyncClient.hostIdentity(host)}"
             scope.launch {
@@ -1204,7 +1208,7 @@ private fun RemoteTerminalApp(
                                 0
                             }
                         }
-                        val response = SyncClient.saveWorkspaces(host, directories, baseRevision)
+                        val response = SyncClient.saveWorkspaces(host, directories, baseRevision, orderChangedForRequest)
                         response to baseRevision
                     }
                 }
@@ -1216,7 +1220,9 @@ private fun RemoteTerminalApp(
                             if (latestHost != null) syncWorkspaceList(latestHost, latestHost.directories)
                         } else {
                             dirtyWorkspaces.remove(host.id)
+                            dirtyWorkspaceOrders.remove(host.id)
                             store.saveDirtyWorkspaces(dirtyWorkspaces)
+                            store.saveDirtyWorkspaceOrders(dirtyWorkspaceOrders)
                             val array = response.optJSONArray("workspaces") ?: JSONArray()
                             val merged = (0 until array.length()).map { index ->
                                 array.getJSONObject(index).let { ProjectDirectory(it.getString("id"), it.getString("name"), it.getString("path"), it.optString("icon", "📁")) }
@@ -1247,7 +1253,7 @@ private fun RemoteTerminalApp(
             dirs.add(to, item)
             val updatedHost = host.copy(directories = dirs)
             saveHosts(hosts.map { if (it.id == host.id) updatedHost else it })
-            syncWorkspaceList(updatedHost, dirs)
+            syncWorkspaceList(updatedHost, dirs, orderChanged = true)
         }
 
         fun replaceAgents(ordered: List<AgentPreset>) {
@@ -1424,6 +1430,10 @@ private fun RemoteTerminalApp(
                             dirtyWorkspaces.add(canonicalId)
                             dirtyWorkspacesChanged = true
                         }
+                        if (dirtyWorkspaceOrders.remove(oldId)) {
+                            dirtyWorkspaceOrders.add(canonicalId)
+                            store.saveDirtyWorkspaceOrders(dirtyWorkspaceOrders)
+                        }
                         workspaceVersions.remove(oldId)?.let { oldVersion ->
                             workspaceVersions[canonicalId] = maxOf(workspaceVersions[canonicalId] ?: 0, oldVersion)
                         }
@@ -1505,6 +1515,7 @@ private fun RemoteTerminalApp(
                 selectedHostId = hosts.firstOrNull()?.id.orEmpty()
                 selectedAgentId = agents.firstOrNull()?.id.orEmpty()
                 dirtyWorkspaces.clear(); dirtyWorkspaces.addAll(store.loadDirtyWorkspaces())
+                dirtyWorkspaceOrders.clear(); dirtyWorkspaceOrders.addAll(store.loadDirtyWorkspaceOrders())
                 dirtyHostProfiles.clear(); dirtyHostProfiles.addAll(store.loadDirtyHostProfiles())
                 workspaceVersions.clear(); workspaceSyncInFlight.clear()
                 agentVersions.clear(); agentSaves.clear()
@@ -3925,6 +3936,7 @@ private fun RemoteTerminalApp(
                 startupShared = startupShared.filter { entry -> resolvedHosts.any { it.id == entry.first.id } }
                 resolvedHosts.forEach { host ->
                     val workspaceVersion = workspaceVersions[host.id] ?: 0
+                    val orderChanged = host.id in dirtyWorkspaceOrders
                     if (host.id in dirtyWorkspaces) {
                         val current = hosts.firstOrNull { it.id == host.id }
                         if (current != null) {
@@ -3939,14 +3951,16 @@ private fun RemoteTerminalApp(
                                         val remote = runCatching { SyncClient.getWorkspacesSnapshot(current) }.getOrNull()
                                         if (remote != null && remote.optBoolean("configured", false)) remote.optInt("revision", 0) else 0
                                     }
-                                    val response = SyncClient.saveWorkspaces(current, current.directories, baseRevision)
+                                    val response = SyncClient.saveWorkspaces(current, current.directories, baseRevision, orderChanged)
                                     response to baseRevision
                                 }
                             }.onSuccess { (response, baseRevision) ->
                                     if ((workspaceVersions[host.id] ?: 0) == workspaceVersion) {
                                         store.saveWorkspaceRevision(revisionIdentity, response.optInt("revision", baseRevision))
                                         dirtyWorkspaces.remove(host.id)
+                                        dirtyWorkspaceOrders.remove(host.id)
                                         store.saveDirtyWorkspaces(dirtyWorkspaces)
+                                        store.saveDirtyWorkspaceOrders(dirtyWorkspaceOrders)
                                         val array = response.optJSONArray("workspaces")
                                         if (array != null && !isDraggingDirectories) {
                                             val merged = (0 until array.length()).map { idx ->
@@ -4087,7 +4101,7 @@ private fun RemoteTerminalApp(
                         },
                         onReorderDirectories = { host, ordered ->
                             saveHosts(hosts.map { if (it.id == host.id) it.copy(directories = ordered) else it })
-                            syncWorkspaceList(host, ordered)
+                            syncWorkspaceList(host, ordered, orderChanged = true)
                         },
                         onDirectoryDragStateChanged = { isDraggingDirectories = it },
                         onMoveDirectory = ::moveDirectory,

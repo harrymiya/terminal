@@ -251,14 +251,15 @@ object SyncClient {
 
     fun hasWorkspaces(host: HostProfile): Boolean = request(host, "GET", "/v1/workspaces/${workspaceKey(host)}").optBoolean("configured", false)
 
-    fun saveWorkspaces(host: HostProfile, directories: List<ProjectDirectory>, baseRevision: Int): JSONObject {
+    fun saveWorkspaces(host: HostProfile, directories: List<ProjectDirectory>, baseRevision: Int, orderChanged: Boolean = false): JSONObject {
         val array = JSONArray()
         directories.forEach { array.put(JSONObject().put("id", it.id).put("name", it.name).put("path", it.path).put("icon", it.icon)) }
         var revision = baseRevision
         var lastException: Exception? = null
         for (attempt in 0 until 3) {
             try {
-                return request(host, "PUT", "/v1/workspaces/${workspaceKey(host)}", JSONObject().put("workspaces", array).put("base_revision", revision))
+                return request(host, "PUT", "/v1/workspaces/${workspaceKey(host)}", JSONObject()
+                    .put("workspaces", array).put("base_revision", revision).put("order_changed", orderChanged))
             } catch (e: SyncConflictException) {
                 lastException = e
                 revision = e.revision

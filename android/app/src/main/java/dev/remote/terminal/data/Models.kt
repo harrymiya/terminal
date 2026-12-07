@@ -269,7 +269,7 @@ class LocalStore(context: Context) {
         if (!preferences.getBoolean(migrationMarker, false)) {
             val editor = preferences.edit()
             val oldKeys = listOf(
-                "hosts", "agents", "dirty_workspaces", "dirty_host_profiles", "downloaded_file_records", "sync_url", "sync_token",
+                "hosts", "agents", "dirty_workspaces", "dirty_workspace_orders", "dirty_host_profiles", "downloaded_file_records", "sync_url", "sync_token",
                 "wechat_friend_openid_mappings", "auto_sync_enabled", "offline_mode", "sync_interval_seconds",
                 "auto_enter_enabled", "auto_enter_delay_seconds", "jarvis_stall_ringtone_uri",
                 "jarvis_watch_speak_enabled", "agent_quota_interval_seconds", "device_layout_mode", "tiled_mode",
@@ -435,6 +435,12 @@ class LocalStore(context: Context) {
 
     fun saveDirtyWorkspaces(hostIds: Set<String>) {
         preferences.edit().putStringSet(scoped("dirty_workspaces"), hostIds.toSet()).apply()
+    }
+
+    fun loadDirtyWorkspaceOrders(): Set<String> = preferences.getStringSet(scoped("dirty_workspace_orders"), emptySet())?.toSet().orEmpty()
+
+    fun saveDirtyWorkspaceOrders(hostIds: Set<String>) {
+        preferences.edit().putStringSet(scoped("dirty_workspace_orders"), hostIds.toSet()).apply()
     }
 
     fun loadDirtyHostProfiles(): Set<String> = preferences.getStringSet(scoped("dirty_host_profiles"), emptySet())?.toSet().orEmpty()

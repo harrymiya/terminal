@@ -155,6 +155,7 @@ interface WorkspaceWirePayload {
 interface WorkspacesUpdatePayload {
   workspaces: WorkspaceWirePayload[];
   base_revision: number;
+  order_changed: boolean;
 }
 
 interface AgentWirePayload {
@@ -463,10 +464,11 @@ export class SyncClient {
     };
   }
 
-  async saveWorkspaces(hostId: string, items: ProjectDirectory[], baseRevision: number): Promise<Revisioned<ProjectDirectory>> {
+  async saveWorkspaces(hostId: string, items: ProjectDirectory[], baseRevision: number, orderChanged: boolean = false): Promise<Revisioned<ProjectDirectory>> {
     const payload: WorkspacesUpdatePayload = {
       workspaces: items.map((item) => workspacePayload(item)),
-      base_revision: baseRevision
+      base_revision: baseRevision,
+      order_changed: orderChanged
     };
     const body = await this.request(http.RequestMethod.PUT, `/v1/workspaces/${encodeURIComponent(hostId)}`, payload, true);
     const response = parseJson<WorkspacesResponse>(body, 'Save workspaces');

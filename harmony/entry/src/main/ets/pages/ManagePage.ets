@@ -259,7 +259,7 @@ export struct ManagePage {
         candidate.id === host.id ? updated : candidate);
       await localStore.saveHosts(next);
       await syncCoordinator.markHostDirty(host.id);
-      await syncCoordinator.markWorkspaceDirty(host.id);
+      await syncCoordinator.markWorkspaceOrderDirty(host.id);
       this.items = next;
       this.callbacks.onHostsChanged(next);
       this.errorText = '';

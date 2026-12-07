@@ -414,7 +414,7 @@ class UbuntuWindowAndTabsTest(unittest.TestCase):
             self.assertEqual([d['name'] for d in host['directories']], ['B', 'A', 'C'])
             self.assertEqual(self.app.directories.get_active(), 0)
             persist.assert_called_once()
-            push.assert_called_once_with(host)
+            push.assert_called_once_with(host, order_changed=True)
             self.app.move_directory(None, 0, -1)
             self.assertEqual([d['name'] for d in host['directories']], ['B', 'A', 'C'])
             self.app.reorder_directory(2, 0)

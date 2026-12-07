@@ -3,11 +3,12 @@ export interface PendingManagementSync {
   hostUpserts: string[];
   hostDeletes: string[];
   workspaceHostIds: string[];
+  workspaceOrderHostIds: string[];
   agentsDirty: boolean;
 }
 
 export function emptyManagementSync(): PendingManagementSync {
-  return { hostUpserts: [], hostDeletes: [], workspaceHostIds: [], agentsDirty: false };
+  return { hostUpserts: [], hostDeletes: [], workspaceHostIds: [], workspaceOrderHostIds: [], agentsDirty: false };
 }
 
 export function normalizeManagementSync(source: PendingManagementSync): PendingManagementSync {
@@ -15,6 +16,7 @@ export function normalizeManagementSync(source: PendingManagementSync): PendingM
     hostUpserts: uniqueIds(source.hostUpserts),
     hostDeletes: uniqueIds(source.hostDeletes),
     workspaceHostIds: uniqueIds(source.workspaceHostIds),
+    workspaceOrderHostIds: uniqueIds(source.workspaceOrderHostIds),
     agentsDirty: source.agentsDirty === true
   };
 }
@@ -34,6 +36,7 @@ export function markHostDeleted(source: PendingManagementSync, hostId: string): 
   const next: PendingManagementSync = normalizeManagementSync(source);
   next.hostUpserts = next.hostUpserts.filter((value: string): boolean => value !== id);
   next.workspaceHostIds = next.workspaceHostIds.filter((value: string): boolean => value !== id);
+  next.workspaceOrderHostIds = next.workspaceOrderHostIds.filter((value: string): boolean => value !== id);
   next.hostDeletes = appendUnique(next.hostDeletes, id);
   return next;
 }
@@ -43,6 +46,14 @@ export function markWorkspaceDirty(source: PendingManagementSync, hostId: string
   if (id.length === 0) return normalizeManagementSync(source);
   const next: PendingManagementSync = normalizeManagementSync(source);
   if (!next.hostDeletes.includes(id)) next.workspaceHostIds = appendUnique(next.workspaceHostIds, id);
+  return next;
+}
+
+export function markWorkspaceOrderDirty(source: PendingManagementSync, hostId: string): PendingManagementSync {
+  const id: string = hostId.trim();
+  if (id.length === 0) return normalizeManagementSync(source);
+  const next: PendingManagementSync = markWorkspaceDirty(source, id);
+  if (!next.hostDeletes.includes(id)) next.workspaceOrderHostIds = appendUnique(next.workspaceOrderHostIds, id);
   return next;
 }
 
@@ -69,6 +80,10 @@ export function remapPendingHostId(source: PendingManagementSync, oldId: string,
     next.workspaceHostIds = next.workspaceHostIds.filter((value: string): boolean => value !== oldValue);
     next.workspaceHostIds = appendUnique(next.workspaceHostIds, newValue);
   }
+  if (next.workspaceOrderHostIds.includes(oldValue)) {
+    next.workspaceOrderHostIds = next.workspaceOrderHostIds.filter((value: string): boolean => value !== oldValue);
+    next.workspaceOrderHostIds = appendUnique(next.workspaceOrderHostIds, newValue);
+  }
   return next;
 }
 
@@ -87,6 +102,7 @@ export function clearHostDelete(source: PendingManagementSync, hostId: string): 
 export function clearWorkspaceMutation(source: PendingManagementSync, hostId: string): PendingManagementSync {
   const next: PendingManagementSync = normalizeManagementSync(source);
   next.workspaceHostIds = next.workspaceHostIds.filter((value: string): boolean => value !== hostId);
+  next.workspaceOrderHostIds = next.workspaceOrderHostIds.filter((value: string): boolean => value !== hostId);
   return next;
 }
 

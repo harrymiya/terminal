@@ -285,6 +285,7 @@ public partial class MainWindow : Window
         if (syncServiceChanged || message.TryGetProperty("ssh_password_change", out _)) SendConfig();
         ConfigureSyncTimer();
         if ((StringSet(node["dirty_workspaces"]).Count > 0
+                || StringSet(node["dirty_workspace_orders"]).Count > 0
                 || StringSet(node["dirty_host_profiles"]).Count > 0
                 || StringSet(node["dirty_host_credentials"]).Count > 0
                 || StringSet(node["dirty_agent_hosts"]).Count > 0)
@@ -1135,6 +1136,12 @@ public partial class MainWindow : Window
                         dirtyWorkspaces.Add(canonicalId);
                         config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
                     }
+                    var dirtyWorkspaceOrders = StringSet(config["dirty_workspace_orders"]);
+                    if (dirtyWorkspaceOrders.Remove(id))
+                    {
+                        dirtyWorkspaceOrders.Add(canonicalId);
+                        config["dirty_workspace_orders"] = JsonArrayFrom(dirtyWorkspaceOrders);
+                    }
                     var workspaceRevs = GetObject(config, "workspace_sync_revisions");
                     var oldWorkspaceRevKey = username + ":" + id;
                     var newWorkspaceRevKey = username + ":" + canonicalId;
@@ -1162,6 +1169,12 @@ public partial class MainWindow : Window
                         {
                             dirtyWorkspaces.Add(newId);
                             config["dirty_workspaces"] = JsonArrayFrom(dirtyWorkspaces);
+                        }
+                        var dirtyWorkspaceOrders = StringSet(config["dirty_workspace_orders"]);
+                        if (dirtyWorkspaceOrders.Remove(id))
+                        {
+                            dirtyWorkspaceOrders.Add(newId);
+                            config["dirty_workspace_orders"] = JsonArrayFrom(dirtyWorkspaceOrders);
                         }
                         var workspaceRevs = GetObject(config, "workspace_sync_revisions");
                         var oldWorkspaceRevKey = username + ":" + id;
@@ -1235,6 +1248,8 @@ public partial class MainWindow : Window
             var localHosts = (latest["hosts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
             var latestDirtyWorkspaces = StringSet(latest["dirty_workspaces"]);
             var pushedDirtyWorkspaces = StringSet(config["dirty_workspaces"]);
+            var latestDirtyWorkspaceOrders = StringSet(latest["dirty_workspace_orders"]);
+            var pushedDirtyWorkspaceOrders = StringSet(config["dirty_workspace_orders"]);
             var latestDirtyAgents = StringSet(latest["dirty_agent_hosts"]);
             var pushedDirtyAgents = StringSet(config["dirty_agent_hosts"]);
             foreach (var host in mergedHosts.OfType<JsonObject>())
@@ -1254,6 +1269,7 @@ public partial class MainWindow : Window
                 {
                     if (local!["directories"] is JsonArray localDirs) host["directories"] = localDirs.DeepClone();
                     pushedDirtyWorkspaces.Add(id);
+                    if (latestDirtyWorkspaceOrders.Contains(id)) pushedDirtyWorkspaceOrders.Add(id);
                 }
                 var latestAgentsJson = (local?["agents"] as JsonArray)?.ToJsonString() ?? "[]";
                 var agentsModifiedInFlight = local is not null && latestDirtyAgents.Contains(id)
@@ -1301,6 +1317,7 @@ public partial class MainWindow : Window
             latest["dirty_host_profiles"] = JsonArrayFrom(dirtyHosts);
             latest["deleted_host_profiles"] = new JsonArray();
             latest["dirty_workspaces"] = JsonArrayFrom(pushedDirtyWorkspaces);
+            latest["dirty_workspace_orders"] = JsonArrayFrom(pushedDirtyWorkspaceOrders);
             latest["dirty_agent_hosts"] = JsonArrayFrom(pushedDirtyAgents);
             latest["workspace_sync_revisions"] = config["workspace_sync_revisions"]?.DeepClone() ?? new JsonObject();
             latest["agent_sync_revisions"] = config["agent_sync_revisions"]?.DeepClone() ?? new JsonObject();
@@ -1568,7 +1585,8 @@ public partial class MainWindow : Window
                 localIds.Add(itemId);
             }
         }
-        var isDirty = StringSet(config["dirty_workspaces"]).Contains(hostId);
+        var orderChanged = StringSet(config["dirty_workspace_orders"]).Contains(hostId);
+        var isDirty = StringSet(config["dirty_workspaces"]).Contains(hostId) || orderChanged;
         var storedRevision = revisions.ContainsKey(identity)
             ? Int(revisions[identity], 0)
             : (revisions.ContainsKey(legacyIdentity) ? Int(revisions[legacyIdentity], 0) : 0);
@@ -1596,7 +1614,12 @@ public partial class MainWindow : Window
         JsonArray result;
         if (shouldPush)
         {
-            var requestBody = new JsonObject { ["workspaces"] = local, ["base_revision"] = baseRevision };
+            var requestBody = new JsonObject
+            {
+                ["workspaces"] = local,
+                ["base_revision"] = baseRevision,
+                ["order_changed"] = orderChanged
+            };
             JsonObject? response = null;
             for (var attempt = 0; attempt < 3; attempt++)
             {
@@ -1607,6 +1630,7 @@ public partial class MainWindow : Window
             result = response["workspaces"] as JsonArray ?? local;
             revision = Int(response["revision"], revision);
             var dirty = StringSet(config["dirty_workspaces"]); dirty.Remove(hostId); config["dirty_workspaces"] = JsonArrayFrom(dirty);
+            var dirtyOrders = StringSet(config["dirty_workspace_orders"]); dirtyOrders.Remove(hostId); config["dirty_workspace_orders"] = JsonArrayFrom(dirtyOrders);
         }
         else result = remote["workspaces"] as JsonArray ?? new JsonArray();
         revisions[identity] = revision;

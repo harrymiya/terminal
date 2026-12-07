@@ -817,6 +817,7 @@ class SyncServerTest(unittest.TestCase):
         status, rev2 = self.request("PUT", endpoint, {
             "workspaces": [rev1["workspaces"][2], rev1["workspaces"][0], rev1["workspaces"][1]],
             "base_revision": rev1["revision"],
+            "order_changed": True,
         })
         self.assertEqual(status, 200)
         self.assertEqual([item["name"] for item in self.request("GET", endpoint)[1]["workspaces"]],
@@ -833,6 +834,7 @@ class SyncServerTest(unittest.TestCase):
         status, rev4 = self.request("PUT", endpoint, {
             "workspaces": [rev2["workspaces"][2], rev2["workspaces"][0], rev2["workspaces"][1]],
             "base_revision": rev2["revision"],
+            "order_changed": True,
         })
         self.assertEqual(status, 200)
         self.assertEqual([item["name"] for item in rev4["workspaces"]], ["Beta", "Gamma", "Alpha", "Delta"])
@@ -846,6 +848,7 @@ class SyncServerTest(unittest.TestCase):
         status, rev6 = self.request("PUT", endpoint, {
             "workspaces": [rev4["workspaces"][0], rev4["workspaces"][3], rev4["workspaces"][1], rev4["workspaces"][2]],
             "base_revision": rev4["revision"],
+            "order_changed": True,
         })
         self.assertEqual(status, 200)
         self.assertEqual([item["name"] for item in rev6["workspaces"]], ["Beta", "Delta", "Gamma"])
@@ -854,19 +857,22 @@ class SyncServerTest(unittest.TestCase):
         status, rev7 = self.request("PUT", endpoint, {
             "workspaces": [rev6["workspaces"][2], rev6["workspaces"][1], rev6["workspaces"][0]],
             "base_revision": rev6["revision"],
+            "order_changed": True,
         })
         self.assertEqual(status, 200)
         status, rev8 = self.request("PUT", endpoint, {
             "workspaces": [rev6["workspaces"][1], rev6["workspaces"][0], rev6["workspaces"][2]],
             "base_revision": rev6["revision"],
+            "order_changed": True,
         })
         self.assertEqual(status, 200)
         self.assertEqual([item["name"] for item in rev8["workspaces"]], ["Delta", "Beta", "Gamma"])
 
-        # Reordering with base_revision=0 when all remote items are present preserves the incoming order.
+        # An explicit reorder applies its order even when the client has no saved revision.
         status, rev9 = self.request("PUT", endpoint, {
             "workspaces": [rev8["workspaces"][2], rev8["workspaces"][0], rev8["workspaces"][1]],
             "base_revision": 0,
+            "order_changed": True,
         })
         self.assertEqual(status, 200)
         self.assertEqual([item["name"] for item in rev9["workspaces"]], ["Gamma", "Delta", "Beta"])
