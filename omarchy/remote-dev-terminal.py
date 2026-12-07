@@ -4815,7 +4815,7 @@ class App(Gtk.Window):
             return
         pending_mutations = self.pending_session_sync_for(host)
         if dirty_key in self.workspace_dirty:
-            self.push_workspace_list(host)
+            self.push_workspace_list(host, mark_dirty=False)
         workspace_version = self.workspace_versions.get(dirty_key, 0)
         self.sync_pending.add(pending_key)
         completed_mutations = []
@@ -4948,15 +4948,20 @@ class App(Gtk.Window):
             GLib.idle_add(finish)
         self.sync_executor.submit(worker)
 
-    def push_workspace_list(self, host):
+    def push_workspace_list(self, host, mark_dirty=True):
         if not host or host.get("is_local") or self.is_offline_mode() or not self.data.get("sync_url"): return
         key = self.shared_host_key(host)
         dirty_key = self.workspace_dirty_key(host)
-        version = self.workspace_versions.get(dirty_key, 0) + 1
-        self.workspace_versions[dirty_key] = version
-        self.workspace_dirty.add(dirty_key)
-        self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
-        self.persist()
+        if mark_dirty:
+            version = self.workspace_versions.get(dirty_key, 0) + 1
+            self.workspace_versions[dirty_key] = version
+            self.workspace_dirty.add(dirty_key)
+            self.data["dirty_workspaces"] = sorted(self.workspace_dirty)
+            self.persist()
+        else:
+            if dirty_key not in self.workspace_dirty:
+                return
+            version = self.workspace_versions.get(dirty_key, 0)
         if not self.data.get("sync_token") or dirty_key in self.workspace_sync_in_flight:
             return
         self.workspace_sync_in_flight.add(dirty_key)
@@ -5006,7 +5011,7 @@ class App(Gtk.Window):
                     local_host = next((h for h in self.data["hosts"] if self.shared_host_key(h) == key), None)
                 if self.workspace_versions.get(dirty_key) != version:
                     if local_host is not None:
-                        self.push_workspace_list(local_host)
+                        self.push_workspace_list(local_host, mark_dirty=False)
                 elif error:
                     self.persist()
                 else:
