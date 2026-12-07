@@ -19,9 +19,9 @@
           <div class="brand-slot"><span class="brand">REMOTE DEV</span></div>
           <div class="sidebar-brand-actions">
             <span id="connection-status" class="status-dot" title="就绪"></span>
-            <button id="edit-mode" class="icon-button sidebar-action" type="button" title="管理主机、开发者和工作区" aria-label="管理主机、开发者和工作区">
-              <svg class="sidebar-action-icon edit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
-              <svg class="sidebar-action-icon done-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="m5 12 4 4L19 6"/></svg>
+            <button id="edit-mode" class="button quiet sidebar-edit-toggle" type="button" title="管理主机、开发者和工作区" aria-label="管理主机、开发者和工作区">
+              <span class="edit-label">编辑</span>
+              <span class="done-label" hidden>完成</span>
             </button>
             <button id="sync-now" class="icon-button sidebar-action" type="button" title="立即同步主机、开发者、工作区和会话" aria-label="立即同步主机、开发者、工作区和会话">
               <svg class="sidebar-action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 1"/><path d="M18.4 15A7 7 0 0 1 6 18l-2-1"/></svg>
@@ -59,7 +59,7 @@
           <div id="empty-workspaces" class="muted empty-note">选择主机后添加远端工作区</div>
           <div class="management-actions"><button id="add-workspace" class="button" type="button">＋ 工作区</button></div>
         </section>
-        <footer class="sidebar-footer"><span class="muted">Windows 原生 · OpenSSH</span><span id="version-label">v1.0.7</span></footer>
+        <footer class="sidebar-footer"><span class="muted">Windows 原生 · OpenSSH</span><span id="version-label">v1.0.8</span></footer>
       </aside>
       <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" title="拖动调整侧边栏宽度"></div>
       <main class="main-pane">

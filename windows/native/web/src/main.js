@@ -247,6 +247,7 @@ function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
 }
 function allHosts() { return [config.local_host, ...(config.hosts || [])].filter(host => host && (!browserClient || !host.is_local)); }
+function visibleHosts() { return allHosts().filter(host => !host.hidden); }
 function currentHost() { return allHosts().find((h) => h.id === activeHost) || null; }
 function sessionMatchesHost(session, host) {
   if (!session) return false;
@@ -474,8 +475,8 @@ function updateEditing() {
   $('edit-mode').classList.toggle('selected', editing);
   $('edit-mode').title = editing ? '完成管理' : '管理主机、开发者和工作区';
   $('edit-mode').setAttribute('aria-label', $('edit-mode').title);
-  $('edit-mode').querySelector('.edit-icon').hidden = editing;
-  $('edit-mode').querySelector('.done-icon').hidden = !editing;
+  $('edit-mode').querySelector('.edit-label').hidden = editing;
+  $('edit-mode').querySelector('.done-label').hidden = !editing;
   renderHosts();
   renderAgents();
   renderWorkspaces();
@@ -512,7 +513,6 @@ function normalizeConfig(raw) {
   }
   if (!Array.isArray(config.dirty_agent_hosts)) config.dirty_agent_hosts=[];
   if (!config.agent_sync_revisions || typeof config.agent_sync_revisions !== 'object') config.agent_sync_revisions={};
-  const visibleHosts = () => allHosts().filter(host => !host.hidden);
   const hasHost = id => allHosts().some(host => host.id === id);
   const savedHost = hadConfig && hasHost(previousActiveHost) ? previousActiveHost : '';
   activeHost = savedHost || (hasHost(config.default_host_id) ? config.default_host_id : hasHost(config.current_host_id) ? config.current_host_id : visibleHosts()[0]?.id || '');
@@ -623,7 +623,12 @@ function renderHosts() {
     if(editing){const actions=document.createElement('span');actions.className='flat-list-actions';const edit=document.createElement('button');edit.type='button';edit.textContent='✎';edit.title=host.is_local?'编辑本机名称':'编辑主机';edit.addEventListener('click',()=>host.is_local?editLocalHost(host):editHost(host));const makeDefault=document.createElement('button');makeDefault.type='button';makeDefault.textContent=config.default_host_id===host.id?'★':'☆';makeDefault.title=config.default_host_id===host.id?'默认启动主机':'设为默认启动主机';makeDefault.disabled=Boolean(host.hidden);makeDefault.setAttribute('aria-label',makeDefault.title);makeDefault.addEventListener('click',()=>{config.default_host_id=host.id;sendConfig();renderHosts();});actions.append(edit,makeDefault);if(host.is_local){const hide=document.createElement('button');hide.type='button';hide.textContent=host.hidden?'显示':'隐藏';hide.title=host.hidden?'显示本机主机入口':'隐藏本机主机入口';hide.disabled=!host.hidden&&visibleHosts().length<=1;hide.addEventListener('click',()=>{host.hidden=!host.hidden;if(host.hidden&&activeHost===host.id)activeHost=visibleHosts()[0]?.id||'';if(host.hidden&&config.default_host_id===host.id)config.default_host_id=visibleHosts()[0]?.id||'';sendConfig();render();});actions.append(hide);}else{const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.title='删除主机';remove.addEventListener('click',()=>{if(!confirm(`删除主机“${host.name}”及其工作区？`))return;if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts.splice(config.hosts.indexOf(host),1);if(config.default_host_id===host.id)config.default_host_id=allHosts()[0]?.id||'';activeHost=allHosts()[0]?.id||'';sendConfig();render();});actions.append(remove);}row.append(actions);}
     hostList.append(row);
   });
-  if(!allHosts().length){const hint=document.createElement('div');hint.className='muted small empty-note';hint.textContent='请点击顶部“编辑”后添加主机';hostList.append(hint);}
+  if (!hostList.childElementCount) {
+    const hint = document.createElement('div');
+    hint.className = 'muted small empty-note';
+    hint.textContent = editing ? '没有已保存的主机，请添加主机。' : '请点击顶部“编辑”后添加主机';
+    hostList.append(hint);
+  }
   $('add-host').disabled=false;
   renderSyncStatus();
 }

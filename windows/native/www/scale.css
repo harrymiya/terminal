@@ -23,7 +23,7 @@
 }
 
 .sidebar-brand .brand {
-  font-size: clamp(calc(15px * var(--ui-scale)), 14cqi, calc(24px * var(--ui-scale)));
+  font-size: clamp(calc(12px * var(--ui-scale)), 11cqi, calc(17px * var(--ui-scale)));
 }
 
 .sidebar-brand-actions {

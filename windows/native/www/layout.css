@@ -26,7 +26,7 @@
 .sidebar-brand .brand {
   display: inline-block;
   color: var(--brand, var(--accent));
-  font-size: clamp(15px, 14cqi, max(21px, calc(24px * var(--ui-scale))));
+  font-size: clamp(12px, 11cqi, max(16px, calc(17px * var(--ui-scale))));
   font-weight: 800;
   letter-spacing: .045em;
   line-height: 1.15;
@@ -115,6 +115,13 @@
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.sidebar-edit-toggle {
+  min-height: 23px;
+  padding: 1px 7px;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .sync-setup-guide {
