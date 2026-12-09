@@ -6345,6 +6345,14 @@ private fun TerminalPage(session: TerminalSessionState, isCurrent: Boolean) {
                         return object : InputConnectionWrapper(connection, true) {
                             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                                 val committed = text?.toString().orEmpty()
+                                if (committed == "\n" || committed == "\r" || committed == "\r\n") {
+                                    resetInput?.invoke()
+                                    scrollbackTopRow = null
+                                    session.controller.send("\r")
+                                    ctrlArmed = false; altArmed = false; shiftArmed = false
+                                    session.clearAttention()
+                                    return true
+                                }
                                 if (committed.contains('\n') || committed.contains('\r')) {
                                     resetInput?.invoke()
                                     if (committed.isNotEmpty()) {
@@ -6397,7 +6405,9 @@ private fun TerminalPage(session: TerminalSessionState, isCurrent: Boolean) {
                     importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     addTextChangedListener(watcher)
                     setOnEditorActionListener { _, actionId, event ->
-                        val enter = actionId == EditorInfo.IME_ACTION_SEND || event?.keyCode == KeyEvent.KEYCODE_ENTER
+                        val enter = actionId == EditorInfo.IME_ACTION_SEND ||
+                            event?.keyCode == KeyEvent.KEYCODE_ENTER ||
+                            event?.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
                         if (enter) {
                             if (event != null && event.action != KeyEvent.ACTION_DOWN) return@setOnEditorActionListener true
                             if (event != null && event.repeatCount > 0) return@setOnEditorActionListener true
