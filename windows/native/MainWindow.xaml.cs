@@ -2063,8 +2063,9 @@ public partial class MainWindow : Window
             if (encoded.Length == 0 || encoded.Length > 28_000_000) throw new InvalidDataException("图片为空或超过 20 MB。");
             var bytes = Convert.FromBase64String(encoded);
             if (bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片超过 20 MB。");
+            var prompt = Text(message, "prompt");
             var path = await UploadImageBytesAsync(host, bytes, "jpg").ConfigureAwait(false);
-            session.Write(WithAttachmentPrompt(Text(message, "prompt"), "请查看这张图片：" + path) + "\r");
+            session.Write(WithAttachmentPrompt(prompt, "请查看这张图片：" + path) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "image-uploaded", id, path }));
         }
         catch (Exception ex) { Dispatcher.BeginInvoke(() => Send(new { type = "error", id, message = ex.Message })); }
@@ -2085,8 +2086,9 @@ public partial class MainWindow : Window
             if (bytes.Length == 0 || bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("文件为空或超过 20 MB。");
             var extension = Path.GetExtension(fileName).ToLowerInvariant();
             if (extension.Length < 2 || extension.Length > 16 || extension.Skip(1).Any(character => !((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9')))) extension = "";
+            var prompt = Text(message, "prompt");
             var path = await UploadFileBytesAsync(host, bytes, extension).ConfigureAwait(false);
-            session.Write(WithAttachmentPrompt(Text(message, "prompt"), "请查看文件 " + QuoteShell(fileName) + "，路径：" + QuoteShell(path)) + "\r");
+            session.Write(WithAttachmentPrompt(prompt, "请查看文件 " + QuoteShell(fileName) + "，路径：" + QuoteShell(path)) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "file-uploaded", id, path, file_name = fileName }));
         }
         catch (Exception ex) { Dispatcher.BeginInvoke(() => Send(new { type = "error", id, message = ex.Message })); }
@@ -2183,8 +2185,8 @@ public partial class MainWindow : Window
             using var buffer = new MemoryStream();
             image.Save(buffer, ImageFormat.Png);
             if (buffer.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片转换为 PNG 后超过 20 MB。");
-            var path = await UploadImageBytesAsync(host, buffer.ToArray(), "png").ConfigureAwait(false);
             var prefix = Text(message, "prompt_prefix"); if (prefix.Length == 0) prefix = "请查看这张图片：";
+            var path = await UploadImageBytesAsync(host, buffer.ToArray(), "png").ConfigureAwait(false);
             session.Write(prefix + " " + QuoteShell(path) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "mcp-image-result", request_id = requestId, result = new { path } }));
         }
