@@ -21,6 +21,8 @@ assert.match(indexHtml, /id="toolbar-download-file"/);
 assert.match(indexHtml, /id="download-dialog"/);
 assert.match(mainJs, /action:\s*'download-remote-file'/);
 assert.match(mainJs, /attachCustomKeyEventHandler/);
+assert.match(mainJs, /event\.code === 'KeyC'/);
+assert.match(mainJs, /event\.code === 'KeyV'/);
 assert.match(mainJs, /pasteClipboardToTerminal/);
 assert.match(mainJs, /applyUiScale\(100\)/);
 assert.match(bundledAppJs, /download-remote-file/);

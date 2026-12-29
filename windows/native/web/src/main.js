@@ -1703,15 +1703,23 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     if (event.type !== 'keydown') return true;
     const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
     const key = event.key.toLowerCase();
-    if (ctrl && event.shiftKey && key === 'c') {
+    const isC = key === 'c' || event.code === 'KeyC';
+    const isV = key === 'v' || event.code === 'KeyV';
+    if (ctrl && event.shiftKey && isC) {
+      event.preventDefault();
+      event.stopPropagation();
       copyTerminalSelection(session);
       return false;
     }
-    if (ctrl && event.shiftKey && key === 'v') {
+    if (ctrl && event.shiftKey && isV) {
+      event.preventDefault();
+      event.stopPropagation();
       void pasteClipboardToTerminal(session);
       return false;
     }
-    if (ctrl && !event.shiftKey && key === 'v' && session.agent?.command === 'agy') {
+    if (ctrl && !event.shiftKey && isV && session.agent?.command === 'agy') {
+      event.preventDefault();
+      event.stopPropagation();
       void pasteClipboardToTerminal(session);
       return false;
     }
