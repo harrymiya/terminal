@@ -35,8 +35,8 @@ SESSION_NAME = re.compile(r"^rdt_[A-Za-z0-9_-]{1,64}$")
 ANSI_ESCAPE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 TMUX_STATUS = re.compile(r"^\[(?:rdt_[0-9a-fA-F]+|\d+)\]\s+\d+:\S+")
 TIME_NOISE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
-DURATION_NOISE = re.compile(r"\(\d+(?:\.\d+)?s\)")
-SPINNER_NOISE = re.compile(r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]")
+DURATION_NOISE = re.compile(r"\(\d+(?:\.\d+)?(?:ms|s|m|h)(?:\s+\d+(?:\.\d+)?s)?\)", re.I)
+SPINNER_NOISE = re.compile(r"[\u2800-\u28ff◐◓◑◒]")
 REQUEST = re.compile(
     r"(?:approv(?:e|al)?|allow|would you like|do you want|proceed|continue|resume|recover|restore|permission|needs your approval|run this command\?|run the following|confirm|execute|apply|install|是否|授权|批准|允许|确认|继续|恢复|执行)", re.I,
 )
@@ -44,12 +44,14 @@ YES_DEFAULT = re.compile(r"(?:\[Y/(?:n|no)\]|\(Y/(?:n|no)\)|\[Yes/no\]|\(Yes/no\
 ENTER_PROMPT = re.compile(
     r"(?:press|hit)\s+(?:<enter>|\[enter\]|enter|return)\b.*?(?:continue|confirm|approve|resume|proceed|accept|apply|run|execute|继续|确认|批准|同意|恢复|执行)|按\s*(?:<回车>|\[回车\]|回车|enter)\s*(?:键)?.*?(?:继续|确认|批准|同意|恢复|执行)|\[enter\]\s*(?:continue|confirm|approve|resume|proceed|继续|确认|恢复)", re.I,
 )
-OPTION = re.compile(r"^\s*(?:[›❯>➜→*●◉]|\[[xX*]\]|\([xX*]\))\s*(?:\d+[.)]\s*)?(.*)$")
-EXPLICIT_CURSOR = re.compile(r"^\s*(?:[›❯●◉]|\[[xX*]\]|\([xX*]\))")
+OPTION = re.compile(r"^\s*(?:[›❯>➜→*●◉▸▶►➤]|\[[xX*]\]|\([xX*]\))\s*(?:\d+[.)]\s*)?(.*)$")
+NUMBERED_OPTION = re.compile(r"^\s*(?:[›❯>➜→*●◉▸▶►➤]|\[[xX*]\]|\([xX*]\))\s*\d+[.)]")
+EXPLICIT_CURSOR = re.compile(r"^\s*(?:[›❯●◉▸▶►➤]|\[[xX*]\]|\([xX*]\))")
 AFFIRMATIVE = re.compile(r"^(?:yes\b|allow\b|approve\b|proceed\b|continue\b|resume\b|restore\b|confirm\b|always\b|accept\b|apply\b|run\b|execute\b|ok\b|允许|批准|同意|继续|确认|总是|恢复|执行|确定|应用)", re.I)
+NEGATIVE = re.compile(r"^(?:no\b|deny\b|reject\b|cancel\b|abort\b|decline\b|skip\b|stop\b|dismiss\b|never\b|don't\b|do not\b|exit\b|quit\b|否\b|拒绝|取消|中止|跳过|停止|不允许|不执行|不同意|不继续|不确认)", re.I)
 WRAPPED_FOOTER = re.compile(r"press\s+(?:enter|return)\s+to\s+confirm\s+or\s+(?:esc|escape)\s+to\s+cancel[.!]?", re.I)
-APPROVAL_CURSOR = re.compile(r"^(?:[›❯➜●◉]|>\s*\d+[.)])")
-APPROVAL_CHOICE = re.compile(r"^(?:[›❯>➜●◉]\s*)?\d+[.)]\s*(.*)$")
+APPROVAL_CURSOR = re.compile(r"^(?:[›❯➜●◉▸▶►➤]|>\s*\d+[.)])")
+APPROVAL_CHOICE = re.compile(r"^(?:[›❯>➜●◉▸▶►➤]\s*)?\d+[.)]\s*(.*)$")
 APPROVE_ONCE = re.compile(r"(?:yes,\s*(?:proceed|just this once|grant these permissions for this turn|grant for this turn with strict auto review)|allow once)\s*(?:\([a-z]\))?", re.I)
 SHELL_PROMPT = re.compile(r"^(?:(?:\([^)]*\)\s+)?[\w.@:/~\[\]()-]+(?:\s+[\w./~\[\]()-]+)*\s*)?[$#%]$")
 AGENT_PROMPT = re.compile(r"^[›❯>](?:\s*(?:Ask|Type|Send|Message|Use|输入|提问|Implement|Explain|Find|Write|Run|Refactor|Fix)\b.*)?$", re.I)
@@ -92,6 +94,8 @@ def detect_prompt_signature(text: str) -> str | None:
         if not match:
             continue
         label = match.group(1).strip()
+        if not label:
+            continue
         if AFFIRMATIVE.search(label):
             request_index = -1
             for prior in range(index - 1, max(-1, index - 101), -1):
@@ -100,7 +104,7 @@ def detect_prompt_signature(text: str) -> str | None:
                     break
             start = max(0, (request_index if request_index >= 0 else index) - 4)
             return normalize_prompt_signature("\n".join(lines[start:index + 1]))
-        if EXPLICIT_CURSOR.search(lines[index]):
+        if EXPLICIT_CURSOR.search(lines[index]) and (NEGATIVE.search(label) or NUMBERED_OPTION.match(lines[index])):
             return None
 
     for index in range(len(lines) - 1, max(-1, len(lines) - 21), -1):

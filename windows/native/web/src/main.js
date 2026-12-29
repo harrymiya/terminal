@@ -3,7 +3,7 @@ import { describeSshEndpoint, findHostForEdit, hostEndpointFields, hostSshEndpoi
 import { FitAddon } from '@xterm/addon-fit';
 import THEMES from './themes.json';
 import AGENT_ICONS from '../../../../assets/agent-icons/catalog.json';
-import { createAutoConfirmState, observeAutoConfirm, resetAutoConfirm } from './auto-confirm.js';
+import { autoEnterSignature, createAutoConfirmState, isTerminalResponseData, observeAutoConfirm, resetAutoConfirm } from './auto-confirm.js';
 import { createRemoteAutoConfirmState, createRemoteInputQueue, deliverRemoteEvents, remoteAutoConfirmMode, remoteAutoConfirmMonitorReady, remoteMonitorPaneName } from './remote-auto-confirm.js';
 import { agentAvailable, createJarvis, promptReady } from './jarvis.js';
 import {
@@ -422,52 +422,6 @@ function setSyncUrl(value) {
   config.sync_is_admin = false;
 }
 
-function autoEnterSignature(term) {
-  const buffer=term.buffer.active;
-  const start=Math.max(0,buffer.viewportY ?? buffer.baseY ?? 0);
-  const lines=[];
-  for(let row=start;row<start+term.rows;row++) {
-    let line=buffer.getLine(row)?.translateToString(true)||'';
-    line=line.trim().replace(/^[│┃║| ]+|[│┃║| ]+$/g,'').trim();
-    if(line&&!/^\[(?:rdt_[0-9a-fA-F]+|\d+)\]\s+\d+:\S+/.test(line))lines.push(line);
-  }
-  const normalize=value=>value.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g,'').replace(/\(\d+(?:\.\d+)?s\)/g,'').replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g,'').trim();
-  const option=/^\s*(?:[›❯>➜→*●◉]|\[[xX*]\]|\([xX*]\))\s*(?:\d+[.)]\s*)?(.*)$/;
-  const cursor=/^\s*(?:[›❯●◉]|\[[xX*]\]|\([xX*]\))/;
-  const affirmative=/^(?:yes\b|allow\b|approve\b|proceed\b|continue\b|always\b|允许|批准|同意|继续|确认|总是)/i;
-  const request=/(?:approv(?:e|al)|allow|would you like|do you want|proceed|continue|permission|confirm|execute|apply|install|run|resume|recover|restore|授权|批准|是否允许|需要确认|是否继续|确认执行|[?？])/i;
-  const enterPrompt=/(?:press\s+(?:enter|return)\s+to\s+(?:continue|confirm|approve)|按\s*(?:回车|enter)\s*(?:继续|确认|批准|同意))[:\s?.!]*$/i;
-  const yesDefault=/[\[(](?:Y\/(?:n|no)|Yes\/no)[\])][:\s?.]*$/;
-  for(let index=lines.length-1;index>Math.max(-1,lines.length-45);index--){
-    const match=option.exec(lines[index]);if(!match)continue;
-    if(!affirmative.test(match[1]))return '';
-    for(let question=index-1;question>Math.max(-1,index-150);question--){
-      if(request.test(lines[question]))return normalize(lines.slice(Math.max(0,question-4),index+1).join('\n'));
-    }
-    if(cursor.test(lines[index]))return normalize(lines.slice(Math.max(0,index-4),index+1).join('\n'));
-    return '';
-  }
-  for(let index=lines.length-1;index>Math.max(-1,lines.length-20);index--)
-    if(yesDefault.test(lines[index])||enterPrompt.test(lines[index]))return normalize(lines.slice(Math.max(0,index-4),index+1).join('\n'));
-
-  const clean=lines.filter(line=>!Array.from(line).every(char=>'─━═╭╮╰╯┌┐└┘+ '.includes(char)));
-  const footerPattern=/^press\s+(?:enter|return)\s+to\s+confirm\s+or\s+(?:esc|escape)\s+to\s+cancel[.!]?$/i;
-  let footer=-1;
-  for(let index=clean.length-1;index>Math.max(-1,clean.length-5);index--)
-    if(footerPattern.test(clean.slice(index).join(' '))){footer=index;break;}
-  if(footer<0)return '';
-  const approvalCursor=/^(?:[›❯➜●◉]|>\s*\d+[.)])/;
-  let selected=-1;
-  for(let index=footer-1;index>=0;index--)if(approvalCursor.test(clean[index])){selected=index;break;}
-  if(selected<0)return '';
-  const choice=/^(?:[›❯>➜●◉]\s*)?\d+[.)]\s*(.*)$/.exec(clean[selected]);
-  if(!choice)return '';
-  const parts=[choice[1]];
-  for(const line of clean.slice(selected+1,Math.min(footer,selected+6))){if(/^(?:[›❯>➜●◉]\s*)?\d+[.)]/.test(line))break;parts.push(line);}
-  const label=parts.join(' ').replace(/\s+/g,' ').trim();
-  if(parts.length===1||! /^(?:yes,\s*(?:proceed|just this once|grant these permissions for this turn|grant for this turn with strict auto review)|allow once)\s*(?:\([a-z]\))?$/i.test(label))return '';
-  return normalize([...clean.slice(Math.max(0,selected-2),selected),label].join('\n'));
-}
 function watchAutoEnter(session) {
   if(remoteMode(session)!=='local'||!config.auto_enter||!session.connected||sessions.get(session.id)!==session){resetAutoConfirm(session.autoState);return;}
   const signature=autoEnterSignature(session.term);
@@ -1725,7 +1679,7 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     }
     return true;
   });
-  term.onData((data) => { resetAutoConfirm(session.autoState); sendTerminalInput(session, data); });
+  term.onData((data) => { if (!isTerminalResponseData(data)) resetAutoConfirm(session.autoState); sendTerminalInput(session, data); });
   term.onResize(({ cols, rows }) => post({ action: 'resize', id: normalizedId, cols, rows }));
   session.autoTimer = setInterval(() => watchAutoEnter(session), 250);
   sessions.set(normalizedId, session);
