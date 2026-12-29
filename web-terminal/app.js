@@ -169,9 +169,10 @@
     account.theme = theme;
     config = accountConfig(hosts);
     for (const key of ['default_host_id', 'current_host_id']) config[key] = canonical(config[key]);
-    emit('config', {config: structuredClone(config)});
+    const remappedHosts = Object.fromEntries(aliases);
+    emit('config', {config: structuredClone(config), remapped_hosts: remappedHosts});
     if (force || config.auto_sync_enabled) {
-      emit('sync-sessions', {hosts: syncedSessions, remapped_hosts: Object.fromEntries(aliases)});
+      emit('sync-sessions', {hosts: syncedSessions, remapped_hosts: remappedHosts});
     }
   }
 

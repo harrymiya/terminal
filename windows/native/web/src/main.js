@@ -43,6 +43,7 @@ const terminalGrid = $('terminal-grid');
 const emptyState = $('empty-state');
 const formDialog = $('form-dialog');
 const form = formDialog.querySelector('form');
+let formHostId = '';
 const browseDialog = $('browse-dialog');
 const downloadDialog = $('download-dialog');
 const imageDialog = $('image-dialog');
@@ -482,13 +483,14 @@ function updateEditing() {
   renderAgents();
   renderWorkspaces();
 }
-function normalizeConfig(raw) {
+function normalizeConfig(raw, remappedHosts = {}) {
   const hadConfig = Boolean(lastConfigSnapshot);
   const previous = hadConfig ? JSON.parse(lastConfigSnapshot) : null;
   const previousActiveHost = activeHost;
   const previousViewMode = viewMode;
   const previousTileLayout = tileLayout;
   config = raw && typeof raw === 'object' ? raw : { hosts: [], agents: [] };
+  if (formDialog.open && Object.hasOwn(remappedHosts, formHostId)) formHostId = remappedHosts[formHostId];
   if (previous && ((previous.sync_username || '') !== (config.sync_username || '')
       || Boolean(previous.offline_mode) !== Boolean(config.offline_mode))) jarvis.reset();
   if (!Array.isArray(config.local_sessions)) config.local_sessions=[];
@@ -515,7 +517,8 @@ function normalizeConfig(raw) {
   if (!Array.isArray(config.dirty_agent_hosts)) config.dirty_agent_hosts=[];
   if (!config.agent_sync_revisions || typeof config.agent_sync_revisions !== 'object') config.agent_sync_revisions={};
   const hasHost = id => allHosts().some(host => host.id === id);
-  const savedHost = hadConfig && hasHost(previousActiveHost) ? previousActiveHost : '';
+  const remappedActiveHost = Object.hasOwn(remappedHosts, previousActiveHost) ? remappedHosts[previousActiveHost] : previousActiveHost;
+  const savedHost = hadConfig && hasHost(remappedActiveHost) ? remappedActiveHost : '';
   activeHost = savedHost || (hasHost(config.default_host_id) ? config.default_host_id : hasHost(config.current_host_id) ? config.current_host_id : visibleHosts()[0]?.id || '');
   if (allHosts().find(host=>host.id===activeHost)?.hidden) activeHost=visibleHosts()[0]?.id||'';
   if (!hasHost(config.default_host_id) || allHosts().find(host=>host.id===config.default_host_id)?.hidden) config.default_host_id=visibleHosts()[0]?.id||'';
@@ -1420,7 +1423,8 @@ function activateRestoredSession(session){
 function renderMinimized(){const bar=$('minimized-sessions');if(!bar)return;bar.replaceChildren();bar.style.display=viewMode==='grid'?'none':'flex';if(viewMode==='grid')return;const host=currentHost();for(const s of sessions.values()){if(!s.minimized||!sessionMatchesHost(s,host))continue;const b=document.createElement('button');b.className='button quiet';b.textContent=`● ${s.title}`;b.title='恢复终端';b.addEventListener('click',()=>restoreSession(s.id));bar.append(b);}}
 function chooseImage(session){openImageDialog(session);}
 
-function showForm(title, fields, initial, onSave, onDelete=null) {
+function showForm(title, fields, initial, onSave, onDelete=null, hostId='') {
+  formHostId = hostId;
   $('form-title').textContent=title; $('form-error').textContent='';
   const container=$('form-fields'); container.replaceChildren();
   const inputs={};
@@ -1478,6 +1482,13 @@ function showForm(title, fields, initial, onSave, onDelete=null) {
   Object.values(inputs)[0]?.focus();
   return inputs;
 }
+const missingEditHost = '同步后找不到此主机，请重新打开编辑。';
+function getFormHost() { return findHostForEdit(allHosts(), formHostId); }
+function findEditedItemIndex(items, original, legacyKey) {
+  const index = items.indexOf(original);
+  if (index >= 0) return index;
+  return items.findIndex(item => original.id && item.id ? item.id === original.id : item[legacyKey] === original[legacyKey]);
+}
 function editHost(host=null) {
   const { lan, external } = hostSshEndpoints(host || {});
   const controls=showForm(host?'编辑主机':'添加主机',[
@@ -1498,8 +1509,8 @@ function editHost(host=null) {
     let endpoints;
     try { endpoints = hostEndpointFields(v); }
     catch (error) { return error.message; }
-    const item = host ? findHostForEdit(config.hosts, host.id) : { id:makeId(), directories:[], selected_agent:0 };
-    if (!item) return '同步后主机已变更，请关闭并重新打开编辑。';
+    const item = host ? getFormHost() : { id:makeId(), directories:[], selected_agent:0 };
+    if (!item) return missingEditHost;
     const {password,save_password:savePassword,...profile}=v;
     const previousPassword=host?.password||'';
     item.legacy_address ??= item.address || '';
@@ -1520,7 +1531,18 @@ function editHost(host=null) {
     if (change?.password) triggerImmediateReconnectForHost(item.id);
     render();
     return '';
-  },host?()=>{if(confirm(`删除主机“${host.name}”及其工作区？`)){if(host.credential_id)post({action:'clear-host-password',credential_id:host.credential_id});post({action:'delete-host-profile',host_id:host.id});config.hosts=config.hosts.filter(x=>x.id!==host.id);if(config.default_host_id===host.id)config.default_host_id=allHosts()[0]?.id||'';activeHost=allHosts()[0]?.id||'';sendConfig();render();}}:null);
+  },host?()=>{
+    const item = getFormHost();
+    if (!item) return showError(missingEditHost);
+    if (!confirm(`删除主机“${item.name}”及其工作区？`)) return;
+    if (item.credential_id) post({action:'clear-host-password',credential_id:item.credential_id});
+    post({action:'delete-host-profile',host_id:item.id});
+    config.hosts = config.hosts.filter(host => host.id !== item.id);
+    if (config.default_host_id === item.id) config.default_host_id = allHosts()[0]?.id || '';
+    activeHost = allHosts()[0]?.id || '';
+    sendConfig();
+    render();
+  }:null,host?.id);
   controls.save_password.addEventListener('change',()=>{
     controls.password.disabled=!controls.save_password.checked;
   });
@@ -1539,13 +1561,25 @@ function editAgent(index=-1) {
   let selectedIcon = old?.icon || '✳';
   showForm(old?'编辑开发者':'添加开发者',[{key:'name',label:'名称',placeholder:'Codex'},{key:'command',label:'启动命令',placeholder:'codex'}],old,(v)=>{
     if(!v.name||!v.command) return '请填写名称和启动命令。';
-    const list=mutableAgents(host);
-    const updated = {...old, ...v, icon: selectedIcon};
-    if (old) list[index] = updated;
-    else list.push(updated);
-    if (host) host.selected_agent = old ? index : list.length - 1;
+    const target = getFormHost();
+    if (host && !target) return missingEditHost;
+    const list = mutableAgents(target);
+    const targetIndex = old ? findEditedItemIndex(list, old, 'command') : list.length;
+    if (targetIndex < 0) return '同步后找不到此开发者，请重新打开编辑。';
+    list[targetIndex] = {...list[targetIndex], ...v, icon: selectedIcon};
+    if (target) target.selected_agent = targetIndex;
     sendConfig();render();return '';
-  },old?()=>{if(confirm(`删除开发者“${old.name}”？`)){const list=mutableAgents(host);list.splice(index,1);if(host)host.selected_agent=Math.max(0,index-1);sendConfig();render();}}:null);
+  },old?()=>{
+    const target = getFormHost();
+    if (host && !target) return showError(missingEditHost);
+    const list = mutableAgents(target);
+    const targetIndex = findEditedItemIndex(list, old, 'command');
+    if (targetIndex < 0 || !confirm(`删除开发者“${list[targetIndex].name}”？`)) return;
+    list.splice(targetIndex, 1);
+    if (target) target.selected_agent = Math.max(0, targetIndex - 1);
+    sendConfig();
+    render();
+  }:null,host?.id);
   const options = [['✳', '默认'], ...Object.entries(AGENT_ICONS).map(([key, name]) => [`brand:${key}`, name])];
   if (!options.some(([value]) => value === selectedIcon)) options.unshift([selectedIcon, '当前图标']);
   const picker = document.createElement('fieldset');
@@ -1576,13 +1610,25 @@ function editWorkspace(index=-1) {
   const controls=showForm(old?'编辑工作区':'添加工作区',[{key:'name',label:'名称',placeholder:'项目名称'},{key:'path',label:host.is_local?'本机绝对路径':'远端绝对路径',placeholder:host.is_local?'C:\\Users\\user\\project':'/home/user/project'}],old,(v)=>{
     const validPath=host.is_local?/^[a-z]:[\\/]/i.test(v.path):v.path.startsWith('/');
     if(!v.name||!validPath) return host.is_local?'请填写有效的 Windows 绝对路径。':'请填写名称和以 / 开头的远端绝对路径。';
-    if(old)host.directories[index]=v;else host.directories.push(v);
+    const target = getFormHost();
+    if (!target) return missingEditHost;
+    const targetIndex = old ? findEditedItemIndex(target.directories, old, 'path') : target.directories.length;
+    if (targetIndex < 0) return '同步后找不到此工作区，请重新打开编辑。';
+    target.directories[targetIndex] = {...target.directories[targetIndex], ...v};
     sendConfig();render();return '';
-  },old?()=>deleteWorkspace(index):null);
+  },old?()=>{
+    const target = getFormHost();
+    if (!target) return showError(missingEditHost);
+    deleteWorkspace(findEditedItemIndex(target.directories, old, 'path'), target);
+  }:null,host.id);
   $('form-browse').hidden=Boolean(host.is_local);
-  if(!host.is_local)$('form-browse').onclick=()=>openDirectoryBrowser(host,controls.path);
+  if(!host.is_local)$('form-browse').onclick=()=>{
+    const target = getFormHost();
+    if (target) openDirectoryBrowser(target, controls.path);
+    else showError(missingEditHost);
+  };
 }
-function deleteWorkspace(index){const host=currentHost(), item=host?.directories[index];if(!item||!confirm(`删除工作区“${item.name}”？`))return;host.directories.splice(index,1);sendConfig();render();}
+function deleteWorkspace(index,host=currentHost()){const item=host?.directories[index];if(!item||!confirm(`删除工作区“${item.name}”？`))return;host.directories.splice(index,1);sendConfig();render();}
 function markWorkspaceOrderChanged(host){if(!host)return;config.dirty_workspace_orders ||= [];if(!config.dirty_workspace_orders.includes(host.id))config.dirty_workspace_orders.push(host.id);}
 function reorderWorkspace(fromIndex,toIndex){const host=currentHost(),items=host?.directories;if(!items||fromIndex<0||fromIndex>=items.length||toIndex<0||toIndex>=items.length||fromIndex===toIndex)return;const[item]=items.splice(fromIndex,1);items.splice(toIndex,0,item);markWorkspaceOrderChanged(host);sendConfig();render();}
 function moveWorkspace(index,offset){const host=currentHost(),items=host?.directories;if(!items||index<0||index>=items.length)return;const target=Math.max(0,Math.min(items.length-1,index+offset));reorderWorkspace(index,target);}
@@ -1927,7 +1973,7 @@ function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
 function handleNativeMessage(event) {
   const msg=event.data;
   if (msg.type === 'jarvis-result') { jarvis?.receive(msg); return; }
-  if(msg.type==='config'){normalizeConfig(msg.config);restoreLocalSessions();reconcileSyncedSessions(config.shared_sessions||{});return;}
+  if(msg.type==='config'){normalizeConfig(msg.config,msg.remapped_hosts);restoreLocalSessions();reconcileSyncedSessions(config.shared_sessions||{});return;}
   if(msg.type==='operation-logs'){config.operation_logs=Array.isArray(msg.logs)?msg.logs:[];if($('operation-logs-dialog')?.open)renderOperationLogs();return;}
   if(msg.type==='sync-sessions'){reconcileSyncedSessions(msg.hosts||{},msg.remapped_hosts||{});return;}
   if (msg.type === 'sync-auth-result') {

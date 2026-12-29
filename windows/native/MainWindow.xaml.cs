@@ -162,7 +162,7 @@ public partial class MainWindow : Window
         catch (Exception error) { Send(new { type = "jarvis-result", id, error = error.Message }); }
     }
 
-    private void SendConfig()
+    private void SendConfig(JsonObject? remappedHostIds = null)
     {
         if (!_ready) return;
         try
@@ -193,7 +193,7 @@ public partial class MainWindow : Window
                 }
             }
             config["operation_logs"] = FilterOperationLogs(config["operation_logs"] as JsonArray, Text(config, "sync_username").Trim().ToLowerInvariant());
-            Send(new { type = "config", config });
+            Send(new { type = "config", config, remapped_hosts = remappedHostIds ?? new JsonObject() });
         }
         catch (Exception ex)
         {
@@ -669,7 +669,7 @@ public partial class MainWindow : Window
                     ConfigStore.Save(latest);
                 }
                 if (manual) Send(new { type = "sync-auth-result", success = true, manual = true, message = "主机、Agent、工作区和共享会话已同步。" });
-                SendConfig();
+                SendConfig(syncResult.RemappedHostIds);
                 Send(new { type = "sync-sessions", hosts = syncResult.SyncedSessions, remapped_hosts = syncResult.RemappedHostIds });
             }).Task.ConfigureAwait(false);
         }
