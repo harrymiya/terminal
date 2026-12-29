@@ -609,7 +609,7 @@
 .terminal-grid {
   display: none;
   height: 100%;
-  padding: 5px;
+  padding: 0;
   gap: 0;
   flex-direction: column;
 }
@@ -642,7 +642,7 @@
 .tile-splitter {
   position: relative;
   z-index: 2;
-  flex: 0 0 9px;
+  flex: 0 0 0;
   touch-action: none;
   user-select: none;
 }
@@ -658,28 +658,32 @@
 .tile-splitter::before {
   content: '';
   position: absolute;
-  inset: 0;
-  margin: auto;
-  border-radius: 4px;
-  background: var(--line);
-  opacity: .75;
-  transition: background .12s ease, opacity .12s ease;
+  background: transparent;
+  transition: background .12s ease;
 }
 
 .tile-splitter-x::before {
-  width: 2px;
-  height: 100%;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
 }
 
 .tile-splitter-y::before {
-  width: 100%;
-  height: 2px;
+  left: 0;
+  right: 0;
+  top: -4px;
+  height: 8px;
 }
 
-.tile-splitter:hover::before,
-.tile-splitter:active::before {
-  background: var(--accent);
-  opacity: 1;
+.tile-splitter-x:hover::before,
+.tile-splitter-x:active::before {
+  background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+}
+
+.tile-splitter-y:hover::before,
+.tile-splitter-y:active::before {
+  background: linear-gradient(to bottom, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
 }
 
 body.resizing-tiles-x,
@@ -696,6 +700,7 @@ body.resizing-tiles-y * {
 
 .terminal-card {
   container-type: inline-size;
+  border-radius: 0;
 }
 
 .session-stage {
