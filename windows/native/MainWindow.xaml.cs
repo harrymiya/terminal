@@ -162,7 +162,7 @@ public partial class MainWindow : Window
         catch (Exception error) { Send(new { type = "jarvis-result", id, error = error.Message }); }
     }
 
-    private void SendConfig()
+    private void SendConfig(JsonObject? remappedHostIds = null)
     {
         if (!_ready) return;
         try
@@ -193,7 +193,7 @@ public partial class MainWindow : Window
                 }
             }
             config["operation_logs"] = FilterOperationLogs(config["operation_logs"] as JsonArray, Text(config, "sync_username").Trim().ToLowerInvariant());
-            Send(new { type = "config", config });
+            Send(new { type = "config", config, remapped_hosts = remappedHostIds ?? new JsonObject() });
         }
         catch (Exception ex)
         {
@@ -669,7 +669,7 @@ public partial class MainWindow : Window
                     ConfigStore.Save(latest);
                 }
                 if (manual) Send(new { type = "sync-auth-result", success = true, manual = true, message = "主机、Agent、工作区和共享会话已同步。" });
-                SendConfig();
+                SendConfig(syncResult.RemappedHostIds);
                 Send(new { type = "sync-sessions", hosts = syncResult.SyncedSessions, remapped_hosts = syncResult.RemappedHostIds });
             }).Task.ConfigureAwait(false);
         }
@@ -1996,17 +1996,8 @@ public partial class MainWindow : Window
             else if (method == "PUT" && mutation["item"] is JsonObject item)
                 UpsertById(sessionId, item);
         }
-        var byWorkspace = new List<(string Key, JsonObject Item)>();
-        foreach (var (id, item) in merged)
-        {
-            var dirPath = Text(item, "directory_path");
-            var cmd = Text(item, "agent_command");
-            var wsKey = dirPath.Length > 0 && cmd.Length > 0 ? "ws:" + dirPath + "\0" + cmd : "id:" + id;
-            byWorkspace.RemoveAll(entry => string.Equals(entry.Key, wsKey, StringComparison.Ordinal));
-            byWorkspace.Add((wsKey, item));
-        }
         var result = new JsonArray();
-        foreach (var (_, item) in byWorkspace) result.Add(Clone(item));
+        foreach (var (_, item) in merged) result.Add(item);
         return result;
     }
 
@@ -2063,8 +2054,9 @@ public partial class MainWindow : Window
             if (encoded.Length == 0 || encoded.Length > 28_000_000) throw new InvalidDataException("图片为空或超过 20 MB。");
             var bytes = Convert.FromBase64String(encoded);
             if (bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片超过 20 MB。");
+            var prompt = Text(message, "prompt");
             var path = await UploadImageBytesAsync(host, bytes, "jpg").ConfigureAwait(false);
-            session.Write(WithAttachmentPrompt(Text(message, "prompt"), "请查看这张图片：" + path) + "\r");
+            session.Write(WithAttachmentPrompt(prompt, "请查看这张图片：" + path) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "image-uploaded", id, path }));
         }
         catch (Exception ex) { Dispatcher.BeginInvoke(() => Send(new { type = "error", id, message = ex.Message })); }
@@ -2085,8 +2077,9 @@ public partial class MainWindow : Window
             if (bytes.Length == 0 || bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("文件为空或超过 20 MB。");
             var extension = Path.GetExtension(fileName).ToLowerInvariant();
             if (extension.Length < 2 || extension.Length > 16 || extension.Skip(1).Any(character => !((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9')))) extension = "";
+            var prompt = Text(message, "prompt");
             var path = await UploadFileBytesAsync(host, bytes, extension).ConfigureAwait(false);
-            session.Write(WithAttachmentPrompt(Text(message, "prompt"), "请查看文件 " + QuoteShell(fileName) + "，路径：" + QuoteShell(path)) + "\r");
+            session.Write(WithAttachmentPrompt(prompt, "请查看文件 " + QuoteShell(fileName) + "，路径：" + QuoteShell(path)) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "file-uploaded", id, path, file_name = fileName }));
         }
         catch (Exception ex) { Dispatcher.BeginInvoke(() => Send(new { type = "error", id, message = ex.Message })); }
@@ -2183,8 +2176,8 @@ public partial class MainWindow : Window
             using var buffer = new MemoryStream();
             image.Save(buffer, ImageFormat.Png);
             if (buffer.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片转换为 PNG 后超过 20 MB。");
-            var path = await UploadImageBytesAsync(host, buffer.ToArray(), "png").ConfigureAwait(false);
             var prefix = Text(message, "prompt_prefix"); if (prefix.Length == 0) prefix = "请查看这张图片：";
+            var path = await UploadImageBytesAsync(host, buffer.ToArray(), "png").ConfigureAwait(false);
             session.Write(prefix + " " + QuoteShell(path) + "\r");
             Dispatcher.BeginInvoke(() => Send(new { type = "mcp-image-result", request_id = requestId, result = new { path } }));
         }
