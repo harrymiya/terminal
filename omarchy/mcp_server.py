@@ -445,7 +445,7 @@ TOOLS = [
     },
     {
         "name": "send_image_to_terminal",
-        "description": "读取本地图片，转换为 PNG（<=20MB）并上传到远端 ~/.remote-dev-terminal/images/，再将路径发送到指定终端并回车提交。",
+        "description": "读取本地图片，转换为 PNG 并上传到远端 ~/.remote-dev-terminal/images/，再将路径发送到指定终端并回车提交。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1712,8 +1712,6 @@ def execute_app_tool(app, name, args, deps, run_on_main):
         image_path = str(args.get("image_path", "")).strip()
         if not image_path or not os.path.isfile(image_path):
             raise ValueError(f"本地图片不存在: {image_path}")
-        if os.path.getsize(image_path) > deps["max_image_bytes"]:
-            raise ValueError("图片文件超过 20 MB")
 
         def prep():
             import gi
@@ -1728,8 +1726,8 @@ def execute_app_tool(app, name, args, deps, run_on_main):
                 raise ValueError("图片格式无效或尺寸超过 4000 万像素")
             pixbuf = GdkPixbuf.Pixbuf.new_from_file(image_path)
             ok, data = pixbuf.save_to_bufferv("png", [], [])
-            if not ok or not data or len(data) > deps["max_image_bytes"]:
-                raise ValueError("转换后的 PNG 图片为空或超过 20 MB")
+            if not ok or not data:
+                raise ValueError("转换后的 PNG 图片为空")
             return idx, session["id"], session["host"], session.get("socket_path", ""), state["generation"], bytes(data)
 
         idx, sid, host, socket_path, generation, png_bytes = run_on_main(prep)

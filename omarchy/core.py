@@ -48,8 +48,8 @@ def image_upload_command(extension=".png"):
 
 
 def upload_image(host, control_path, image):
-    if not image or len(image) > MAX_IMAGE_BYTES:
-        raise ValueError("图片为空或超过 20 MB")
+    if not image:
+        raise ValueError("图片为空")
     address = ssh_address(host)
     argv = ["ssh", "-S", control_path, "-o", "ControlMaster=no", "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=5", "-p", str(ssh_port(host)), "-l", host["username"],
@@ -78,8 +78,8 @@ def file_upload_command(extension=""):
 
 
 def upload_file(host, control_path, file_bytes, filename=""):
-    if not file_bytes or len(file_bytes) > MAX_FILE_BYTES:
-        raise ValueError("文件为空或超过 20 MB")
+    if not file_bytes:
+        raise ValueError("文件为空")
     ext = os.path.splitext(filename)[1].lower() if filename else ""
     if not (2 <= len(ext) <= 16 and ext[1:].isalnum()):
         ext = ""
@@ -201,8 +201,8 @@ def download_file(host, remote_path, control_path=None):
         if not path.is_file() or not os.access(path, os.R_OK):
             raise ValueError("文件不存在或没有读取权限")
         size = path.stat().st_size
-        if not 0 < size <= MAX_FILE_BYTES:
-            raise ValueError("文件为空或超过 20 MB")
+        if size <= 0:
+            raise ValueError("文件为空")
         return path.read_bytes()
     address = ssh_address(host)
     common = ["ssh", "-o", "ConnectTimeout=20", "-p", str(ssh_port(host)), "-l", host["username"], "--", address]
@@ -215,8 +215,8 @@ def download_file(host, remote_path, control_path=None):
         size = int(probe.stdout.strip())
     except ValueError as exc:
         raise RuntimeError("无法读取远端文件大小") from exc
-    if not 0 < size <= MAX_FILE_BYTES:
-        raise ValueError("文件为空或超过 20 MB")
+    if size <= 0:
+        raise ValueError("文件为空")
     result = subprocess.run(common + ["cat " + shlex.quote(remote_path)], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60, start_new_session=True)
     if result.returncode:

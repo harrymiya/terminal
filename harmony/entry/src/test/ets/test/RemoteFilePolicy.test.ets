@@ -10,11 +10,12 @@ import {
 
 export default function remoteFilePolicyTest(): void {
   describe('Remote file workflow policy', () => {
-    it('limits uploads to 20 MiB and rejects empty and oversized files', 0, () => {
+    it('allows non-empty uploads of any size and rejects empty files', 0, () => {
       expect(isAllowedUploadSize(1)).assertTrue();
       expect(isAllowedUploadSize(MAX_UPLOAD_BYTES)).assertTrue();
+      expect(isAllowedUploadSize(MAX_UPLOAD_BYTES + 1)).assertTrue();
       expect(isAllowedUploadSize(0)).assertFalse();
-      expect(isAllowedUploadSize(MAX_UPLOAD_BYTES + 1)).assertFalse();
+      expect(isAllowedUploadSize(-1)).assertFalse();
     });
 
     it('strips path separators and traversal names before upload', 0, () => {

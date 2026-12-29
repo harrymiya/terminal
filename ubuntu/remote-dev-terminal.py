@@ -4399,7 +4399,7 @@ class App(Gtk.Window):
         box.set_spacing(10)
         box.set_border_width(16)
         box.add(Gtk.Label(label="选择图片、文件或粘贴剪贴板中的图片（Ctrl+V）。", xalign=0))
-        box.add(Gtk.Label(label="路径会发送到此终端并提交，请确认 Agent 正在等待输入且输入框为空。文件最大 20 MB。", xalign=0, wrap=True))
+        box.add(Gtk.Label(label="路径会发送到此终端并提交，请确认 Agent 正在等待输入且输入框为空。", xalign=0, wrap=True))
         preview = Gtk.Image()
         box.add(preview)
         status = Gtk.Label(label="尚未选择图片或文件", xalign=0, wrap=True)
@@ -4431,8 +4431,8 @@ class App(Gtk.Window):
                 if width * height > 40_000_000:
                     raise ValueError("图片尺寸过大（最多 4000 万像素）")
                 ok, data = pixbuf.save_to_bufferv("png", [], [])
-                if not ok or not data or len(data) > MAX_IMAGE_BYTES:
-                    raise ValueError("转换后的图片为空或超过 20 MB")
+                if not ok or not data:
+                    raise ValueError("转换后的图片为空")
                 selected["image"] = data
                 factor = min(1.0, 360 / width, 200 / height)
                 preview.set_from_pixbuf(pixbuf.scale_simple(max(1, int(width * factor)), max(1, int(height * factor)), GdkPixbuf.InterpType.BILINEAR))
@@ -4460,8 +4460,6 @@ class App(Gtk.Window):
             if chooser.run() == Gtk.ResponseType.OK:
                 path = chooser.get_filename()
                 try:
-                    if os.path.getsize(path) > MAX_IMAGE_BYTES:
-                        raise ValueError("文件超过 20 MB")
                     info = GdkPixbuf.Pixbuf.get_file_info(path)
                     if not info or info[0] is None or info[1] * info[2] > 40_000_000:
                         raise ValueError("图片格式无效或尺寸过大")
@@ -4485,8 +4483,6 @@ class App(Gtk.Window):
                     size = os.path.getsize(path)
                     if size == 0:
                         raise ValueError("文件不能为空")
-                    if size > MAX_FILE_BYTES:
-                        raise ValueError("文件超过 20 MB")
                     with open(path, "rb") as f:
                         data = f.read()
                     set_file(data, os.path.basename(path))

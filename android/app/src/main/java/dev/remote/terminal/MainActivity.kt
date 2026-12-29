@@ -5615,25 +5615,11 @@ private fun TerminalWorkspace(
                         if (sizeIdx >= 0) fileSize = cursor.getLong(sizeIdx)
                     }
                 }
-                if (fileSize > 20 * 1024 * 1024) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "文件超过 20 MB，无法上传", Toast.LENGTH_LONG).show()
-                        isUploading = false
-                    }
-                    return@launch
-                }
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw java.io.IOException("无法读取文件内容")
                 if (bytes.isEmpty()) {
                     withContext(Dispatchers.Main) {
                         Toast.makeText(context, "文件内容为空", Toast.LENGTH_SHORT).show()
-                        isUploading = false
-                    }
-                    return@launch
-                }
-                if (bytes.size > 20 * 1024 * 1024) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "文件超过 20 MB，无法上传", Toast.LENGTH_LONG).show()
                         isUploading = false
                     }
                     return@launch
@@ -5764,7 +5750,7 @@ private fun TerminalWorkspace(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "文件将上传至远端 ~/.remote-dev-terminal/ 目录，并将路径发送给当前终端。最大支持 20 MB。",
+                        "文件将上传至远端 ~/.remote-dev-terminal/ 目录，并将路径发送给当前终端。",
                         color = Muted,
                         fontSize = 12.sp
                     )

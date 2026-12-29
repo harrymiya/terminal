@@ -985,7 +985,6 @@ RDT_PY
 
     private fun execUpload(session: Session, bytes: ByteArray, filename: String, isImage: Boolean): String {
         require(bytes.isNotEmpty()) { "文件为空" }
-        require(bytes.size <= 20 * 1024 * 1024) { "文件超过 20 MB" }
 
         val ext = if (isImage) {
             val originalExt = filename.substringAfterLast('.', "").lowercase()

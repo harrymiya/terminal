@@ -530,8 +530,8 @@ class WebTerminals:
                 size = int(size_output.strip())
             except ValueError as exc:
                 raise ValueError("无法读取远端文件大小") from exc
-            if not 0 < size <= MAX_FILE:
-                raise ValueError("文件为空或超过 20 MB")
+            if size <= 0:
+                raise ValueError("文件为空")
             content, _ = self.run(owner, host, f"cat -- {quoted}", endpoints=[endpoint], timeout=60)
             if len(content) != size:
                 raise ValueError("文件传输不完整，请重试")
@@ -769,10 +769,12 @@ class WebTerminals:
                             for mins, percent, reset in core.read_quota_from_argv(kind, argv, env)]}
 
     def upload(self, owner, term, data):
-        encoded = string(data, "data", 4 * ((MAX_FILE + 2) // 3))
-        content = base64.b64decode(encoded, validate=True)
-        if not 0 < len(content) <= MAX_FILE:
-            raise ValueError("文件为空或超过 20 MB")
+        raw_data = data.get("data", "")
+        if not isinstance(raw_data, str) or "\0" in raw_data:
+            raise ValueError("无效的字段 data")
+        content = base64.b64decode(raw_data, validate=True)
+        if not content:
+            raise ValueError("文件为空")
         if data.get("image") is True:
             command = core.image_upload_command(".jpg")
             instruction = "请查看这张图片："

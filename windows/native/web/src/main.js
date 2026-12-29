@@ -69,6 +69,7 @@ let activeFloatDragCleanup = null;
 const pendingMcp = new Map();
 const pendingRemoteAutoConfirm = new Map();
 const pendingTerminalCopies = new Map();
+const pendingClipboardReads = new Map();
 const sessions = new Map();
 const MAX_SESSIONS = 20;
 const metricsByHost = new Map();
@@ -1698,6 +1699,24 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
     } catch {}
     session.term.write('\x1b]0;\x07');
   });
+  term.attachCustomKeyEventHandler((event) => {
+    if (event.type !== 'keydown') return true;
+    const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
+    const key = event.key.toLowerCase();
+    if (ctrl && event.shiftKey && key === 'c') {
+      copyTerminalSelection(session);
+      return false;
+    }
+    if (ctrl && event.shiftKey && key === 'v') {
+      void pasteClipboardToTerminal(session);
+      return false;
+    }
+    if (ctrl && !event.shiftKey && key === 'v' && session.agent?.command === 'agy') {
+      void pasteClipboardToTerminal(session);
+      return false;
+    }
+    return true;
+  });
   term.onData((data) => { resetAutoConfirm(session.autoState); sendTerminalInput(session, data); });
   term.onResize(({ cols, rows }) => post({ action: 'resize', id: normalizedId, cols, rows }));
   session.autoTimer = setInterval(() => watchAutoEnter(session), 250);
@@ -1993,6 +2012,7 @@ function handleNativeMessage(event) {
   if(msg.type==='browse-result'){renderBrowse(msg);return;}
   if(msg.type==='remote-files-result'){renderRemoteFiles(msg);return;}
   if(msg.type==='remote-file-download-result'){finishRemoteDownload(msg);return;}
+  if(msg.type==='clipboard-read-result'){const pending=pendingClipboardReads.get(msg.request_id);if(pending){pendingClipboardReads.delete(msg.request_id);clearTimeout(pending.timeout);pending.resolve(msg);}return;}
   if(msg.type==='host-metrics'){metricsByHost.set(msg.host_id,{memory:Number(msg.memory),cpu:Number(msg.cpu)});renderHosts();return;}
   if(msg.type==='host-endpoint'){const host=config.hosts.find(item=>item.id===msg.host_id);if(host&&sshEndpointSignature(host)===msg.signature){sshEndpoints.set(msg.host_id,{signature:msg.signature,address:msg.address,port:Number(msg.port)||22});renderHosts();}return;}
   if(msg.type==='agent-quota'){
@@ -2105,9 +2125,11 @@ function renderRemoteFiles(msg) {
   setDownloadStatus(downloadBrowser.query?`${entries.length} 个匹配文件${entries.length>=1000?'（最多显示 1000 个）':''}`:`${msg.directories?.length||0} 个目录，${msg.files?.length||0} 个文件`);
   for(const entry of entries){const button=document.createElement('button');button.type='button';button.className='button download-entry';button.dataset.kind=entry.kind;button.dataset.path=entry.path;
     const name=document.createElement('span');name.textContent=`${entry.kind==='directory'?'📁':'📄'}  ${entry.name}`;button.append(name);
-    if(entry.kind==='file'){const path=document.createElement('span');path.className='download-entry-path';path.textContent=entry.path;button.append(path);}
+    if(entry.kind==='file'){const path=document.createElement('span');path.className='download-entry-path';path.textContent=typeof entry.size==='number'?`${entry.path} · ${formatFileSize(entry.size)}`:entry.path;button.append(path);}
     button.addEventListener('click',()=>{if(entry.kind==='directory'&&!downloadBrowser.query){$('download-search').value='';requestRemoteFiles(entry.path);return;}
-      list.querySelectorAll('.selected').forEach(node=>node.classList.remove('selected'));button.classList.add('selected');downloadBrowser.selected=entry; $('download-selected').disabled=false;});list.append(button);}
+      list.querySelectorAll('.selected').forEach(node=>node.classList.remove('selected'));button.classList.add('selected');downloadBrowser.selected=entry; $('download-selected').disabled=false;});
+    if(entry.kind==='file'){button.addEventListener('dblclick',()=>{list.querySelectorAll('.selected').forEach(node=>node.classList.remove('selected'));button.classList.add('selected');downloadBrowser.selected=entry;$('download-selected').disabled=false;$('download-selected').click();});}
+    list.append(button);}
 }
 function finishRemoteDownload(msg) {
   if(!downloadBrowser || msg.request_id!==downloadBrowser.downloadRequestId)return;
@@ -2115,9 +2137,11 @@ function finishRemoteDownload(msg) {
   if(msg.error){setDownloadStatus(msg.error,true);$('download-selected').disabled=false;return;}
   if(msg.data){const raw=atob(msg.data),bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));const link=document.createElement('a');link.href=url;link.download=msg.file_name||'download';link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);setDownloadStatus(`已下载 ${msg.file_name||''}`);$('download-selected').disabled=false;return;}
   setDownloadStatus('已保存文件'); downloadDialog.close();
+  if(msg.file_name){showError(`已下载 ${msg.file_name}${typeof msg.size==='number'?'（'+formatFileSize(msg.size)+'）':''}`);}
 }
 function initializeRemoteDownload() {
   $('download-file')?.addEventListener('click',openRemoteDownload);
+  $('toolbar-download-file')?.addEventListener('click',openRemoteDownload);
   $('download-up').addEventListener('click',()=>{const current=downloadBrowser?.current;if(!current)return;const clean=current.replace(/[\\/]$/,'');const up=clean.replace(/[\\/][^\\/]*$/,'')|| (current.includes('\\')?current.slice(0,3):'/');$('download-search').value='';requestRemoteFiles(up);});
   $('download-home').addEventListener('click',()=>{$('download-search').value='';requestRemoteFiles('~');});
   $('download-go').addEventListener('click',()=>requestRemoteFiles($('download-path').value.trim()||'~'));
@@ -2501,6 +2525,43 @@ $('scale-up').addEventListener('click',()=>{
   applyUiScale(config.ui_scale+uiScale.step);
   sendConfig();
 });
+window.addEventListener('keydown', (event) => {
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  if (event.key === '=' || event.key === '+') {
+    event.preventDefault();
+    applyUiScale(config.ui_scale + uiScale.step);
+    sendConfig();
+  } else if (event.key === '-') {
+    event.preventDefault();
+    applyUiScale(config.ui_scale - uiScale.step);
+    sendConfig();
+  } else if (event.key === '0') {
+    event.preventDefault();
+    applyUiScale(100);
+    sendConfig();
+  }
+});
+async function pasteClipboardToTerminal(session) {
+  if (!session?.term) return;
+  let text = '';
+  try {
+    if (navigator.clipboard?.readText) text = await navigator.clipboard.readText();
+  } catch {}
+  if (!text && !browserClient) {
+    try {
+      const requestId = makeId();
+      const result = await new Promise((resolve) => {
+        const timeout = setTimeout(() => { pendingClipboardReads.delete(requestId); resolve({ success: false }); }, 3000);
+        pendingClipboardReads.set(requestId, { resolve, timeout });
+        post({ action: 'read-clipboard-text', request_id: requestId });
+      });
+      if (result?.success && typeof result.text === 'string') text = result.text;
+    } catch {}
+  }
+  if (!text) return;
+  resetAutoConfirm(session.autoState);
+  sendTerminalInput(session, text);
+}
 for(const [id,theme] of Object.entries(THEMES)) $('theme-select').add(new Option(theme.label,id));
 for (const button of document.querySelectorAll('button[data-close-dialog]')) {
   button.addEventListener('click', () => button.closest('dialog').close('cancel'));
@@ -2671,7 +2732,6 @@ async function selectFile(file){
   setImageStatus('正在读取文件…');
   try{
     if(file.size===0)throw new Error('文件不能为空');
-    if(file.size>20*1024*1024)throw new Error('文件超过 20 MB');
     const data=await fileBase64(file);
     if(!imageDialog.open||!imageTargetSession)return;
     selectedFile={data,name:file.name};
@@ -2713,15 +2773,8 @@ async function imageData(file){
     const context=canvas.getContext('2d');
     if(!context)throw new Error('无法读取图片内容');
     context.drawImage(img,0,0,width,height);
-    let quality=.92;
-    let blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.92));
     if(!blob)throw new Error('无法转换此图片格式');
-    while(blob.size>20*1024*1024&&quality>.35){
-      quality-=.1;
-      blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
-      if(!blob)throw new Error('无法转换此图片格式');
-    }
-    if(blob.size>20*1024*1024)throw new Error('图片转换后仍超过 20 MB');
     const data=await new Promise((resolve,reject)=>{
       const reader=new FileReader();
       reader.onload=()=>resolve(String(reader.result).split(',')[1]);

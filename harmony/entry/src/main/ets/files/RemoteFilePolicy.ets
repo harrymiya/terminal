@@ -3,7 +3,7 @@ export const MAX_TEXT_PREVIEW_BYTES: number = 5 * 1024 * 1024;
 export const REMOTE_UPLOAD_DIRECTORY: string = '.remote-dev-terminal';
 
 export function isAllowedUploadSize(sizeBytes: number): boolean {
-  return Number.isFinite(sizeBytes) && sizeBytes > 0 && sizeBytes <= MAX_UPLOAD_BYTES;
+  return Number.isFinite(sizeBytes) && sizeBytes > 0;
 }
 
 export function cleanRemoteFileName(name: string): string {

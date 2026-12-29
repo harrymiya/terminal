@@ -101,6 +101,7 @@ public partial class MainWindow : Window
                 case "upload-image": _ = UploadImageAsync(message); break;
                 case "upload-file": _ = UploadFileAsync(message); break;
                 case "read-clipboard-image": ReadClipboardImage(message); break;
+                case "read-clipboard-text": ReadClipboardText(message); break;
                 case "write-clipboard-text": WriteClipboardText(message); break;
                 case "remote-auto-confirm": _ = RemoteAutoConfirmAsync(e.WebMessageAsJson); break;
                 case "upload-image-path": _ = UploadImagePathAsync(message); break;
@@ -2051,9 +2052,9 @@ public partial class MainWindow : Window
         {
             if (!_sessions.TryGetValue(id, out var session) || !_sessionHosts.TryGetValue(id, out var host)) throw new InvalidOperationException("终端会话已关闭。");
             var encoded = Text(message, "data");
-            if (encoded.Length == 0 || encoded.Length > 28_000_000) throw new InvalidDataException("图片为空或超过 20 MB。");
+            if (encoded.Length == 0) throw new InvalidDataException("图片为空。");
             var bytes = Convert.FromBase64String(encoded);
-            if (bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片超过 20 MB。");
+            if (bytes.Length == 0) throw new InvalidDataException("图片为空。");
             var prompt = Text(message, "prompt");
             var path = await UploadImageBytesAsync(host, bytes, "jpg").ConfigureAwait(false);
             session.Write(WithAttachmentPrompt(prompt, "请查看这张图片：" + path) + "\r");
@@ -2072,9 +2073,9 @@ public partial class MainWindow : Window
             var fileName = rawFileName.Split('/').LastOrDefault() ?? "";
             if (string.IsNullOrWhiteSpace(fileName) || fileName.Length > 255 || fileName.Any(char.IsControl)) throw new InvalidDataException("文件名为空或格式无效。");
             var encoded = Text(message, "data");
-            if (encoded.Length == 0 || encoded.Length > 28_000_000) throw new InvalidDataException("文件为空或超过 20 MB。");
+            if (encoded.Length == 0) throw new InvalidDataException("文件为空。");
             var bytes = Convert.FromBase64String(encoded);
-            if (bytes.Length == 0 || bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("文件为空或超过 20 MB。");
+            if (bytes.Length == 0) throw new InvalidDataException("文件为空。");
             var extension = Path.GetExtension(fileName).ToLowerInvariant();
             if (extension.Length < 2 || extension.Length > 16 || extension.Skip(1).Any(character => !((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9')))) extension = "";
             var prompt = Text(message, "prompt");
@@ -2104,7 +2105,6 @@ public partial class MainWindow : Window
             encoder.Frames.Add(BitmapFrame.Create(image));
             using var stream = new MemoryStream();
             encoder.Save(stream);
-            if (stream.Length > 20 * 1024 * 1024) throw new InvalidDataException("剪贴板图片超过 20 MB。");
             Send(new
             {
                 type = "clipboard-image",
@@ -2118,6 +2118,20 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Send(new { type = "clipboard-image", id, success = false, message = ex.Message });
+        }
+    }
+
+    private void ReadClipboardText(JsonElement message)
+    {
+        var requestId = Text(message, "request_id");
+        try
+        {
+            var text = Clipboard.ContainsText(TextDataFormat.UnicodeText) ? Clipboard.GetText(TextDataFormat.UnicodeText) : "";
+            Send(new { type = "clipboard-read-result", request_id = requestId, success = true, text });
+        }
+        catch (Exception ex)
+        {
+            Send(new { type = "clipboard-read-result", request_id = requestId, success = false, message = ex.Message });
         }
     }
 
@@ -2140,7 +2154,7 @@ public partial class MainWindow : Window
 
     private async Task<string> UploadImageBytesAsync(JsonObject host, byte[] bytes, string extension)
     {
-        if (bytes.Length == 0 || bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片为空或超过 20 MB。");
+        if (bytes.Length == 0) throw new InvalidDataException("图片为空。");
         var pathName = Guid.NewGuid().ToString("N") + "." + extension;
         var remote = "umask 077; dir=\"$HOME/.remote-dev-terminal/images\"; mkdir -p -- \"$dir\" || exit 1; tmp=\"$dir/." + pathName + ".tmp\"; target=\"$dir/" + pathName + "\"; cat > \"$tmp\" && mv -- \"$tmp\" \"$target\" && printf '\\nRDT_IMAGE_PATH %s\\n' \"$target\"";
         var (exitCode, output, error) = await RunSshCommandAsync(host, remote, bytes, 60_000).ConfigureAwait(false);
@@ -2153,7 +2167,7 @@ public partial class MainWindow : Window
 
     private async Task<string> UploadFileBytesAsync(JsonObject host, byte[] bytes, string extension)
     {
-        if (bytes.Length == 0 || bytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("文件为空或超过 20 MB。");
+        if (bytes.Length == 0) throw new InvalidDataException("文件为空。");
         var pathName = Guid.NewGuid().ToString("N") + extension;
         var remote = "umask 077; dir=\"$HOME/.remote-dev-terminal/files\"; mkdir -p -- \"$dir\" || exit 1; tmp=\"$dir/." + pathName + ".tmp\"; target=\"$dir/" + pathName + "\"; cat > \"$tmp\" && mv -- \"$tmp\" \"$target\" && printf '\\nRDT_FILE_PATH %s\\n' \"$target\"";
         var (exitCode, output, error) = await RunSshCommandAsync(host, remote, bytes, 60_000).ConfigureAwait(false);
@@ -2175,7 +2189,6 @@ public partial class MainWindow : Window
             using var image = Image.FromFile(sourcePath);
             using var buffer = new MemoryStream();
             image.Save(buffer, ImageFormat.Png);
-            if (buffer.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片转换为 PNG 后超过 20 MB。");
             var prefix = Text(message, "prompt_prefix"); if (prefix.Length == 0) prefix = "请查看这张图片：";
             var path = await UploadImageBytesAsync(host, buffer.ToArray(), "png").ConfigureAwait(false);
             session.Write(prefix + " " + QuoteShell(path) + "\r");
@@ -2337,11 +2350,11 @@ public partial class MainWindow : Window
             if(Bool(host,"is_local")) bytes=await ReadFileBytesAsync(path).ConfigureAwait(false);
             else
             {
-                var quoted=QuoteShell(path);var result=await Task.Run(()=>RunSshCommandAsync(host,$"test -f {quoted} && test -r {quoted} && size=$(wc -c < {quoted}) && [ \"$size\" -le 20971520 ] && base64 < {quoted}",null,90_000)).ConfigureAwait(false);
-                if(result.ExitCode!=0)throw new InvalidOperationException(result.Error.Trim().Length>0?result.Error.Trim():"文件读取失败或超过 20 MB。");
+                var quoted=QuoteShell(path);var result=await Task.Run(()=>RunSshCommandAsync(host,$"test -f {quoted} && test -r {quoted} && test -s {quoted} && base64 < {quoted}",null,90_000)).ConfigureAwait(false);
+                if(result.ExitCode!=0)throw new InvalidOperationException(result.Error.Trim().Length>0?result.Error.Trim():"文件读取失败或为空。");
                 bytes=Convert.FromBase64String(result.Output);
             }
-            if(bytes.Length==0||bytes.Length>20*1024*1024)throw new InvalidDataException("文件为空或超过 20 MB。");
+            if(bytes.Length==0)throw new InvalidDataException("文件为空。");
             var dialog=new Microsoft.Win32.SaveFileDialog{FileName=Path.GetFileName(path),Title="保存远端文件"};
             var chosen=await Dispatcher.InvokeAsync(()=>dialog.ShowDialog(this)==true).Task.ConfigureAwait(false);
             if(!chosen){reply=new {type="remote-file-download-result",request_id=requestId,error="已取消保存。"};}

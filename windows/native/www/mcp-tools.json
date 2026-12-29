@@ -685,7 +685,7 @@
   },
   {
     "name": "send_image_to_terminal",
-    "description": "读取本地图片，转换为 PNG（<=20MB）并上传到远端 ~/.remote-dev-terminal/images/，再将路径发送到指定终端并回车提交。",
+    "description": "读取本地图片，转换为 PNG 并上传到远端 ~/.remote-dev-terminal/images/，再将路径发送到指定终端并回车提交。",
     "inputSchema": {
       "type": "object",
       "properties": {

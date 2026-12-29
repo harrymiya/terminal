@@ -106,8 +106,6 @@ class FileUploadTest(unittest.TestCase):
                         core.upload_file(host, "socket", b"content", "file.txt")
                 with self.assertRaises(ValueError):
                     core.upload_file(host, "socket", b"", "file.txt")
-                with self.assertRaises(ValueError):
-                    core.upload_file(host, "socket", b"x" * (20 * 1024 * 1024 + 1), "file.txt")
 
     def test_format_file_size(self):
         for core in (core_omarchy, core_ubuntu):

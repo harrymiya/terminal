@@ -433,7 +433,7 @@
         const type = item.types.find(value => value.startsWith('image/'));
         if (!type) continue;
         const file = await item.getType(type);
-        if (file.size <= 20 * 1024 * 1024) {
+        if (file.size > 0) {
           const data = base64(new Uint8Array(await file.arrayBuffer()));
           return emit('clipboard-image', {id, success: true, data});
         }

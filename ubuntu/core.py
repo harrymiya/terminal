@@ -48,8 +48,8 @@ def image_upload_command():
 
 
 def upload_image(host, control_path, image):
-    if not image or len(image) > MAX_IMAGE_BYTES:
-        raise ValueError("图片为空或超过 20 MB")
+    if not image:
+        raise ValueError("图片为空")
     address = ssh_address(host)
     argv = ["ssh", "-S", control_path, "-o", "ControlMaster=no", "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=5", "-p", str(ssh_port(host)), "-l", host["username"],
@@ -78,8 +78,8 @@ def file_upload_command(extension=""):
 
 
 def upload_file(host, control_path, file_bytes, filename=""):
-    if not file_bytes or len(file_bytes) > MAX_FILE_BYTES:
-        raise ValueError("文件为空或超过 20 MB")
+    if not file_bytes:
+        raise ValueError("文件为空")
     ext = os.path.splitext(filename)[1].lower() if filename else ""
     if not (2 <= len(ext) <= 16 and ext[1:].isalnum()):
         ext = ""

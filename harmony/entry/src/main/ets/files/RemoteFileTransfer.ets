@@ -31,7 +31,7 @@ export class RemoteFileTransfer {
     const sizeBytes: number = await copyUriToSandbox(localUri, temporaryPath);
     if (!isAllowedUploadSize(sizeBytes)) {
       await removeFileIfPresent(temporaryPath);
-      throw new Error('单个文件必须大于 0 且不超过 20 MiB');
+      throw new Error('单个文件必须大于 0');
     }
     try {
       const targetPath: string = await this.browser.withConnection(host, async (connectionId: number): Promise<string> => {
@@ -101,7 +101,7 @@ export async function copyUriToSandbox(sourceUri: string, destinationPath: strin
   let output: fs.File | undefined = undefined;
   try {
     const sourceStat: fs.Stat = fs.statSync(input.fd);
-    if (!isAllowedUploadSize(sourceStat.size)) throw new Error('单个文件必须大于 0 且不超过 20 MiB');
+    if (!isAllowedUploadSize(sourceStat.size)) throw new Error('单个文件必须大于 0');
     output = fs.openSync(destinationPath, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
     const buffer: ArrayBuffer = new ArrayBuffer(64 * 1024);
     let copied: number = 0;
