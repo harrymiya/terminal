@@ -1996,17 +1996,8 @@ public partial class MainWindow : Window
             else if (method == "PUT" && mutation["item"] is JsonObject item)
                 UpsertById(sessionId, item);
         }
-        var byWorkspace = new List<(string Key, JsonObject Item)>();
-        foreach (var (id, item) in merged)
-        {
-            var dirPath = Text(item, "directory_path");
-            var cmd = Text(item, "agent_command");
-            var wsKey = dirPath.Length > 0 && cmd.Length > 0 ? "ws:" + dirPath + "\0" + cmd : "id:" + id;
-            byWorkspace.RemoveAll(entry => string.Equals(entry.Key, wsKey, StringComparison.Ordinal));
-            byWorkspace.Add((wsKey, item));
-        }
         var result = new JsonArray();
-        foreach (var (_, item) in byWorkspace) result.Add(Clone(item));
+        foreach (var (_, item) in merged) result.Add(item);
         return result;
     }
 

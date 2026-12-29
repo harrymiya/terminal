@@ -87,6 +87,14 @@ assert.equal(annotatedGroups.get('p1').developerHeading, 'C. Pro');
 assert.equal(annotatedGroups.get('p1').instanceLabel, 'C1.web');
 assert.equal(annotatedGroups.get('p2').instanceLabel, 'C2.优化样式');
 
+const parallelAnnotations = annotateSessionGroups([
+  { id: 'p1', workspace: { name: 'project' }, agent: { name: 'Codex', command: 'codex' } },
+  { id: 'p2', workspace: { name: 'project' }, agent: { name: 'Codex', command: 'codex' } },
+], { developerIndexForSession: () => 0, workspaceIndexForSession: () => 0 });
+assert.equal(parallelAnnotations.get('p1').instanceCode, 'A1');
+assert.equal(parallelAnnotations.get('p2').instanceCode, 'A1-2');
+assert.equal(parallelAnnotations.get('p2').instanceLabel, 'A1-2. project');
+
 // 2. Merge remote items with pending PUT/DELETE mutations and deduplicate by workspace
 const id1 = '1'.repeat(32);
 const id2 = '2'.repeat(32);
@@ -209,7 +217,7 @@ const coldStartRestorePlan = planSyncedSessionChanges({
 });
 assert.deepEqual(coldStartRestorePlan.toOpen.map(({ item }) => item.id), [id1, id4]);
 
-const parallelSessionPlan = planSyncedSessionChanges({
+const parallelSessionSnapshot = {
   currentSessions: [{
     id: id1,
     remoteId: id1,
@@ -226,10 +234,12 @@ const parallelSessionPlan = planSyncedSessionChanges({
     ],
   },
   now,
-});
-assert.deepEqual(parallelSessionPlan.toOpen, []);
+};
+assert.deepEqual(planSyncedSessionChanges(parallelSessionSnapshot).toOpen, []);
+const openParallel = planSyncedSessionChanges({ ...parallelSessionSnapshot, dedupeByWorkspace: false });
+assert.deepEqual(openParallel.toOpen.map(({ item }) => item.id), [id2]);
 
-const duplicateWorkspacePlan = planSyncedSessionChanges({
+const duplicateWorkspaceSnapshot = {
   currentSessions: [
     {id: id1, remoteId: id1, host: hostCanon, workspace: {path: '/proj/once'}, agent: {command: 'codex'}, startedAt: now - 30_000},
     {id: id2, remoteId: id2, host: hostCanon, workspace: {path: '/PROJ/ONCE'}, agent: {command: 'codex'}, startedAt: now - 30_000},
@@ -242,9 +252,31 @@ const duplicateWorkspacePlan = planSyncedSessionChanges({
     ],
   },
   now,
-});
+};
+const duplicateWorkspacePlan = planSyncedSessionChanges(duplicateWorkspaceSnapshot);
 assert.deepEqual(duplicateWorkspacePlan.toClose, [id2]);
 assert.deepEqual(duplicateWorkspacePlan.toOpen, []);
+
+const keepParallel = planSyncedSessionChanges({ ...duplicateWorkspaceSnapshot, dedupeByWorkspace: false });
+assert.deepEqual(keepParallel.toClose, []);
+assert.deepEqual(keepParallel.toOpen, []);
+
+const parallelItems = parallelSessionSnapshot.syncedHosts['canon-host'];
+const restoreParallel = planSyncedSessionChanges({
+  ...parallelSessionSnapshot,
+  currentSessions: [],
+  syncedHosts: { 'canon-host': [...parallelItems, parallelItems[1]] },
+  dedupeByWorkspace: false,
+});
+assert.deepEqual(restoreParallel.toOpen.map(({ item }) => item.id), [id1, id2]);
+
+const closeOne = planSyncedSessionChanges({
+  ...duplicateWorkspaceSnapshot,
+  syncedHosts: { 'canon-host': [parallelItems[1]] },
+  dedupeByWorkspace: false,
+});
+assert.deepEqual(closeOne.toClose, [id1]);
+assert.deepEqual(closeOne.toOpen, []);
 
 const manualTitlePlan = planSyncedSessionChanges({
   currentSessions: [{
@@ -344,7 +376,7 @@ assert.match(windowsUi, /sessionMatchesHost\(session, host\)/);
 assert.match(windowsUi, /function renderOperationLogs\(\)/);
 assert.match(windowsUi, /function activateRestoredSession\(session\)[\s\S]*connectSession\(session\);/);
 assert.match(windowsUi, /if\(msg\.type==='config'\)\{normalizeConfig\(msg\.config\);restoreLocalSessions\(\);reconcileSyncedSessions\(config\.shared_sessions\|\|\{\}\);return;\}/);
-assert.match(windowsUi, /findExistingSession\(\[\.\.\.sessions\.values\(\)\], \{\s*hostId: host\.id,\s*directoryPath: entry\.directory_path,\s*agentCommand: entry\.agent_command/);
+assert.match(windowsUi, /findExistingSession\(sessions\.values\(\), \{\s*hostId: host\.id,\s*directoryPath: entry\.directory_path,\s*agentCommand: entry\.agent_command/);
 assert.doesNotMatch(windowsUi, /term\.onFocus\(/, 'xterm 5.5 has no public Terminal.onFocus event');
 assert.doesNotMatch(windowsUi, /term\.onBlur\(/, 'xterm 5.5 has no public Terminal.onBlur event');
 assert.match(windowsUi, /s\.term\.textarea\.addEventListener\('focus'/);

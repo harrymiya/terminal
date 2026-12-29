@@ -1709,10 +1709,12 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
 function openSession(workspaceIndex) {
   const host=currentHost(), agent=currentAgent(), workspace=host?.directories?.[workspaceIndex];
   if(!host||!agent||!workspace){showError('请先配置主机、开发者和工作区。');return '';}
-  const existing = findExistingSession(sessions.values(), {hostId: host.id, directoryPath: workspace.path, agentCommand: agent.command});
-  if (existing) {
-    restoreSession(existing.id);
-    return existing.id;
+  if (browserClient) {
+    const existing = findExistingSession(sessions.values(), {hostId: host.id, directoryPath: workspace.path, agentCommand: agent.command});
+    if (existing) {
+      restoreSession(existing.id);
+      return existing.id;
+    }
   }
   if(sessions.size>=MAX_SESSIONS){showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);return '';}
   return startSession(host, workspace, agent, true);
@@ -1734,12 +1736,11 @@ function openSyncedSession(host, item) {
   const id = normalizeSessionId(item.id);
   const existing = findExistingSyncedSession(sessions.values(), { id, hostId: host.id });
   if (existing) return null;
-  const existingWorkspace = findExistingSession(sessions.values(), {
+  if (browserClient && findExistingSession(sessions.values(), {
     hostId: host.id,
     directoryPath: item.directory_path,
     agentCommand: item.agent_command,
-  });
-  if (existingWorkspace) return null;
+  })) return null;
   const workspace = (host.directories || []).find((dir) => dir.path === item.directory_path) || {
     name: item.directory_name || item.directory_path,
     path: item.directory_path,
@@ -1931,6 +1932,7 @@ function reconcileSyncedSessions(syncedHosts, remappedHosts = {}) {
     hosts: config.hosts,
     syncedHosts,
     remappedHosts,
+    dedupeByWorkspace: browserClient,
     now: Date.now(),
     maxSessions: Math.max(0, MAX_SESSIONS - [...sessions.values()].filter((session) => session.host?.is_local).length),
   });
@@ -2220,7 +2222,7 @@ function resolveMcpSession(a) {
   if (targetCode || query) {
     const hostFilter = a.host_id || a.host_name ? resolveMcpHost(a)[1] : null;
     const matchesHost = (s) => !hostFilter || sessionMatchesHost(s, hostFilter);
-    const codeMatch = targetCode || (/^[A-Za-z]+\d*$/.test(query) ? query.toUpperCase() : '');
+    const codeMatch = targetCode || (/^[A-Za-z]+\d*(?:-\d+)?$/.test(query) ? query.toUpperCase() : '');
     if (codeMatch) {
       const idx = list.findIndex((s) => {
         if (!matchesHost(s)) return false;
@@ -2406,7 +2408,10 @@ async function executeMcpTool(name,a){
     sendConfig();
     render();
     let id='';
-    const existing=findExistingSession(sessions.values(),{hostId:host.id,directoryPath:workspace.path,agentCommand:agent.command});
+    const reuseExisting = browserClient || a.force_new !== true;
+    const existing = reuseExisting ? findExistingSession(sessions.values(), {
+      hostId: host.id, directoryPath: workspace.path, agentCommand: agent.command,
+    }) : null;
     if(existing){
       if(activate)restoreSession(existing.id);
       id=existing.id;
@@ -2873,14 +2878,16 @@ function restoreFromOperationLog(entry) {
   if (host.id !== activeHost) {
     activeHost = host.id;
   }
-  const existingWorkspace = findExistingSession([...sessions.values()], {
-    hostId: host.id,
-    directoryPath: entry.directory_path,
-    agentCommand: entry.agent_command,
-  });
-  if (existingWorkspace) {
-    activateRestoredSession(existingWorkspace);
-    return;
+  if (browserClient || !sid) {
+    const existingWorkspace = findExistingSession(sessions.values(), {
+      hostId: host.id,
+      directoryPath: entry.directory_path,
+      agentCommand: entry.agent_command,
+    });
+    if (existingWorkspace) {
+      activateRestoredSession(existingWorkspace);
+      return;
+    }
   }
   if (sessions.size >= MAX_SESSIONS) {
     showError(`最多同时打开 ${MAX_SESSIONS} 个终端。`);

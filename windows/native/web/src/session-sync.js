@@ -98,6 +98,7 @@ export function annotateSessionGroups(sessions, {
     const groupCode = developerGroupCode(developerOrderIndex);
     groupOrder += 1;
     const developerHeading = formatDeveloperGroupHeading(developerGroup, groupCode);
+    const instanceCounts = new Map();
     group.sessions.forEach((session, idx) => {
       const developerIndex = idx + 1;
       const groupIndex = grouped ? developerIndex : null;
@@ -105,10 +106,13 @@ export function annotateSessionGroups(sessions, {
       const workspaceIndex = Number.isInteger(configuredWorkspaceIndex) && configuredWorkspaceIndex >= 0
         ? configuredWorkspaceIndex
         : null;
-      const instanceCode = workspaceIndex !== null
+      const baseCode = workspaceIndex !== null
         ? `${groupCode}${workspaceIndex + 1}`
         : grouped ? `${groupCode}${developerIndex}` : groupCode;
-      const instanceLabel = workspaceIndex !== null
+      const occurrence = (instanceCounts.get(baseCode) || 0) + 1;
+      instanceCounts.set(baseCode, occurrence);
+      const instanceCode = occurrence === 1 ? baseCode : `${baseCode}-${occurrence}`;
+      const defaultLabel = workspaceIndex !== null
         ? formatWorkspaceInstanceLabel(session, groupCode, workspaceIndex + 1)
         : grouped
           ? formatGroupedInstanceLabel(session, developerIndex, groupCode)
@@ -124,7 +128,7 @@ export function annotateSessionGroups(sessions, {
         groupIndex,
         workspaceIndex,
         instanceCode,
-        instanceLabel,
+        instanceLabel: occurrence === 1 ? defaultLabel : `${instanceCode}. ${sessionWorkspaceLabel(session)}`,
       });
     });
   }
@@ -205,6 +209,7 @@ export function planSyncedSessionChanges({
   hosts,
   syncedHosts,
   remappedHosts = {},
+  dedupeByWorkspace = true,
   now = Date.now(),
   gracePeriodMs = 15_000,
   maxSessions = 20,
@@ -256,7 +261,7 @@ export function planSyncedSessionChanges({
     );
     const workspacePath = String(session.workspace?.path || '').toLowerCase();
     const agentCommand = String(session.agent?.command || '');
-    const workspaceAgentKey = workspacePath && agentCommand
+    const workspaceAgentKey = dedupeByWorkspace && workspacePath && agentCommand
       ? `${effectiveHostId}\0${workspacePath}\0${agentCommand}`
       : '';
     const duplicateWorkspaceAgent = workspaceAgentKey && claimedWorkspaceAgents.has(workspaceAgentKey);
@@ -310,8 +315,10 @@ export function planSyncedSessionChanges({
     for (const item of items) {
       if (remainingSessions.length + toOpen.length >= maxSessions) break;
       if (!isValidSessionId(item?.id) || !item?.directory_path || !item?.agent_command) continue;
-      const workspaceAgentKey = `${hostId}\0${String(item.directory_path).toLowerCase()}\0${item.agent_command}`;
-      if (plannedWorkspaceAgents.has(workspaceAgentKey)) continue;
+      const workspaceAgentKey = dedupeByWorkspace
+        ? `${hostId}\0${String(item.directory_path).toLowerCase()}\0${item.agent_command}`
+        : '';
+      if (workspaceAgentKey && plannedWorkspaceAgents.has(workspaceAgentKey)) continue;
       const plannedSessions = [...remainingSessions, ...toOpen.map((entry) => ({
         id: normalizeSessionId(entry.item.id),
         remoteId: normalizeSessionId(entry.item.id),
@@ -321,7 +328,7 @@ export function planSyncedSessionChanges({
       const existing = findExistingSyncedSession(plannedSessions, { id: sessionId, hostId: host.id });
       if (!existing) {
         toOpen.push({ host, item: { ...item, id: sessionId } });
-        plannedWorkspaceAgents.add(workspaceAgentKey);
+        if (workspaceAgentKey) plannedWorkspaceAgents.add(workspaceAgentKey);
       }
     }
   }
