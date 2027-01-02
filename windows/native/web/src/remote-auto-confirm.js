@@ -110,6 +110,33 @@ export function createRemoteInputQueue({ acquire, renew, release, send, onError 
       }).catch(error => { onError(error); return false; });
       return chain;
     },
+    touch() {
+      if (closed) return;
+      lastInputAt = now();
+      clearTimeout(releaseTimer);
+      const current = now();
+      if (leaseUntil === 0 || current >= leaseUntil) {
+        if (!renewInFlight) {
+          renewInFlight = acquire().then(result => {
+            if (result === true || result?.granted === true) {
+              leaseUntil = now() + leaseMs;
+            } else {
+              leaseUntil = 0;
+            }
+          }).catch(() => {
+            leaseUntil = 0;
+          }).finally(() => {
+            renewInFlight = null;
+            scheduleRelease();
+          });
+        }
+      } else if (current >= leaseUntil - renewMargin) {
+        renewInBackground();
+        scheduleRelease();
+      } else {
+        scheduleRelease();
+      }
+    },
     setFocused(value) {
       if (closed) return Promise.resolve(false);
       if (value) {

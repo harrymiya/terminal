@@ -111,7 +111,8 @@ function remoteInputError(session, error) {
 function sendTerminalInput(session, data) {
   const mode = remoteMode(session);
   if (mode === 'remote') {
-    session.remoteInputQueue.enqueue(data);
+    post({ action: 'input', id: session.id, data });
+    session.remoteInputQueue.touch();
   } else if (mode === 'unavailable') {
     if (!session.remoteUnavailableShown) {
       session.remoteUnavailableShown = true;
