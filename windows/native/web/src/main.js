@@ -187,17 +187,28 @@ function publishRemoteTaskEvent(session, event) {
   session.remoteAutoConfirm.eventsPublished.add(event.event_id);
   return true;
 }
+const remoteEventsPollState = new Map();
 async function pollRemoteAutoConfirmEvents(session) {
-  if (!session.remoteAutoConfirm.monitorReady || session.remoteEventsBusy) return;
-  session.remoteEventsBusy = true;
+  if (!session.remoteAutoConfirm.monitorReady) return;
+  const hostId = session.host?.id || session.id;
+  const state = remoteEventsPollState.get(hostId) || { busy: false, lastPollAt: 0 };
+  const now = Date.now();
+  if (state.busy || now - state.lastPollAt < 25000) return;
+  state.busy = true;
+  state.lastPollAt = now;
+  remoteEventsPollState.set(hostId, state);
   try {
     const result = await requestRemoteAutoConfirm(session, 'events');
-    const pane = remoteMonitorPaneName(session.remoteId || session.id);
-    const events = (result.events || []).filter(event => event.session_id === pane);
-    await deliverRemoteEvents(events,
-      event => publishRemoteTaskEvent(session, event),
-      eventId => requestRemoteAutoConfirm(session, 'ack', { event_id: eventId }));
-  } catch {} finally { session.remoteEventsBusy = false; }
+    const allEvents = result.events || [];
+    for (const target of sessions.values()) {
+      if ((target.host?.id || target.id) !== hostId || !target.remoteAutoConfirm.monitorReady) continue;
+      const pane = remoteMonitorPaneName(target.remoteId || target.id);
+      const events = allEvents.filter(event => event.session_id === pane);
+      await deliverRemoteEvents(events,
+        event => publishRemoteTaskEvent(target, event),
+        eventId => requestRemoteAutoConfirm(target, 'ack', { event_id: eventId }));
+    }
+  } catch {} finally { state.busy = false; }
 }
 function copyTerminalSelection(session) {
   if (!session?.term) return false;
