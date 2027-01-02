@@ -711,6 +711,7 @@ public partial class MainWindow : Window
     private static async Task<string> SyncRequestAsync(string url, string method, string? token, object? payload)
     {
         var request = (HttpWebRequest)WebRequest.Create(url);
+        request.Proxy = null;
         request.Method = method; request.Timeout = 10000; request.ReadWriteTimeout = 10000;
         request.ContentType = "application/json";
         if (!string.IsNullOrEmpty(token)) request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;

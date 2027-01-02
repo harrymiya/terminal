@@ -523,6 +523,10 @@ RDT_PY
         foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
             variables[Convert.ToString(entry.Key) ?? ""] = Convert.ToString(entry.Value) ?? "";
 
+        // Never route the SSH client itself through local proxy environment variables.
+        foreach (var proxyKey in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" })
+            variables.Remove(proxyKey);
+
         // The embedded xterm.js terminal supports this terminfo entry on the remote host.
         variables["TERM"] = "xterm-256color";
         if (!string.IsNullOrEmpty(savedPassword))
