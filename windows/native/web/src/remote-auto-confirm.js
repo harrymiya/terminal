@@ -57,12 +57,30 @@ export function createRemoteInputQueue({ acquire, renew, release, send, onError 
   let lastInputAt = 0;
   let generation = 0;
   let releaseTimer = null;
+  let renewInFlight = null;
   let closed = false;
+  const renewMargin = Math.min(2000, leaseMs / 4);
   const ensureLease = async (renewLease = false) => {
     const result = await (renewLease ? renew() : acquire());
     if (!(result === true || result?.granted === true))
       throw new Error(renewLease ? 'Remote input lease renewal failed; terminal input was not sent.' : 'Remote input lease was not granted; terminal input was not sent.');
     leaseUntil = now() + leaseMs;
+  };
+  const renewInBackground = () => {
+    if (closed || renewInFlight) return;
+    renewInFlight = renew().then(result => {
+      if (result === true || result?.granted === true) {
+        leaseUntil = now() + leaseMs;
+      } else {
+        leaseUntil = 0;
+        onError(new Error('Remote input lease renewal failed; terminal input was not sent.'));
+      }
+    }).catch(error => {
+      leaseUntil = 0;
+      onError(error);
+    }).finally(() => {
+      renewInFlight = null;
+    });
   };
   const scheduleRelease = () => {
     generation += 1;
@@ -84,8 +102,8 @@ export function createRemoteInputQueue({ acquire, renew, release, send, onError 
       chain = chain.then(async () => {
         if (closed) return false;
         const current = now();
-        if (leaseUntil === 0) await ensureLease(false);
-        else if (current >= leaseUntil - Math.min(2000, leaseMs / 4)) await ensureLease(true);
+        if (leaseUntil === 0 || current >= leaseUntil) await ensureLease(leaseUntil !== 0);
+        else if (current >= leaseUntil - renewMargin) renewInBackground();
         await send(data);
         scheduleRelease();
         return true;

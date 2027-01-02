@@ -226,8 +226,7 @@ internal sealed class SshTerminalSession : IDisposable
             var offset = 0;
             while (offset < bytes.Length)
             {
-                var chunk = new byte[bytes.Length - offset];
-                Buffer.BlockCopy(bytes, offset, chunk, 0, chunk.Length);
+                var chunk = offset == 0 ? bytes : bytes.AsSpan(offset).ToArray();
                 if (!WriteFile(_input, chunk, (uint)chunk.Length, out var written, IntPtr.Zero))
                 {
                     var error = Marshal.GetLastWin32Error();

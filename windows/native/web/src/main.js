@@ -1629,11 +1629,13 @@ function createTerminalSession({ id, remoteId = id, title, titleSource = 'defaul
   session.remoteAutoConfirm = createRemoteAutoConfirmState({ sessionId: paneId, hostId: session.host.id });
   session.remoteOwner = makeId();
   session.remoteInputQueue = createRemoteInputQueue({
-    acquire: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'acquire', owner: session.remoteOwner, ttl_seconds: 8 }),
-    renew: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'renew', owner: session.remoteOwner, ttl_seconds: 8 }),
+    acquire: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'acquire', owner: session.remoteOwner, ttl_seconds: 30 }),
+    renew: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'renew', owner: session.remoteOwner, ttl_seconds: 30 }),
     release: () => requestRemoteAutoConfirm(session, 'input-lease', { lease_action: 'release', owner: session.remoteOwner }),
     send: data => post({ action: 'input', id: normalizedId, data }),
     onError: error => remoteInputError(session, error),
+    idleMs: 15000,
+    leaseMs: 30000,
   });
   term.onSelectionChange(() => {
     session.selectedText = rememberTerminalSelection(session.selectedText, term.getSelection());
