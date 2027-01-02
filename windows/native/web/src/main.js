@@ -144,7 +144,7 @@ async function syncRemoteAutoConfirm(session) {
     session.remoteUnavailableShown = false;
     if (session.terminalFocused) void session.remoteInputQueue.setFocused(state.ready);
     if (state.monitorReady && !session.remoteEventsTimer) {
-      session.remoteEventsTimer = setInterval(() => { void pollRemoteAutoConfirmEvents(session); }, 6000);
+      session.remoteEventsTimer = setInterval(() => { void pollRemoteAutoConfirmEvents(session); }, 30000);
       void pollRemoteAutoConfirmEvents(session);
     } else if (!state.monitorReady) {
       clearInterval(session.remoteEventsTimer);
